@@ -50,13 +50,13 @@ public sealed class AppSettings
     public string WeatherLocationId { get; set; } = "101020100";
     public string WeatherCityName { get; set; } = "上海";
     public string WeatherParentCity { get; set; } = "上海";
-    /// <summary>自动更新检查频率（小时）：1 = 1小时，12 = 12小时，24 = 1天（默认 12 小时）。</summary>
-    public int UpdateCheckIntervalHours { get; set; } = 12;
+    /// <summary>自动更新检查频率（小时）：1 = 1小时（默认），12 = 12小时，24 = 1天。</summary>
+    public int UpdateCheckIntervalHours { get; set; } = 1;
     public List<WidgetInstance> Widgets { get; set; } = new();
 
     public static AppSettings CreateDefault() => new()
     {
-        ConfigVersion = 2,
+        ConfigVersion = 3,
         Columns = 3,
         Theme = ThemeMode.System,
         PinMode = PinMode.DesktopLayer,
@@ -67,6 +67,7 @@ public sealed class AppSettings
         TransparentBackground = true,
         AutoHideOnMouseLeave = true,
         WidgetTransparent = false,
+        UpdateCheckIntervalHours = 1,
         // Composition mirrors design/index.html (11 cards, 3-column layout)
         Widgets = new List<WidgetInstance>
         {

@@ -270,12 +270,21 @@ dotnet run --project .\src\MinusOne\MinusOne.csproj
 1. **GitHub（面向专业开发者 / 国际用户）**：`https://github.com/gyl-coding/MinusOne.git`
 2. **Gitee（面向国内用户 / 小白一键下载使用）**：`https://gitee.com/gyl_coding/minus-one.git`
 
-### 8.1 强制双仓同步与 EXE 发布流程
-**每次发布新版本或对外同步代码时，必须同时推送到 GitHub 与 Gitee 两个仓库，并将最新编译的 `.exe` 安装包（`MinusOne-Setup-v<版本>-win-x64.exe`）与 `.zip` 便携包同步发布到两个仓库：**
+### 8.1 强制双仓同步、递增小版本与更新说明规范
+**每次发布新版本或对外同步到 GitHub 与 Gitee 时，必须严格遵守以下三条铁律：**
+
+1. **必须升级一个小版本号，严禁同版本覆盖**：
+   - 发版前必须先递增 `src/MinusOne/MinusOne.csproj` 中的 `<Version>` 小版本号（Patch 号 +1，例如 `0.2.0` → `0.2.1` → `0.2.2`）。
+   - **严禁复用已发布过的版本号强推覆盖旧 Tag 或旧 Release**（一是为了保留清晰可追溯的历史版本归档，二是为了让老版本客户端的内置自动更新功能能通过版本号比对立即检测到新版本）。`publish-release.ps1` 会自动检查远端 Tag，若检测到同版本号已存在将直接拒绝覆盖。
+2. **必须附带清晰的更新内容介绍**：
+   - 每次执行 `publish-release.ps1` 发布时，必须通过 `-ReleaseNotes`（或 `-NotesFile`）明确编写本次版本的更新内容（按新增功能 / 体验优化 / 问题修复清晰分条说明），同步展示在 GitHub Releases 与 Gitee 发行版页面中。
+3. **双仓代码与 `.exe` 同步发布**：
+   - 同时将源码与新版本标签 `v<版本>` 推送到 GitHub 与 Gitee，并将最新编译的 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip` 同步上传至两个仓库的发行版：
 
 ```powershell
-# 一键完成：隐私安全审计 -> pack.ps1 打包 EXE/ZIP -> 双仓推送源码与 Tag -> 双仓发布 EXE 安装包
-powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.ps1
+# 1) 先在 src/MinusOne/MinusOne.csproj 升级一个小版本号（如 0.2.0 -> 0.2.1）
+# 2) 一键执行：隐私审计 -> 版本防覆盖检查 -> pack.ps1 打包 -> 双仓推送代码与新 Tag -> 双仓发布 EXE 发行版与更新说明
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.ps1 -ReleaseNotes "### 更新内容`n- 新增 ...`n- 优化 ...`n- 修复 ..."
 ```
 
 - **GitHub 发布通道**：推送 `main` 分支与 `v<版本>` 标签，并通过 GitHub Releases API 自动创建/更新对应 Release，上传 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip`。

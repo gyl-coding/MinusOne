@@ -16,6 +16,7 @@
 [CmdletBinding()]
 param(
     [string]$ReleaseNotes = "",
+    [string]$NotesFile = "",
     [switch]$SkipPack
 )
 
@@ -52,15 +53,40 @@ function Get-GitCredential([string]$hostName) {
     return $map
 }
 
-# ---------- 1. 读取版本号 ----------
+# ---------- 1. 读取版本号并校验版本递增与更新说明 ----------
 $csprojPath = Join-Path $root "src\MinusOne\MinusOne.csproj"
 $version = ([regex]'<Version>([^<]+)</Version>').Match((Get-Content $csprojPath -Raw)).Groups[1].Value
 if (-not $version) { throw "无法从 MinusOne.csproj 解析版本号" }
 $tag = "v$version"
 
-if (-not $ReleaseNotes) {
-    $ReleaseNotes = "MinusOne $tag Windows x64 发布包`n`n- **小白推荐**：直接下载 ``MinusOne-Setup-$tag-win-x64.exe`` 双击一键安装并启动`n- **绿色便携版**：下载 ``MinusOne-$tag-win-x64.zip`` 解压即用"
+if ($NotesFile -and (Test-Path $NotesFile)) {
+    $ReleaseNotes = Get-Content $NotesFile -Raw -Encoding UTF8
 }
+if ([string]::IsNullOrWhiteSpace($ReleaseNotes)) {
+    throw "发版被中止：必须通过 -ReleaseNotes 或 -NotesFile 提供本次版本 ($tag) 的具体更新内容介绍（详见 AGENT.md §8.1）！"
+}
+
+$FullReleaseBody = @"
+$($ReleaseNotes.Trim())
+
+---
+
+### 下载安装说明（Windows 10 / 11 x64）
+- **小白推荐（一键安装版）**：下载 ``MinusOne-Setup-$tag-win-x64.exe`` 双击即可一键完成安装/升级（自动保留历史配置与激活状态）
+- **绿色便携版**：下载 ``MinusOne-$tag-win-x64.zip`` 解压即用
+"@
+
+$remotes = @(git remote)
+if ($remotes -contains "github") { git remote set-url github $GitHubRepoUrl } else { git remote add github $GitHubRepoUrl }
+if ($remotes -contains "gitee")  { git remote set-url gitee  $GiteeRepoUrl  } else { git remote add gitee  $GiteeRepoUrl  }
+
+Write-Step "检查远端版本标签防覆盖门禁 ($tag)"
+$ghExistingTag = git ls-remote --tags github "refs/tags/$tag"
+$gtExistingTag = git ls-remote --tags gitee  "refs/tags/$tag"
+if ($ghExistingTag -or $gtExistingTag) {
+    throw "发版被中止：远端仓库已存在标签 $tag！按 AGENT.md §8.1 规范，严禁同版本覆盖发版，请先在 src\MinusOne\MinusOne.csproj 中升级一个小版本号后再发布。"
+}
+Write-Host "    通过防覆盖校验：$tag 为全新版本" -ForegroundColor Green
 
 # ---------- 2. 密钥与隐私文件安全门禁 ----------
 Write-Step "执行密钥与隐私文件安全审计"
@@ -100,26 +126,20 @@ $zipFile  = Join-Path $dist "MinusOne-v$version-win-x64.zip"
 if (-not (Test-Path $setupExe)) { throw "缺少安装程序 EXE：$setupExe" }
 if (-not (Test-Path $zipFile))  { throw "缺少绿色压缩包 ZIP：$zipFile" }
 
-# ---------- 4. 配置双远端并同步推送源码与 Tag ----------
-Write-Step "同步推送源码与标签 ($tag) 到 GitHub 与 Gitee"
-$remotes = @(git remote)
-if ($remotes -contains "github") { git remote set-url github $GitHubRepoUrl } else { git remote add github $GitHubRepoUrl }
-if ($remotes -contains "gitee")  { git remote set-url gitee  $GiteeRepoUrl  } else { git remote add gitee  $GiteeRepoUrl  }
+# ---------- 4. 同步推送源码与新版本 Tag 到 GitHub 与 Gitee ----------
+Write-Step "同步推送源码与新版本标签 ($tag) 到 GitHub 与 Gitee"
+$existingLocalTag = git tag -l $tag
+if ($existingLocalTag) { git tag -d $tag | Out-Null }
+git tag -a $tag -m "Release $tag"
 
-$existingTag = git tag -l $tag
-if (-not $existingTag) {
-    git tag -a $tag -m "Release $tag"
-}
+Write-Host "    -> 推送源码与新标签到 GitHub (main + $tag) ..."
+git push github HEAD:main
+git push github $tag
 
-Write-Host "    -> 推送源码到 GitHub (main + $tag) ..."
-git push github HEAD:main --force-with-lease
-if ($LASTEXITCODE -ne 0) { git push github HEAD:main --force }
-git push github $tag --force
-
-Write-Host "    -> 推送源码到 Gitee (main / master + $tag) ..."
-git push gitee HEAD:main --force
-git push gitee HEAD:master --force
-git push gitee $tag --force
+Write-Host "    -> 推送源码与新标签到 Gitee (main / master + $tag) ..."
+git push gitee HEAD:main
+git push gitee HEAD:master
+git push gitee $tag
 
 # ---------- 5. 发布 EXE 与 ZIP 到 GitHub Releases ----------
 Write-Step "发布 EXE 与 ZIP 到 GitHub Releases ($tag)"
@@ -138,7 +158,7 @@ if ($ghCred.password) {
     $bodyJson = (@{
         tag_name   = $tag
         name       = "MinusOne $tag"
-        body       = $ReleaseNotes
+        body       = $FullReleaseBody
         draft      = $false
         prerelease = $false
     } | ConvertTo-Json -Compress)
@@ -221,7 +241,7 @@ if ($giteeToken) {
                     access_token     = $giteeToken
                     tag_name         = $tag
                     name             = "MinusOne $tag"
-                    body             = $ReleaseNotes
+                    body             = $FullReleaseBody
                     target_commitish = "master"
                 } | ConvertTo-Json -Compress))
                 $patched = Invoke-RestMethod -Method Patch -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)" -Body $gtPatchBytes -ContentType "application/json; charset=utf-8"
@@ -232,7 +252,7 @@ if ($giteeToken) {
                 access_token     = $giteeToken
                 tag_name         = $tag
                 name             = "MinusOne $tag"
-                body             = $ReleaseNotes
+                body             = $FullReleaseBody
                 target_commitish = "master"
             } | ConvertTo-Json -Compress))
             $gtRelease = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases" -Body $gtPostBytes -ContentType "application/json; charset=utf-8"

@@ -40,7 +40,7 @@ const state = {
     weatherLocationId: "101020100",
     weatherCityName: "上海",
     weatherParentCity: "上海",
-    updateCheckIntervalHours: 12,
+    updateCheckIntervalHours: 1,
     widgets: []
   },
   weather: null,
@@ -242,9 +242,16 @@ window.chrome?.webview?.addEventListener("message", ev => {
       document.body.dataset.desktopResting = msg.resting ? "1" : "0";
       break;
 
-    case "prepareElevateSlideIn":
-      ++slideAnimSeq;
+    case "prepareElevateSlideIn": {
+      const seq = ++slideAnimSeq;
+      const elevateSeq = msg.seq;
       clearSlideTimers();
+
+      // 冻结一切过渡动画，瞬时重置为右侧屏外纯透明隐藏态，杜绝旧桌面态材质渐变或残留弹层闪现
+      document.body.classList.add("elevating-prep");
+      if (state.editing) setEditing(false);
+      if (state.settingsOpen) setSettingsOpen(false);
+      if (state.licenseOpen) setLicenseOpen(false);
       if (typeof msg.overApp === "boolean") {
         document.body.dataset.overApp = msg.overApp ? "1" : "0";
       }
@@ -253,13 +260,62 @@ window.chrome?.webview?.addEventListener("message", ev => {
       panel.classList.remove("slide-anim");
       panel.classList.add("slide-hidden");
       void panel.offsetWidth;
-      // 此时 HWND 已在屏幕外解除遮挡，等待 2 个 rAF 确保 DirectComposition 已将空白透明帧提交至 DWM
-      requestAnimationFrame(() => {
+      document.body.classList.remove("elevating-prep");
+      void panel.offsetWidth;
+
+      // 此时 HWND 已通过 6×6 透明圆角区置顶以触发 Chromium NativeWindowOcclusionTrackerWin 解除遮挡；
+      // 必须等真正退出遮挡并从首个真实渲染帧（firstFrameTime）起连续跑满 >= 3 个 rAF 且 >= 24ms（兼容 120~240Hz 高刷屏），
+      // 确保 Blink -> Viz GPU SwapBuffers -> DirectComposition Commit 已彻底将旧桌面常驻帧替换为纯透明帧。
+      let pumping = false;
+      let visHandler = null;
+      const cleanupVis = () => {
+        if (visHandler) {
+          document.removeEventListener("visibilitychange", visHandler);
+          visHandler = null;
+        }
+      };
+      const startFramePump = () => {
+        if (pumping || seq !== slideAnimSeq) return;
+        pumping = true;
+        cleanupVis();
+        let firstFrameTime = 0;
+        let frames = 0;
+        const step = now => {
+          if (seq !== slideAnimSeq) return;
+          if (frames === 0) {
+            firstFrameTime = now;
+          }
+          frames++;
+          if (frames >= 3 && now - firstFrameTime >= 24) {
+            postHost({ type: "readyToElevate", seq: elevateSeq });
+          } else {
+            requestAnimationFrame(step);
+          }
+        };
+        requestAnimationFrame(step);
+      };
+
+      if (document.hidden) {
+        visHandler = () => {
+          if (seq !== slideAnimSeq) {
+            cleanupVis();
+            return;
+          }
+          if (!document.hidden) {
+            startFramePump();
+          }
+        };
+        document.addEventListener("visibilitychange", visHandler);
         requestAnimationFrame(() => {
-          postHost({ type: "readyToElevate" });
+          if (seq === slideAnimSeq && !pumping) {
+            startFramePump();
+          }
         });
-      });
+      } else {
+        startFramePump();
+      }
       break;
+    }
 
     case "restoreDesktop":
       ++slideAnimSeq;
@@ -1515,7 +1571,7 @@ function syncUpdateControls() {
 
   const freq = [1, 12, 24].includes(Number(state.settings.updateCheckIntervalHours))
     ? Number(state.settings.updateCheckIntervalHours)
-    : 12;
+    : 1;
   document.querySelectorAll("#segUpdateFreq button").forEach(b =>
     b.classList.toggle("on", Number(b.dataset.hours) === freq));
 

@@ -111,6 +111,14 @@ public partial class App : Application
             _storage.SaveSync("settings.json", _settings);
         }
 
+        // v3 迁移：自动更新检查频率默认值调整为 1 小时
+        if (_settings.ConfigVersion < 3)
+        {
+            _settings.UpdateCheckIntervalHours = 1;
+            _settings.ConfigVersion = 3;
+            _storage.SaveSync("settings.json", _settings);
+        }
+
         await _license.LoadAsync();
         int maxAllowedCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, SystemParameters.WorkArea.Width);
         _settings.Columns = Math.Clamp(_settings.Columns, WidgetGridEngine.MinCols, maxAllowedCols);

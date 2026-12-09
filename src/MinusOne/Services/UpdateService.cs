@@ -85,7 +85,7 @@ public sealed class UpdateService
         1 => 1,
         12 => 12,
         24 => 24,
-        _ => 12
+        _ => 1
     };
 
     public bool ShouldRunScheduledCheck(int intervalHours)

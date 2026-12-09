@@ -206,6 +206,13 @@ body.paused *::after{
   animation-play-state: paused !important;
 }
 
+/* 浮层预唤醒瞬时归位：冻结一切 CSS 过渡动画，确保 overApp 玻璃材质切换、残留弹层收起与右侧隐藏在 0ms 内一步到位 */
+body.elevating-prep *,
+body.elevating-prep *::before,
+body.elevating-prep *::after{
+  transition: none !important;
+}
+
 /* ============================================================
    面板容器
    ============================================================ */

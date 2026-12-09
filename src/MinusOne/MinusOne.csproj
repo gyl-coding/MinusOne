@@ -12,7 +12,7 @@
     <RootNamespace>MinusOne</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\MinusOne.ico</ApplicationIcon>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <Authors>MinusOne Studio</Authors>
     <Product>MinusOne</Product>
     <Description>Lightweight iOS Liquid Glass desktop widget sidebar for Windows 11</Description>

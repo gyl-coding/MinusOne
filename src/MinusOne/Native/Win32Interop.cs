@@ -339,6 +339,155 @@ public static class Win32Interop
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
+    /// <summary>
+    /// 计算一个「仅将面板 6×6 物理像素圆角透明空白区露在物理显示器内、其余部分全部在所有显示器外」的预唤醒坐标。
+    /// 原因：Chromium 的 NativeWindowOcclusionTrackerWin 只把所有物理显示器矩形（HMONITOR）并集作为未遮挡桌面区；
+    /// 若像旧实现那样把窗口完全移出 VirtualScreen（交集 0 像素），Chromium 仍会判定窗口为 OCCLUDED，暂停 rAF 与
+    /// DirectComposition 提交，导致兜底定时器超时后把冻结的旧桌面画面直接拉回屏幕顶层造成闪现。
+    /// 露出 6×6 物理像素（严格落在 28 DIP 圆角裁切外的 alpha=0 纯透明区）既能让 Chromium 立即解除遮挡并刷新透明帧，
+    /// 又在物理像素层面保证旧画面 0 像素可见。
+    /// </summary>
+    private static (int X, int Y) ComputeInvisibleWakeupPositionPx(int windowWidthPx, int windowHeightPx)
+    {
+        const int WakeupOverlapPx = 6;
+        var monitors = new List<MONITORINFO>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref RECT _, IntPtr _) =>
+        {
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (GetMonitorInfo(hMon, ref mi))
+            {
+                monitors.Add(mi);
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (monitors.Count == 0)
+        {
+            return (1920 - WakeupOverlapPx, -Math.Max(420, windowHeightPx) + WakeupOverlapPx);
+        }
+
+        int maxRight = int.MinValue;
+        foreach (var m in monitors)
+        {
+            if (m.rcMonitor.Right > maxRight) maxRight = m.rcMonitor.Right;
+        }
+
+        MONITORINFO topAtMaxRight = default;
+        MONITORINFO bottomAtMaxRight = default;
+        bool found = false;
+        foreach (var m in monitors)
+        {
+            if (m.rcMonitor.Right != maxRight) continue;
+            if (!found)
+            {
+                topAtMaxRight = m;
+                bottomAtMaxRight = m;
+                found = true;
+            }
+            else
+            {
+                if (m.rcMonitor.Top < topAtMaxRight.rcMonitor.Top) topAtMaxRight = m;
+                if (m.rcMonitor.Bottom > bottomAtMaxRight.rcMonitor.Bottom) bottomAtMaxRight = m;
+            }
+        }
+
+        // 默认取最右侧显示器的右上角上方（仅窗口左下角 6×6 透明圆角区落在屏幕右上角 0..6px 内，避开底部任务栏且不跨屏溢出）；
+        // 若存在顶部停靠任务栏（rcWork.Top > rcMonitor.Top），则改取右下角下方（仅窗口左上角 6×6 透明圆角区落在屏幕内）。
+        if (topAtMaxRight.rcWork.Top <= topAtMaxRight.rcMonitor.Top)
+        {
+            return (maxRight - WakeupOverlapPx, topAtMaxRight.rcMonitor.Top - windowHeightPx + WakeupOverlapPx);
+        }
+
+        return (maxRight - WakeupOverlapPx, bottomAtMaxRight.rcMonitor.Bottom - WakeupOverlapPx);
+    }
+
+    public static System.Windows.Point GetInvisibleWakeupCornerDip(Window window, double widthDip, double heightDip)
+    {
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+        int wPx = Math.Max(64, (int)Math.Round(widthDip * dpi.DpiScaleX));
+        int hPx = Math.Max(64, (int)Math.Round(heightDip * dpi.DpiScaleY));
+        var (xPx, yPx) = ComputeInvisibleWakeupPositionPx(wPx, hPx);
+        return new System.Windows.Point(xPx / dpi.DpiScaleX, yPx / dpi.DpiScaleY);
+    }
+
+    /// <summary>
+    /// 先在 HWND_BOTTOM（仍压在全屏应用底下）原子移至 6×6 透明圆角唤醒位，再解除 Progman 归属并提至 HWND_TOPMOST。
+    /// 保证在任何时刻都不会在屏幕停靠位以旧 DirectComposition 桌面帧暴露于顶层。
+    /// </summary>
+    public static void MoveToInvisibleWakeupCornerAndPromote(Window window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+        int wPx = Math.Max(64, (int)Math.Round(window.Width * dpi.DpiScaleX));
+        int hPx = Math.Max(64, (int)Math.Round(window.Height * dpi.DpiScaleY));
+        if (GetWindowRect(hwnd, out var curRect) && curRect.Right > curRect.Left && curRect.Bottom > curRect.Top)
+        {
+            wPx = curRect.Right - curRect.Left;
+            hPx = curRect.Bottom - curRect.Top;
+        }
+
+        var (xPx, yPx) = ComputeInvisibleWakeupPositionPx(wPx, hPx);
+
+        // 1. 仍在桌面底层时先移走坐标，杜绝置顶瞬间原位闪现旧帧
+        SetWindowPos(hwnd, HWND_BOTTOM, xPx, yPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+
+        // 2. 已在安全唤醒位后解除 Progman 父句柄并提至最顶层，唤醒 Chromium 渲染管线
+        SetWindowLongPtr(hwnd, -8 /* GWLP_HWNDPARENT */, IntPtr.Zero);
+        window.Topmost = true;
+        SetWindowPos(hwnd, HWND_TOPMOST, xPx, yPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    /// <summary>
+    /// 当 WebView2 已提交纯透明 slide-hidden 帧后，单次原子移动 HWND 回到右侧停靠位并置顶（避免 Top/Left 分两次移动产生中间态）。
+    /// </summary>
+    public static void MoveToDockedTopmost(Window window, double leftDip, double topDip, double widthDip, double heightDip)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            var primaryMon = MonitorFromPoint(new POINT { X = 0, Y = 0 }, 1 /* MONITOR_DEFAULTTOPRIMARY */);
+            uint dpiX = 96, dpiY = 96;
+            try
+            {
+                if (primaryMon != IntPtr.Zero && GetDpiForMonitor(primaryMon, 0 /* MDT_EFFECTIVE_DPI */, out uint mx, out uint my) == 0 && mx > 0 && my > 0)
+                {
+                    dpiX = mx;
+                    dpiY = my;
+                }
+                else
+                {
+                    var wpfDpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+                    dpiX = (uint)Math.Round(96.0 * wpfDpi.DpiScaleX);
+                    dpiY = (uint)Math.Round(96.0 * wpfDpi.DpiScaleY);
+                }
+            }
+            catch
+            {
+                var wpfDpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+                dpiX = (uint)Math.Round(96.0 * wpfDpi.DpiScaleX);
+                dpiY = (uint)Math.Round(96.0 * wpfDpi.DpiScaleY);
+            }
+
+            double scaleX = dpiX / 96.0;
+            double scaleY = dpiY / 96.0;
+            int xPx = (int)Math.Round(leftDip * scaleX);
+            int yPx = (int)Math.Round(topDip * scaleY);
+            int wPx = Math.Max(64, (int)Math.Round(widthDip * scaleX));
+            int hPx = Math.Max(64, (int)Math.Round(heightDip * scaleY));
+
+            SetWindowLongPtr(hwnd, -8 /* GWLP_HWNDPARENT */, IntPtr.Zero);
+            SetWindowPos(hwnd, HWND_TOPMOST, xPx, yPx, wPx, hPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+
+        window.Topmost = true;
+        if (Math.Abs(window.Width - widthDip) > 0.5) window.Width = widthDip;
+        if (Math.Abs(window.Height - heightDip) > 0.5) window.Height = heightDip;
+        if (Math.Abs(window.Top - topDip) > 0.5) window.Top = topDip;
+        if (Math.Abs(window.Left - leftDip) > 0.5) window.Left = leftDip;
+    }
+
     public static bool IsWindowForeground(Window window)
     {
         var hwnd = new WindowInteropHelper(window).Handle;
@@ -728,10 +877,21 @@ public static class Win32Interop
     }
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

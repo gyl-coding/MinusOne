@@ -66,6 +66,9 @@ public sealed class SidebarWindow : Window
     private bool _pendingDesktopShow;
     private bool _isOpen;
     private bool _isFloatingOverlay;
+    private bool _isElevating;
+    private int _elevateSeq;
+    private string? _pendingPostElevateMessageType;
     private bool _isEditingInWeb;
     private bool _isSettingsOpenInWeb;
     private bool _hadForegroundDuringSettings;
@@ -164,8 +167,8 @@ public sealed class SidebarWindow : Window
             }
         };
 
-        _elevateFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
-        _elevateFallbackTimer.Tick += (_, _) => FinishElevateToFloatingOverlay();
+        _elevateFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        _elevateFallbackTimer.Tick += (_, _) => FinishElevateToFloatingOverlay(_elevateSeq, fromFallback: true);
 
         // 仅在设置弹层打开期间开启的零钩子失焦/窗外点击监听（设置关闭时完全停止，0% 空闲 CPU）
         _settingsFocusWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -212,7 +215,7 @@ public sealed class SidebarWindow : Window
         {
             _ = Dispatcher.BeginInvoke(() =>
             {
-                if (Win32Interop.IsWindowForeground(this))
+                if (_isElevating || Win32Interop.IsWindowForeground(this))
                     return;
 
                 if (_isSettingsOpenInWeb)
@@ -401,7 +404,8 @@ public sealed class SidebarWindow : Window
                     break;
 
                 case "readyToElevate":
-                    FinishElevateToFloatingOverlay();
+                    int? readySeq = root.TryGetProperty("seq", out var seqProp) && seqProp.TryGetInt32(out var sv) ? sv : null;
+                    FinishElevateToFloatingOverlay(readySeq, fromFallback: false);
                     break;
 
                 case "mouseEnter":
@@ -440,7 +444,7 @@ public sealed class SidebarWindow : Window
                     // 编辑 / 设置时窗口自动切回非透明模式（浮出底板 + 投影）
                     ApplyBackdrop();
                     // 若刚刚在设置里打开了「桌面始终显示」且当前底下没有遮挡窗口，关闭设置后直接沉回桌面常驻层
-                    if (!_isEditingInWeb && !_isSettingsOpenInWeb && _isFloatingOverlay && _settings.DesktopAlwaysVisible && !IsSidebarAreaOccluded())
+                    if (!_isElevating && !_isEditingInWeb && !_isSettingsOpenInWeb && _isFloatingOverlay && _settings.DesktopAlwaysVisible && !IsSidebarAreaOccluded())
                     {
                         SinkToDesktopInPlace();
                     }
@@ -894,6 +898,11 @@ public sealed class SidebarWindow : Window
         {
             SlideInFloating();
         }
+        if (_isElevating)
+        {
+            _pendingPostElevateMessageType = "toggleEdit";
+            return;
+        }
         PostToWeb(new { type = "toggleEdit" });
     }
 
@@ -902,6 +911,11 @@ public sealed class SidebarWindow : Window
         if (!_isOpen || (_settings.DesktopAlwaysVisible && !_isFloatingOverlay && IsSidebarAreaOccluded()))
         {
             SlideInFloating();
+        }
+        if (_isElevating)
+        {
+            _pendingPostElevateMessageType = "openSettings";
+            return;
         }
         PostToWeb(new { type = "openSettings" });
     }
@@ -933,10 +947,11 @@ public sealed class SidebarWindow : Window
     {
         var workArea = SystemParameters.WorkArea;
         Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
-        Top = workArea.Top + EdgeMarginTop;
         if (!IsVisible)
         {
-            Left = GetOffscreenLeft();
+            var corner = Win32Interop.GetInvisibleWakeupCornerDip(this, Width, Height);
+            Left = corner.X;
+            Top = corner.Y;
             Show();
         }
         _firstPaintFallbackTimer.Stop();
@@ -958,6 +973,11 @@ public sealed class SidebarWindow : Window
 
     private void PerformShowOnDesktopLayer()
     {
+        _elevateFallbackTimer.Stop();
+        _isElevating = false;
+        _pendingPostElevateMessageType = null;
+        ++_elevateSeq;
+
         var workArea = SystemParameters.WorkArea;
         Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
         Top = workArea.Top + EdgeMarginTop;
@@ -1001,6 +1021,7 @@ public sealed class SidebarWindow : Window
     {
         if (_isFloatingOverlay && _isOpen)
         {
+            if (_isElevating) return;
             Activate();
             Win32Interop.PromoteTopmost(this);
             return;
@@ -1009,58 +1030,81 @@ public sealed class SidebarWindow : Window
         _autoHideTimer.Stop();
         _slideInCompleteTimer.Stop();
         _hideFallbackTimer.Stop();
+        _elevateFallbackTimer.Stop();
 
         var workArea = SystemParameters.WorkArea;
-        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
-        Top = workArea.Top + EdgeMarginTop;
+        double targetHeight = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        if (Math.Abs(Height - targetHeight) > 0.5)
+        {
+            Height = targetHeight;
+        }
 
         _isFloatingOverlay = true;
+        _isElevating = true;
         _isOpen = true;
+        int seq = ++_elevateSeq;
         _edgeTrigger.Hide();
 
-        // 防闪核心：窗口位于桌面底层（HWND_BOTTOM）被全屏窗口完全遮挡时，Chromium 会暂停 rAF 与 DirectComposition 提交，
-        // 导致 DWM 表面仍残留桌面常驻时的静止画面；若直接在屏幕内提至 Topmost，就会出现「桌面组件先闪现置顶 -> 消失 -> 再滑出」。
-        // 这里先把 HWND 移到屏幕外（GetOffscreenLeft），在屏幕外提至 Topmost 解除遮挡，等 WebView2 提交完空白透明的
-        // slide-hidden 表面（readyToElevate）后，再将 HWND 移回屏幕内执行平滑右滑动画，彻底零闪现。
-        Left = GetOffscreenLeft();
+        // 防闪核心：
+        // 1. 窗口位于桌面底层（HWND_BOTTOM）被全屏/最大化窗口遮挡时，Chromium 的 NativeWindowOcclusionTrackerWin 会将页面置为
+        //    OCCLUDED 并冻结 DirectComposition 表面（表面内残留着旧桌面常驻画面）。
+        // 2. 若像旧逻辑那样移到 VirtualScreen 之外（交集 0 像素），Chromium 依然判定为 OCCLUDED，rAF 完全不跑，
+        //    兜底定时器超时后把窗口拉回屏幕顶层就会重现「桌面组件先置顶闪一下 -> 消失 -> 再弹出」。
+        // 3. 这里先在 HWND_BOTTOM 下移至屏幕右上角外侧、仅露出左下角 6×6 物理像素（28 DIP 圆角外的 alpha=0 纯透明空白区），
+        //    再提至 HWND_TOPMOST 唤醒 Chromium 解除遮挡；待 WebView2 真正退出遮挡并连续提交 3 帧空白透明表面（readyToElevate）后，
+        //    再单次原子移回停靠位播放 GPU 滑入动画，物理层面杜绝任何旧帧闪现与二次重入。
         if (!IsVisible)
         {
+            var corner = Win32Interop.GetInvisibleWakeupCornerDip(this, Width, targetHeight);
+            Left = corner.X;
+            Top = corner.Y;
             Show();
         }
 
+        Win32Interop.MoveToInvisibleWakeupCornerAndPromote(this);
         ApplyBackdrop();
-        ApplyWindowLayerState();
         PushWallpaperInfo();
         bool overApp = ComputeIsOverAppWindow();
         _lastOverApp = overApp;
-        PostToWeb(new { type = "prepareElevateSlideIn", overApp });
+        PostToWeb(new { type = "prepareElevateSlideIn", overApp, seq });
 
-        _elevateFallbackTimer.Stop();
         _elevateFallbackTimer.Start();
     }
 
-    private void FinishElevateToFloatingOverlay()
+    private void FinishElevateToFloatingOverlay(int? seq, bool fromFallback)
     {
+        if (!_isElevating || !_isFloatingOverlay) return;
+        if (seq.HasValue && seq.Value != _elevateSeq) return;
+
+        _isElevating = false;
         _elevateFallbackTimer.Stop();
-        if (!_isFloatingOverlay) return;
+        _autoHideTimer.Stop();
+
+        if (fromFallback)
+        {
+            Log.Warn("全屏浮层预唤醒超时（600ms），已触发兜底滑出");
+        }
 
         var workArea = SystemParameters.WorkArea;
-        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
-        Top = workArea.Top + EdgeMarginTop;
-        Left = workArea.Right - Width - EdgeMarginRight;
+        double targetHeight = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        double targetTop = workArea.Top + EdgeMarginTop;
+        double targetLeft = workArea.Right - Width - EdgeMarginRight;
 
         if (!IsVisible)
         {
             Show();
         }
 
-        ApplyBackdrop();
-        ApplyWindowLayerState();
-        Win32Interop.PromoteTopmost(this);
+        Win32Interop.MoveToDockedTopmost(this, targetLeft, targetTop, Width, targetHeight);
 
         _telemetryTimer.Start();
         SyncOverAppState(force: true);
-        PostToWeb(new { type = "slideIn" });
+        PostToWeb(new { type = "slideIn", seq = _elevateSeq });
+        if (_pendingPostElevateMessageType is { Length: > 0 } pendingMsg)
+        {
+            _pendingPostElevateMessageType = null;
+            PostToWeb(new { type = pendingMsg });
+        }
         _ = PushLiveTelemetryAsync(forceAll: true);
 
         _slideInCompleteTimer.Stop();
@@ -1075,6 +1119,15 @@ public sealed class SidebarWindow : Window
         _autoHideTimer.Stop();
         _slideInCompleteTimer.Stop();
         _hideFallbackTimer.Stop();
+        _elevateFallbackTimer.Stop();
+        _isElevating = false;
+        _pendingPostElevateMessageType = null;
+        ++_elevateSeq;
+
+        var workArea = SystemParameters.WorkArea;
+        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        Top = workArea.Top + EdgeMarginTop;
+        Left = workArea.Right - Width - EdgeMarginRight;
 
         _isFloatingOverlay = false;
         _isOpen = true;
@@ -1129,6 +1182,10 @@ public sealed class SidebarWindow : Window
     {
         _pendingSlideIn = false;
         _firstPaintFallbackTimer.Stop();
+        _elevateFallbackTimer.Stop();
+        _isElevating = false;
+        _pendingPostElevateMessageType = null;
+        ++_elevateSeq;
         if (!_isOpen) return;
 
         // 桌面常驻态（非临时浮动弹出）不执行收起隐藏
@@ -1171,6 +1228,11 @@ public sealed class SidebarWindow : Window
         {
             // 同一个窗口在遮挡应用上方滑出动画完成后，静默放回桌面底层（Progman + HWND_BOTTOM），
             // 这样按 Win+D 或最小化应用时桌面上的小组件始终都在，且全局永远只有一个窗口实例。
+            var workArea = SystemParameters.WorkArea;
+            Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+            Top = workArea.Top + EdgeMarginTop;
+            Left = workArea.Right - Width - EdgeMarginRight;
+
             _isOpen = true;
             ApplyWindowLayerState();
             SyncOverAppState(force: true);
@@ -1212,7 +1274,7 @@ public sealed class SidebarWindow : Window
         double newWidth = WidgetGridEngine.CalculatePanelWidth(cols);
 
         Width = newWidth;
-        if (_isOpen)
+        if (_isOpen && !_isElevating)
         {
             Left = workArea.Right - newWidth - EdgeMarginRight;
             PushWallpaperInfo();
@@ -1292,8 +1354,11 @@ public sealed class SidebarWindow : Window
         var dpi = VisualTreeHelper.GetDpi(this);
         double cx = cursorPx.X / dpi.DpiScaleX;
         double cy = cursorPx.Y / dpi.DpiScaleY;
-        double targetLeft = SystemParameters.WorkArea.Right - Width - EdgeMarginRight;
-        return cx >= targetLeft && cx <= targetLeft + Width && cy >= Top && cy <= Top + Height;
+        var workArea = SystemParameters.WorkArea;
+        double targetLeft = workArea.Right - Width - EdgeMarginRight;
+        double targetTop = workArea.Top + EdgeMarginTop;
+        double targetHeight = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        return cx >= targetLeft && cx <= targetLeft + Width && cy >= targetTop && cy <= targetTop + targetHeight;
     }
 
     private bool IsCursorInsideSidebarOrRightEdge()
@@ -1302,15 +1367,19 @@ public sealed class SidebarWindow : Window
         var dpi = VisualTreeHelper.GetDpi(this);
         double cx = cursorPx.X / dpi.DpiScaleX;
         double cy = cursorPx.Y / dpi.DpiScaleY;
-        double targetLeft = SystemParameters.WorkArea.Right - Width - EdgeMarginRight;
+        var workArea = SystemParameters.WorkArea;
+        double targetLeft = workArea.Right - Width - EdgeMarginRight;
+        double targetTop = workArea.Top + EdgeMarginTop;
+        double targetHeight = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
 
         // Extend active right boundary all the way to the rightmost edge of the screen
-        return cx >= targetLeft && cy >= Top && cy <= Top + Height;
+        return cx >= targetLeft && cy >= targetTop && cy <= targetTop + targetHeight;
     }
 
     private bool CanAutoHideNow() =>
         _isOpen
         && _isFloatingOverlay
+        && !_isElevating
         && _settings.AutoHideOnMouseLeave
         && !_isEditingInWeb
         && !_isSettingsOpenInWeb;
