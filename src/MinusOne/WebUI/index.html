@@ -27,6 +27,7 @@
           <button class="ba-btn" data-act="settings" id="btnSettings" title="面板设置">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.1"/><circle cx="10" cy="17" r="2.1"/></svg>
             <span>设置</span>
+            <i class="ba-badge" id="settingsBadge" aria-hidden="true"></i>
           </button>
           <button class="ba-btn" data-act="unlicensed" id="btnUnlicensed" title="未激活 · 查看 Pro 专业版">
             <span>未激活</span>
@@ -133,6 +134,31 @@
               <div class="sw-sub">仅在手动开启后生效（符合商店规范）</div>
             </div>
             <div class="sw" id="swStartup"></div>
+          </div>
+        </section>
+
+        <section class="sheet-sec" id="secUpdate">
+          <div class="sec-head"><b>版本与更新</b><span id="updCurVer">v0.2.0</span></div>
+          <div class="ctl-row">
+            <div class="ctl-label"><span>自动更新检查频率</span></div>
+            <div class="seg" id="segUpdateFreq">
+              <button type="button" data-hours="1">1小时</button>
+              <button type="button" data-hours="12">12小时</button>
+              <button type="button" data-hours="24">1天</button>
+            </div>
+          </div>
+          <div class="upd-box" id="updBox">
+            <div class="upd-row">
+              <span class="upd-msg" id="updMsg">当前已是最新版本</span>
+              <button type="button" class="upd-btn" id="btnUpdAction">检查更新</button>
+            </div>
+            <div class="upd-progress" id="updProgress">
+              <div class="upd-track"><i class="upd-fill" id="updFill"></i></div>
+              <div class="upd-meta">
+                <span id="updBytes"></span>
+                <b id="updPct">0%</b>
+              </div>
+            </div>
           </div>
         </section>
 

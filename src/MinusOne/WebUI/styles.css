@@ -1358,6 +1358,23 @@ body[data-theme="light"] .ql-tile{ background: rgba(0,0,0,.045); }
   color: var(--accent);
 }
 
+/* 发现新版本时，底部「设置」按钮右上角红点角标 */
+.ba-badge{
+  display: none;
+  position: absolute;
+  top: 0;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff3b30;
+  box-shadow: 0 0 0 1.8px var(--dock-solid);
+  pointer-events: none;
+}
+body[data-has-update="1"] .ba-btn[data-act="settings"] .ba-badge{
+  display: block;
+}
+
 /* 未激活入口：只要不是已激活就显示（编辑态隐藏），按钮背景、边框与「编辑」「设置」保持完全一致。
    刻意不用 body[data-license="free"] —— 宿主若没能及时下发状态，按钮会整块消失，
    用 :not([data-license="pro"]) 让"状态未知"时也保持可见。 */
@@ -1611,6 +1628,108 @@ body:not([data-license="pro"]) .ba-btn[data-act="unlicensed"]{
 .col-pro-hint.show{
   opacity: 1;
   transform: translateY(0);
+}
+
+/* 设置页：自动更新状态栏、下载进度条与点击安装按钮 */
+.upd-box{
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--ctl-chip);
+  border: .5px solid var(--widget-bd);
+}
+.upd-row{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.upd-msg{
+  font-size: 10.5px;
+  color: var(--text-2);
+  line-height: 1.35;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upd-box[data-status="ready"] .upd-msg{
+  color: var(--text);
+  font-weight: 620;
+}
+.upd-box[data-status="ready"] .upd-msg::before{
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #32d74b;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.upd-box[data-status="error"] .upd-msg{
+  color: #ff453a;
+}
+.upd-btn{
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: .5px solid var(--widget-bd);
+  background: var(--hover-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, opacity .15s ease;
+}
+.upd-btn:hover{
+  filter: brightness(1.06);
+}
+.upd-btn.primary{
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+.upd-btn.is-hidden{
+  display: none;
+}
+.upd-progress{
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+.upd-box[data-status="downloading"] .upd-progress{
+  display: flex;
+}
+.upd-track{
+  width: 100%;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--ring-track);
+  overflow: hidden;
+}
+.upd-fill{
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #3da2ff, var(--accent));
+  transition: width .16s linear;
+}
+.upd-meta{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.upd-meta b{
+  color: var(--accent);
+  font-weight: 650;
 }
 
 .sw-row{

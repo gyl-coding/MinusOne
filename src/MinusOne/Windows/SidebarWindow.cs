@@ -46,6 +46,7 @@ public sealed class SidebarWindow : Window
     private readonly SystemMetricsService _metrics;
     private readonly NativeDataService _nativeData;
     private readonly WeatherService _weatherService;
+    private readonly UpdateService _updateService;
     private readonly WidgetPluginManager _pluginManager;
     private readonly EdgeTriggerWindow _edgeTrigger;
 
@@ -57,6 +58,7 @@ public sealed class SidebarWindow : Window
     private readonly DispatcherTimer _slideInCompleteTimer;
     private readonly DispatcherTimer _elevateFallbackTimer;
     private readonly DispatcherTimer _settingsFocusWatchTimer;
+    private readonly DispatcherTimer _updateScheduleTimer;
 
     private bool _webReady;
     private bool _firstPaintDone;
@@ -91,8 +93,11 @@ public sealed class SidebarWindow : Window
         _metrics = metrics;
         _nativeData = nativeData;
         _weatherService = new WeatherService(storage);
+        _updateService = new UpdateService(storage);
         _pluginManager = pluginManager;
         _edgeTrigger = edgeTrigger;
+
+        _settings.UpdateCheckIntervalHours = UpdateService.NormalizeIntervalHours(_settings.UpdateCheckIntervalHours);
 
         var workArea = SystemParameters.WorkArea;
         int initMaxCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, workArea.Width);
@@ -165,6 +170,32 @@ public sealed class SidebarWindow : Window
         // 仅在设置弹层打开期间开启的零钩子失焦/窗外点击监听（设置关闭时完全停止，0% 空闲 CPU）
         _settingsFocusWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _settingsFocusWatchTimer.Tick += (_, _) => CheckSettingsExternalClickOrBlur();
+
+        // 自动更新状态实时同步至 WebUI（角标、进度条与「立即更新」按钮）
+        _updateService.StateChanged += snap =>
+        {
+            _ = Dispatcher.BeginInvoke(() => PostToWeb(new { type = "updateState", update = snap }));
+        };
+
+        // 后台定时检查更新调度器（每 5 分钟核对一次是否到达用户设定的 1h / 12h / 24h 周期）
+        _updateScheduleTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(5) };
+        _updateScheduleTimer.Tick += (_, _) =>
+        {
+            if (_updateService.ShouldRunScheduledCheck(_settings.UpdateCheckIntervalHours))
+            {
+                _ = _updateService.CheckAndAutoDownloadAsync(force: false);
+            }
+        };
+        _updateScheduleTimer.Start();
+
+        // 启动 6 秒后执行首次无感后台检查（避开首屏渲染期）
+        var startupUpdateProbe = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        startupUpdateProbe.Tick += (_, _) =>
+        {
+            startupUpdateProbe.Stop();
+            _ = _updateService.CheckAndAutoDownloadAsync(force: false);
+        };
+        startupUpdateProbe.Start();
 
         _theme.EffectiveThemeChanged += (_, effective) =>
         {
@@ -561,6 +592,37 @@ public sealed class SidebarWindow : Window
                     _ = RefreshWeatherInBackgroundAsync(force: true);
                     break;
 
+                case "setUpdateInterval":
+                    if (root.TryGetProperty("hours", out var hrsProp) && hrsProp.TryGetInt32(out int rawHours))
+                    {
+                        _settings.UpdateCheckIntervalHours = UpdateService.NormalizeIntervalHours(rawHours);
+                        SaveSettings();
+                        if (_updateService.ShouldRunScheduledCheck(_settings.UpdateCheckIntervalHours))
+                        {
+                            _ = _updateService.CheckAndAutoDownloadAsync(force: false);
+                        }
+                    }
+                    break;
+
+                case "checkUpdateNow":
+                    _ = _updateService.CheckAndAutoDownloadAsync(force: true);
+                    break;
+
+                case "installUpdate":
+                    if (_updateService.TryLaunchPendingUpdate(out var installErr))
+                    {
+                        System.Windows.Application.Current.Shutdown();
+                    }
+                    else if (!string.IsNullOrWhiteSpace(installErr))
+                    {
+                        PostToWeb(new
+                        {
+                            type = "updateState",
+                            update = _updateService.Current with { Status = "error", Message = installErr }
+                        });
+                    }
+                    break;
+
                 case "close":
                     SlideOut();
                     break;
@@ -591,6 +653,7 @@ public sealed class SidebarWindow : Window
             maxScreenColumns = WidgetGridEngine.CalculateMaxColumnsForScreen(SystemParameters.WorkArea.Width),
             wallpaper = BuildWallpaperInfo(),
             weather = _weatherService.GetCachedSnapshot(_settings.WeatherLocationId),
+            update = _updateService.Current,
             overApp = _lastOverApp,
             desktopResting = IsRestingOnDesktopLayer,
             startHidden = !_isOpen

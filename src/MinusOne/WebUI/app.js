@@ -40,9 +40,22 @@ const state = {
     weatherLocationId: "101020100",
     weatherCityName: "上海",
     weatherParentCity: "上海",
+    updateCheckIntervalHours: 12,
     widgets: []
   },
   weather: null,
+  update: {
+    isSupported: true,
+    currentVersion: "0.2.0",
+    status: "idle",
+    hasUpdate: false,
+    latestVersion: null,
+    sourceRepo: null,
+    progressPercent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: "当前已是最新版本"
+  },
   effectiveTheme: "dark",
   maxScreenColumns: 0,
   startupEnabled: false,
@@ -196,6 +209,7 @@ window.chrome?.webview?.addEventListener("message", ev => {
       state.plugins = msg.plugins || [];
       state.photos = msg.photos || [];
       if (msg.weather) state.weather = msg.weather;
+      if (msg.update) state.update = Object.assign({}, state.update, msg.update);
       document.body.dataset.overApp = msg.overApp ? "1" : "0";
       document.body.dataset.desktopResting = msg.desktopResting ? "1" : "0";
       if (msg.startHidden) {
@@ -335,6 +349,13 @@ window.chrome?.webview?.addEventListener("message", ev => {
       if (typeof msg.maxScreenColumns === "number" && msg.maxScreenColumns >= MIN_COLS) {
         state.maxScreenColumns = msg.maxScreenColumns;
         syncAppearanceAndControls();
+      }
+      break;
+
+    case "updateState":
+      if (msg.update) {
+        state.update = Object.assign({}, state.update, msg.update);
+        syncUpdateControls();
       }
       break;
   }
@@ -1470,6 +1491,88 @@ function renderColumnSegments() {
   }
 }
 
+function formatBytesMB(bytes) {
+  if (!bytes || bytes <= 0) return "";
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+function syncUpdateControls() {
+  const u = state.update || {};
+  const sec = document.getElementById("secUpdate");
+  if (sec) {
+    sec.classList.toggle("is-gone", u.isSupported === false);
+  }
+
+  const hasUpd = !!(u.isSupported !== false && u.hasUpdate);
+  document.body.dataset.hasUpdate = hasUpd ? "1" : "0";
+
+  const btnSettings = document.getElementById("btnSettings");
+  if (btnSettings) {
+    btnSettings.title = hasUpd && u.latestVersion
+      ? `面板设置 · 发现新版本 v${u.latestVersion}`
+      : "面板设置";
+  }
+
+  const freq = [1, 12, 24].includes(Number(state.settings.updateCheckIntervalHours))
+    ? Number(state.settings.updateCheckIntervalHours)
+    : 12;
+  document.querySelectorAll("#segUpdateFreq button").forEach(b =>
+    b.classList.toggle("on", Number(b.dataset.hours) === freq));
+
+  const curVerEl = document.getElementById("updCurVer");
+  if (curVerEl && u.currentVersion) {
+    curVerEl.textContent = `当前 v${u.currentVersion}`;
+  }
+
+  const box = document.getElementById("updBox");
+  const msgEl = document.getElementById("updMsg");
+  const actBtn = document.getElementById("btnUpdAction");
+  const fillEl = document.getElementById("updFill");
+  const pctEl = document.getElementById("updPct");
+  const bytesEl = document.getElementById("updBytes");
+  if (!box || !msgEl || !actBtn) return;
+
+  const st = u.status || "idle";
+  box.dataset.status = st;
+
+  if (st === "checking") {
+    msgEl.textContent = u.message || "正在从 Gitee 与 GitHub 检查更新...";
+    actBtn.classList.add("is-hidden");
+    actBtn.classList.remove("primary");
+  } else if (st === "downloading") {
+    const pct = Math.max(0, Math.min(100, Number(u.progressPercent || 0)));
+    const verTxt = u.latestVersion ? `v${u.latestVersion}` : "新版本";
+    const srcTxt = u.sourceRepo ? `（${u.sourceRepo}）` : "";
+    msgEl.textContent = `发现 ${verTxt}，正在自动下载${srcTxt}...`;
+    actBtn.classList.add("is-hidden");
+    actBtn.classList.remove("primary");
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (bytesEl) {
+      bytesEl.textContent = u.totalBytes > 0
+        ? `${formatBytesMB(u.downloadedBytes)} / ${formatBytesMB(u.totalBytes)}`
+        : formatBytesMB(u.downloadedBytes);
+    }
+  } else if (st === "ready") {
+    const verTxt = u.latestVersion ? `v${u.latestVersion}` : "新版本";
+    msgEl.textContent = `${verTxt} 已下载完成`;
+    actBtn.textContent = "立即更新";
+    actBtn.dataset.mode = "install";
+    actBtn.classList.remove("is-hidden");
+    actBtn.classList.add("primary");
+  } else if (st === "error") {
+    msgEl.textContent = u.message || "检查或下载更新失败";
+    actBtn.textContent = "重试";
+    actBtn.dataset.mode = "check";
+    actBtn.classList.remove("is-hidden", "primary");
+  } else {
+    msgEl.textContent = u.message || `当前已是最新版本 v${u.currentVersion || "0.2.0"}`;
+    actBtn.textContent = "检查更新";
+    actBtn.dataset.mode = "check";
+    actBtn.classList.remove("is-hidden", "primary");
+  }
+}
+
 function syncAppearanceAndControls() {
   document.body.dataset.theme = state.effectiveTheme;
   document.body.dataset.transparent = state.settings.transparentBackground ? "1" : "0";
@@ -1505,6 +1608,7 @@ function syncAppearanceAndControls() {
   if (isPro) {
     document.getElementById("colProHint")?.classList.remove("show");
   }
+  syncUpdateControls();
   syncLicenseCards();
 }
 
@@ -1647,6 +1751,25 @@ document.querySelectorAll(".sw-row[data-bool]").forEach(row => {
 
 document.getElementById("rowStartup").addEventListener("click", () => {
   postHost({ type: "setStartup", enabled: !state.startupEnabled });
+});
+
+document.getElementById("segUpdateFreq")?.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-hours]");
+  if (!btn) return;
+  const hours = Number(btn.dataset.hours);
+  if (![1, 12, 24].includes(hours)) return;
+  state.settings.updateCheckIntervalHours = hours;
+  postHost({ type: "setUpdateInterval", hours });
+  syncUpdateControls();
+});
+
+document.getElementById("btnUpdAction")?.addEventListener("click", e => {
+  const mode = e.currentTarget.dataset.mode || "check";
+  if (mode === "install") {
+    postHost({ type: "installUpdate" });
+  } else {
+    postHost({ type: "checkUpdateNow" });
+  }
 });
 
 // Pro 卡片有两份实例（设置页内嵌 + 弹层），用事件委托统一处理激活动作

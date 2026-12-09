@@ -128,8 +128,17 @@ namespace MinusOneSetup
             if (reportStatus != null) reportStatus("正在停止运行中的旧版进程...");
             foreach (var p in Process.GetProcessesByName("MinusOne"))
             {
-                try { p.Kill(); p.WaitForExit(2000); } catch { }
+                try
+                {
+                    if (!p.WaitForExit(1200))
+                    {
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch { }
             }
+            System.Threading.Thread.Sleep(450);
 
             Directory.CreateDirectory(installDir);
 
@@ -158,7 +167,24 @@ namespace MinusOneSetup
                         if (!string.IsNullOrEmpty(parent))
                             Directory.CreateDirectory(parent);
 
-                        entry.ExtractToFile(fullPath, true);
+                        for (int attempt = 1; ; attempt++)
+                        {
+                            try
+                            {
+                                entry.ExtractToFile(fullPath, true);
+                                break;
+                            }
+                            catch (IOException)
+                            {
+                                if (attempt >= 8) throw;
+                                System.Threading.Thread.Sleep(350);
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                if (attempt >= 8) throw;
+                                System.Threading.Thread.Sleep(350);
+                            }
+                        }
                     }
                 }
             }
