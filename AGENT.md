@@ -322,7 +322,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 ---
 
 ## 7. 本地构建、自动打包与运行
-> **强制开发约定（每次改代码必做）**：**每次修改任何代码（主程序、SDK 或插件）后，必须执行 `packaging\pack.ps1` 重新生成 `dist\` 下的全部内容**（包括 `dist\MinusOne\`、`dist\安装-MinusOne.bat`、`dist\MinusOne-v<版本>-win-x64.zip` 以及独立一键安装程序 `dist\MinusOne-Setup-v<版本>-win-x64.exe`），严禁只改代码不更新 `dist\` 产物。
+> **强制开发约定（每次改代码必做）**：**每次修改任何运行代码（主程序、SDK、WebUI、插件或安装器）后，必须执行 `packaging\pack.ps1` 重新生成 `dist\` 下的全部内容**（包括 `dist\MinusOne\`、`dist\安装-MinusOne.bat`、`dist\MinusOne-v<版本>-win-x64.zip` 以及独立一键安装程序 `dist\MinusOne-Setup-v<版本>-win-x64.exe`），严禁只改代码不更新 `dist\` 产物。若**没有修改代码、仅修改说明文档**（如 `AGENT.md`、`README.md`、`docs\` 等），则无需重新打包，详见 §8.1 第 4 条。
 
 本机 `.NET 8 SDK` 安装在用户目录 `%LOCALAPPDATA%\Microsoft\dotnet`（已加入用户 `PATH`）。
 
@@ -373,20 +373,31 @@ dotnet run --project .\src\MinusOne\MinusOne.csproj
 2. **Gitee（面向国内用户 / 小白一键下载使用）**：`https://gitee.com/gyl_coding/minus-one.git`
 
 ### 8.1 强制双仓同步、递增小版本与更新说明规范
-**每次发布新版本或对外同步到 GitHub 与 Gitee 时，必须严格遵守以下三条铁律：**
+**每次发布新版本或对外同步到 GitHub 与 Gitee 时，必须严格遵守以下四条规则：**
 
 1. **必须升级一个小版本号，严禁同版本覆盖**：
    - 发版前必须先递增 `src/MinusOne/MinusOne.csproj` 中的 `<Version>` 小版本号（Patch 号 +1，例如 `0.2.0` → `0.2.1` → `0.2.2`）。
    - **严禁复用已发布过的版本号强推覆盖旧 Tag 或旧 Release**（一是为了保留清晰可追溯的历史版本归档，二是为了让老版本客户端的内置自动更新功能能通过版本号比对立即检测到新版本）。`publish-release.ps1` 会自动检查远端 Tag，若检测到同版本号已存在将直接拒绝覆盖。
 2. **必须附带清晰的更新内容介绍**：
    - 每次执行 `publish-release.ps1` 发布时，必须通过 `-ReleaseNotes`（或 `-NotesFile`）明确编写本次版本的更新内容（按新增功能 / 体验优化 / 问题修复清晰分条说明），同步展示在 GitHub Releases 与 Gitee 发行版页面中。
-3. **双仓代码与 `.exe` 同步发布**：
+3. **双仓代码与 `.exe` 同步发布（有代码变更时）**：
    - 同时将源码与新版本标签 `v<版本>` 推送到 GitHub 与 Gitee，并将最新编译的 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip` 同步上传至两个仓库的发行版：
 
 ```powershell
 # 1) 先在 src/MinusOne/MinusOne.csproj 升级一个小版本号（如 0.2.0 -> 0.2.1）
 # 2) 一键执行：隐私审计 -> 版本防覆盖检查 -> pack.ps1 打包 -> 双仓推送代码与新 Tag -> 双仓发布 EXE 发行版与更新说明
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.ps1 -ReleaseNotes "### 更新内容`n- 新增 ...`n- 优化 ...`n- 修复 ..."
+```
+
+4. **仅修改说明文档时：只提交推送代码，不需要发版**：
+   - 若本次仅修改说明文档或文档展示图片（如 `AGENT.md`、`README.md`、`docs\`、`LICENSE` 等），**没有修改任何主程序、WebUI、SDK、插件或打包安装器代码**，则**只做 `git commit` 并同步推送分支到 GitHub 与 Gitee，不需要执行 `pack.ps1` 打包、不需要升级版本号、也不需要发版上传 `.exe` / `.zip`**（避免无实质代码变化的空版本触发存量用户客户端无意义的自动更新下载）：
+
+```powershell
+git add AGENT.md README.md
+git commit -m "📝 docs: 更新说明文档"
+git push github HEAD:main
+git push gitee HEAD:main
+git push gitee HEAD:master
 ```
 
 - **GitHub 发布通道**：推送 `main` 分支与 `v<版本>` 标签，并通过 GitHub Releases API 自动创建/更新对应 Release，上传 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip`。
