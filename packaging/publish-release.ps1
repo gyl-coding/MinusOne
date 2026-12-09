@@ -215,13 +215,17 @@ if ($giteeToken) {
         } catch { }
 
         if ($gtRelease -and $gtRelease.id) {
-            $gtPatchBytes = [System.Text.Encoding]::UTF8.GetBytes((@{
-                access_token = $giteeToken
-                tag_name     = $tag
-                name         = "MinusOne $tag"
-                body         = $ReleaseNotes
-            } | ConvertTo-Json -Compress))
-            $gtRelease = Invoke-RestMethod -Method Patch -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)" -Body $gtPatchBytes -ContentType "application/json; charset=utf-8"
+            try {
+                $gtPatchBytes = [System.Text.Encoding]::UTF8.GetBytes((@{
+                    access_token     = $giteeToken
+                    tag_name         = $tag
+                    name             = "MinusOne $tag"
+                    body             = $ReleaseNotes
+                    target_commitish = "master"
+                } | ConvertTo-Json -Compress))
+                $patched = Invoke-RestMethod -Method Patch -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)" -Body $gtPatchBytes -ContentType "application/json; charset=utf-8"
+                if ($patched -and $patched.id) { $gtRelease = $patched }
+            } catch { }
         } else {
             $gtPostBytes = [System.Text.Encoding]::UTF8.GetBytes((@{
                 access_token     = $giteeToken
