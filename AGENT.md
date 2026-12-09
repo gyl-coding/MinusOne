@@ -79,30 +79,125 @@
 
 ---
 
-## 4. 新增小组件开发规范（强制 Web 插件化）
-**所有后续新增的小组件，一律按独立 Web 插件放在 `plugins\<Name>Plugin\` 目录：**
+## 4. 插件开发与社区贡献规范（强制 Web 插件化）
 
+**所有新增的小组件，一律按独立 Web 插件放在 `plugins\<Name>Plugin\` 目录开发。无论是官方迭代还是社区贡献，均须严格遵守以下规范：**
+
+### 4.1 目录结构、清单与入口契约（技术基础）
 1. **存放目录**：
-   - 源码目录：`plugins\<Name>Plugin\`（只需 `plugin.json` + `widget.js` ES 模块，无需 `.csproj` 编译）。
-   - 运行目录：打包后部署到 `<AppDir>\Plugins\<Name>\`（便携模式下用户也可直接放进 `<安装目录>\Plugins\`，热刷新即生效）。
-2. **必须提供 `plugin.json` 清单**（选择列表只读此文件，不加载 JS）：
+   - 源码目录：`plugins\<Name>Plugin\`（包含 `plugin.json` + `widget.js` ES 模块及说明文档，**无需 `.csproj`、不编译 `.dll`**）。
+   - 运行目录：`pack.ps1` 打包后自动部署到 `<安装目录>\Plugins\<Name>\`（便携模式下用户也可直接放入 `<安装目录>\Plugins\`，重启或刷新即生效）。
+2. **必须提供 `plugin.json` 清单**（组件库列表仅解析此 JSON 元数据，绝不提前加载 JS）：
    ```json
    {
      "id": "plugin.example",
      "name": "示例组件",
-     "description": "一句话功能说明",
+     "description": "一句话功能说明（若涉及联网需在此或 README 注明数据来源）",
      "version": "1.0.0",
-     "author": "MinusOne Studio",
+     "author": "Your Name",
      "defaultSize": "Small",
      "isProOnly": false,
      "webEntry": "widget.js"
    }
    ```
-3. **入口契约 (`widget.js`) 与零后台占用铁律**：
+3. **入口契约 (`widget.js`)**：
    - 导出 `export function mount(el, ctx)`，返回 `{ updateTelemetry?(t, cpuHistory), unmount?() }`。
-   - **未放置到负一屏时**：仅读取 `plugin.json` 在组件库展示「插件 · 未加载」，**不动态 `import()` 也不执行任何代码（0 内存 / 0 CPU）**。
-   - **放置到负一屏时**：`app.js` 按需 `import("https://plugins.minusone.local/<Slot>/widget.js")` 并调用 `mount(el, ctx)`；移除最后一个实例时立即调用 `unmount()` 并释放模块引用。
-   - 必须适配 `data-size="Slim|Small|Medium|Large"` 四档形态与深浅色 CSS 变量（`--text`, `--text-2`, `--widget-bg` 等）。
+   - 宿主注入的 `ctx` 标准能力包括：
+     - `ctx.instance`：当前组件实例（含 `id`、`size`、`config` 键值对象）；
+     - `ctx.saveConfig()`：将 `ctx.instance.config` 持久化保存到本地配置；
+     - `ctx.getTelemetry()` / `ctx.getPhotos()`：只读获取宿主已采集的系统遥测或相册列表；
+     - `ctx.launch(target)`：由用户点击触发打开受控外部程序、路径或 `ms-settings:` 系统设置深链；
+     - `ctx.mediaControl(action)`：系统媒体播放控制（`toggle` / `prev` / `next`）。
+   - 必须完整适配 `data-size="Slim|Small|Medium|Large"` 四档尺寸，并全部使用宿主深浅色 CSS 变量（`--text`、`--text-2`、`--text-3`、`--widget-bg`、`--ctl-chip`、`--accent` 等）。
+
+### 4.2 协作与提交流程（先 Fork → 开发 → 请求合并）
+1. **先 Fork 仓库**：开发者请先在 GitHub（`https://github.com/gyl-coding/MinusOne`）或 Gitee（`https://gitee.com/gyl_coding/minus-one`）**Fork** 本仓库到个人账号下，严禁直接向主分支强推。
+2. **独立分支开发**：基于最新 `main` 分支创建特性分支（推荐命名：`feat/plugin-<插件英文名>`，如 `feat/plugin-pomodoro`），仅在 `plugins\<Name>Plugin\` 目录下新增或修改本插件文件；非必要不得改动宿主 C# 与主界面核心代码（若确需扩展宿主 `ctx` 桥接接口，请先提 Issue 沟通）。
+3. **提交 Pull Request（PR）请求合并**：完成自测（见 §4.10）后向主仓库 `main` 发起 Pull Request，按要求附上插件介绍与演示图/视频，经维护者完成安全、体积、性能及视觉审核后合并入库并随下一小版本发布。
+
+### 4.3 插件介绍与视觉演示（图 / 视频二选一必填）
+每个插件在提交 PR 时（同时建议在 `plugins\<Name>Plugin\README.md` 中留档），**必须提供清晰的插件说明，并附带真实运行截图或演示视频（图 / 视频二选一必须提供，缺一不予合并）**：
+- **文字介绍（必填）**：插件名称与 `id`、核心功能与适用场景、交互操作说明、是否联网及数据来源、可配置项说明。
+- **视觉演示（图 / 视频二选一必选）**：
+  - **方案 A · 高清真实截图**：展示插件在 **深色 / 浅色** 模式及 **细 (`Slim`) / 小 (`Small`) / 中 (`Medium`) / 大 (`Large`)** 四档尺寸下的实际渲染效果（推荐 WebP 格式，单张 ≤ 150 KB）；
+  - **方案 B · 演示视频 / 动图**：针对强交互或动态效果插件，提供直观的操作录屏（MP4 / WebP / GIF，建议 ≤ 5 MB；大体积视频请直接上传至 PR 描述正文，**不要把数 MB 的视频文件提交进 Git 源码目录**，参见 §4.5 体积限制）。
+
+### 4.4 文件写入与持久化规范（严禁散落，统一归入安装目录）
+1. **优先使用 `ctx.saveConfig()` 存配置**：组件开关、城市/列表项、用户偏好等轻量状态，一律写入 `ctx.instance.config`（字符串键值或序列化 JSON）并调用 `ctx.saveConfig()`，由宿主统一原子写入 **`<安装目录>\Data\settings.json`**。
+2. **独立文件必须落在安装目录 `Data\` 下**：若插件确需写入独立缓存或数据文件（须经宿主 `IStorageService` 通道），**必须且只能**存放在 **`<安装目录>\Data\Plugins\<pluginId>\`** 子目录中（仅当处于 MSIX 商店版或 `Program Files` 只读目录时，由 `IStorageService` 自动透明回退至 `LocalFolder\Plugins\<pluginId>\`，便携与默认安装下一律不出安装目录）。
+3. **严禁写入的位置**：
+   - 严禁往 `C:\` 根目录、桌面、文档、`%APPDATA%`、`%TEMP%` 或注册表散落任何私有文件；
+   - 严禁往插件自身静态源码目录（`<安装目录>\Plugins\<Name>\`）写运行时数据（版本升级覆盖安装时会被清空）；
+   - 严禁依赖 WebView2 的 `localStorage` / `IndexedDB` 存储不可丢失的用户核心数据（清理 WebView2 缓存或迁移目录即丢失）。
+
+### 4.5 插件静态资源与体积上限
+MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严格瘦身：
+- **单插件目录总大小硬上限：≤ 500 KB**（推荐控制在 **100 KB 以内**）。
+- **单文件体积上限**：
+  - 脚本与样式（`widget.js` 等）：总计 **≤ 100 KB**；
+  - 图标优先使用**内联 SVG 矢量路径**与 CSS 渐变；确需附带位图资源一律转为 **WebP**，单张 **≤ 100 KB**。
+- **严禁放入插件目录的内容**：
+  - 严禁提交 `node_modules\`、`.map` SourceMap、构建缓存或未压缩的 PNG/BMP/PSD 原图；
+  - 严禁打包重型前端框架/图表库整包（如完整版 React / Vue / ECharts / Three.js / Moment.js），提倡零依赖原生 ES Module；
+  - 严禁附带字体文件（`.ttf` / `.otf` / `.woff2`，统一继承宿主字体栈）、音频/视频大文件或任何二进制可执行程序/脚本（`.exe` / `.dll` / `.bat` / `.ps1` / `.vbs`）。
+
+### 4.6 插件联网行为规范
+1. **离线优先原则**：纯本地功能（时钟、待办、计时、换算、本地快捷入口等）**严禁发起任何网络请求**。
+2. **透明声明与强制 HTTPS**：确需联网获取公开数据的插件，必须在 `plugin.json` 或插件 `README.md` 中**明确声明所请求的目标域名与用途**，且**仅允许使用 `https://` 加密请求**（禁止明文 `http://` 与不安全的 WebSocket `ws://`）。
+3. **零遥测与隐私保护**：严禁接入任何第三方统计埋点、监控上报或广告 SDK；严禁采集或外传本机硬件指纹、用户名、文件路径、剪贴板或用户输入的私有内容。
+4. **请求节流、超时控制与休眠停网**：
+   - 必须做好本地缓存与请求节流（常规信息流/天气/汇率类接口刷新间隔 **≥ 15 分钟**，严禁秒级轮询压测第三方接口）；
+   - 所有 `fetch` 请求必须绑定 `AbortController` 超时控制（建议 **≤ 8 秒**）；
+   - **面板处于隐藏休眠态（`document.body.classList.contains("paused")`）时，严禁在后台继续定时发起网络请求**，应在面板重新滑出显示后再按缓存过期策略按需刷新。
+5. **断网优雅降级与密钥规范**：无网络、请求超时或接口异常时，必须回退展示上次缓存或友好的离线提示，**严禁白屏、抛未捕获异常或死循环无限重试**；严禁在源码中硬编码作者个人的付费私有 API Key（如需个人 Token，应做成组件内用户自行填入并存于本地 `config`）。
+
+### 4.7 非本插件关联文件的操作处理行为
+插件运行在共享宿主进程中，对本插件之外的用户文件与系统资源必须保持**零侵入、零破坏**：
+1. **默认禁止越界访问**：除宿主已显式提供的只读接口（如 `ctx.getPhotos()` 仅只读映射 `图片\MinusOne`）外，插件**不得扫描、遍历或读取用户磁盘上的任意其他目录与文件**。
+2. **对外部用户文件严格只读，绝对禁止修改与删除**：即便用户主动将某外部文件/目录关联给插件（如展示图片、快捷方式指向某文档），插件也**仅限只读展示或调用打开**，**严禁修改、覆盖、移动、重命名或删除任何非本插件创建的外部文件**。
+3. **外部程序与文件打开必须受控且由用户显式触发**：
+   - 打开外部应用、文件夹或 URL 必须经由 `ctx.launch(target)`，且**只能在用户主动点击事件（`click`）中触发**；
+   - 严禁在 `mount()` 初始化或定时器中自动弹窗/拉起外部进程；
+   - 严禁调用或拼接 `cmd.exe`、`powershell.exe`、`wscript.exe`、`mshta.exe`、`rundll32.exe` 等命令解释器执行脚本或带参命令。
+
+### 4.8 安全底线（一票否决红线）
+触碰以下任一条安全红线的 PR 将直接关闭拒收：
+1. **严禁提权、驱动与全局钩子**：遵守 §2.1 纯净原则，严禁任何请求管理员权限、加载驱动/DLL、注入进程、修改系统注册表或篡改系统开机启动项的行为。
+2. **严禁动态代码执行与远程脚本**：严禁使用 `eval()`、`new Function()`、`setTimeout("code")`、`document.write()`；严禁通过 `<script src="https://...">`、动态 `import("https://远程域名/...")` 或 `<iframe src="...">` 加载并执行任何远端代码（插件所有可执行代码必须 100% 静态随包受审）。
+3. **强制防 DOM XSS**：一切来自网络接口返回、外部文件名或用户输入的数据，写入 DOM 时**必须使用 `textContent` / 属性赋值或经过严格的 HTML 字符转义**，严禁原样拼接到 `innerHTML` 中（防止恶意响应在 WebView2 内触发 XSS 进而伪造宿主通信消息）。
+4. **严禁越权篡改宿主与其他组件**：插件只允许操作 `mount(el, ctx)` 传入的 `el` 卡片内部节点；**严禁**访问或劫持 `window.chrome.webview`、严禁伪造宿主内部控制消息（如 `activateLicense`、`installUpdate`、`setColumns`、`saveWidgets`）、严禁修改全局 CSS 变量、`document.body` 或其他小组件的 DOM。
+5. **严禁代码混淆与暗桩**：所有提交的 JS/CSS 源码必须保持清晰可读、格式规范，**严禁提交经过混淆（obfuscated）、加密或单行不可读压缩的代码**。
+
+### 4.9 性能与静默资源占用规范
+作为常驻桌面的负一屏工具，「用时丝滑、闲时零感」是核心生命线：
+1. **未放置 = 0 内存 / 0 CPU**：未添加到面板时宿主仅读取 `plugin.json`；只有用户把组件放上面板时才动态 `import()` 对应 `widget.js`，移除最后一个实例后立即调用 `unmount()` 并释放模块引用。
+2. **面板隐藏 = 0% 空闲 CPU（强制休眠）**：
+   - 面板收起隐藏时，`document.body` 会自动标记 `.paused` 类；
+   - 插件内部的 `setInterval`、动画帧（`requestAnimationFrame`）、轮询及耗时计算，**在 `document.body.classList.contains("paused")` 为 `true` 时必须立即跳过或暂停**，严禁在后台空转耗电。
+3. **可见态性能约束**：
+   - 严禁编写常驻 `60fps` 的 `requestAnimationFrame` 空转死循环，仅在数据变化或交互过渡期间触发必要的局部 DOM 更新；
+   - 遵守 §5 铁律：**严禁在插件卡片内使用 `backdrop-filter`**（会导致合成器失效与额外 GPU 开销），避免使用超大半径 `box-shadow` / `filter: blur()` 动画；
+   - 插件 CSS 选择器必须使用独立前缀（如 `.w-<pluginname> ...`）严格限定作用域，禁止写全局标签选择器（如直接写 `div {}`、`button {}`）污染宿主。
+4. **彻底卸载（零内存泄漏）**：`unmount()` 必须成对清理 `mount()` 期间创建的全部 `setInterval` / `setTimeout`、中断进行中的 `AbortController`、解绑所有注册在 `window` / `document` 上的全局事件监听器，并移除挂载的根节点。
+
+### 4.10 提交前自测清单（PR 必检）
+提交 Pull Request 前，开发者必须在本地逐项完成以下自测并在 PR 描述中勾选确认：
+1. **编译与完整打包自测**：
+   - 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\pack.ps1`，确认零报错生成 `dist\MinusOne\Plugins\<Name>\`，且该插件目录总体积 **≤ 500 KB**。
+2. **四档尺寸 × 深浅色 × 透明度全矩阵视觉自测**：
+   - 在编辑模式逐一切换 **细 (`Slim 148×66`)、小 (`Small 148×148`)、中 (`Medium 312×148`)、大 (`Large 312×312`)** 四种形态，确认均无内容溢出圆角、无文字重叠截断异常、无大片死白留空；
+   - 切换设置页 **深色 / 浅色** 主题，并拖动 **「小组件透明背景」（测试 `0%` 关、`50%` 毛玻璃、`100%` 全透三档）**，确认文字、图标、边框在桌面壁纸与纯白背景窗口上方均清晰可读；
+   - 可使用宿主内置离屏渲染开关一键出图核验：
+     ```powershell
+     .\dist\MinusOne\MinusOne.exe --render=design\plugin-check-dark.png --theme=dark --cols=3 --height=980
+     .\dist\MinusOne\MinusOne.exe --render=design\plugin-check-light.png --theme=light --cols=3 --height=980
+     ```
+3. **生命周期与静默占用自测**：
+   - 在「组件库」中连续执行 **添加 → 切换四档尺寸 → 拖拽排序 → 移除 → 重新添加** 至少 3 轮，确认功能正常、事件未重复触发；
+   - 面板收起隐藏静置 1 分钟，在任务管理器中确认 `MinusOne` + `WebView2` 子进程 CPU 占用趋近 **`0%`**，内存无持续爬升。
+4. **异常兜底与日志零报错自测**：
+   - 模拟断网（针对联网插件）、首次空配置、超长文本输入等边界场景，确认有优雅兜底提示且不崩布局；
+   - 右键系统托盘图标 →「打开日志文件」检查 `<安装目录>\MinusOne.log`，确认启动发现、挂载、交互与卸载全流程**零 `clientError`、零清单解析警告、零未捕获异常**。
 
 ---
 
