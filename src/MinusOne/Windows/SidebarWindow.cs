@@ -56,6 +56,7 @@ public sealed class SidebarWindow : Window
     private readonly DispatcherTimer _hideFallbackTimer;
     private readonly DispatcherTimer _slideInCompleteTimer;
     private readonly DispatcherTimer _elevateFallbackTimer;
+    private readonly DispatcherTimer _settingsFocusWatchTimer;
 
     private bool _webReady;
     private bool _firstPaintDone;
@@ -65,6 +66,8 @@ public sealed class SidebarWindow : Window
     private bool _isFloatingOverlay;
     private bool _isEditingInWeb;
     private bool _isSettingsOpenInWeb;
+    private bool _hadForegroundDuringSettings;
+    private DateTimeOffset _settingsOpenedAtUtc;
     private int _telemetryTickCount;
     private string? _wallpaperUrl;
     private bool _lastOverApp;
@@ -159,6 +162,10 @@ public sealed class SidebarWindow : Window
         _elevateFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
         _elevateFallbackTimer.Tick += (_, _) => FinishElevateToFloatingOverlay();
 
+        // 仅在设置弹层打开期间开启的零钩子失焦/窗外点击监听（设置关闭时完全停止，0% 空闲 CPU）
+        _settingsFocusWatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        _settingsFocusWatchTimer.Tick += (_, _) => CheckSettingsExternalClickOrBlur();
+
         _theme.EffectiveThemeChanged += (_, effective) =>
         {
             Dispatcher.Invoke(() =>
@@ -172,10 +179,25 @@ public sealed class SidebarWindow : Window
         Loaded += async (_, _) => await InitializeWebViewAsync();
         Deactivated += (_, _) =>
         {
-            if (_isOpen && _isFloatingOverlay && !_isEditingInWeb && !_isSettingsOpenInWeb)
+            _ = Dispatcher.BeginInvoke(() =>
             {
-                SlideOut();
-            }
+                if (Win32Interop.IsWindowForeground(this))
+                    return;
+
+                if (_isSettingsOpenInWeb)
+                {
+                    if (DateTimeOffset.UtcNow - _settingsOpenedAtUtc >= TimeSpan.FromMilliseconds(160))
+                    {
+                        DismissSettingsOnExternalBlur();
+                    }
+                    return;
+                }
+
+                if (_isOpen && _isFloatingOverlay && !_isEditingInWeb)
+                {
+                    SlideOut();
+                }
+            });
         };
     }
 
@@ -364,9 +386,26 @@ public sealed class SidebarWindow : Window
                     break;
 
                 case "uiState":
+                    bool wasSettingsOpen = _isSettingsOpenInWeb;
                     if (root.TryGetProperty("editing", out var ed)) _isEditingInWeb = ed.GetBoolean();
                     if (root.TryGetProperty("settingsOpen", out var so)) _isSettingsOpenInWeb = so.GetBoolean();
                     if (_isEditingInWeb || _isSettingsOpenInWeb) _autoHideTimer.Stop();
+
+                    if (_isSettingsOpenInWeb && !wasSettingsOpen)
+                    {
+                        _settingsOpenedAtUtc = DateTimeOffset.UtcNow;
+                        _hadForegroundDuringSettings = Win32Interop.IsWindowForeground(this);
+                        Activate();
+                        if (Win32Interop.IsWindowForeground(this)) _hadForegroundDuringSettings = true;
+                        _settingsFocusWatchTimer.Start();
+                    }
+                    else if (!_isSettingsOpenInWeb)
+                    {
+                        _settingsFocusWatchTimer.Stop();
+                        _hadForegroundDuringSettings = false;
+                        if (wasSettingsOpen) SaveSettings();
+                    }
+
                     // 编辑 / 设置时窗口自动切回非透明模式（浮出底板 + 投影）
                     ApplyBackdrop();
                     // 若刚刚在设置里打开了「桌面始终显示」且当前底下没有遮挡窗口，关闭设置后直接沉回桌面常驻层
@@ -1133,6 +1172,65 @@ public sealed class SidebarWindow : Window
             Topmost = true;
             Win32Interop.SetTopmost(this, true);
         }
+    }
+
+    private void CheckSettingsExternalClickOrBlur()
+    {
+        if (!_isSettingsOpenInWeb)
+        {
+            _settingsFocusWatchTimer.Stop();
+            return;
+        }
+
+        bool isFg = Win32Interop.IsWindowForeground(this);
+        if (isFg)
+        {
+            _hadForegroundDuringSettings = true;
+        }
+
+        if (DateTimeOffset.UtcNow - _settingsOpenedAtUtc < TimeSpan.FromMilliseconds(200))
+            return;
+
+        var buttons = System.Windows.Forms.Control.MouseButtons;
+        bool mousePressedOutside =
+            (buttons & (System.Windows.Forms.MouseButtons.Left | System.Windows.Forms.MouseButtons.Right)) != 0
+            && !IsCursorInsidePanelBounds();
+
+        bool lostForeground = _hadForegroundDuringSettings && !isFg;
+
+        if (mousePressedOutside || lostForeground)
+        {
+            DismissSettingsOnExternalBlur();
+        }
+    }
+
+    private void DismissSettingsOnExternalBlur()
+    {
+        if (!_isSettingsOpenInWeb) return;
+        _settingsFocusWatchTimer.Stop();
+        _isSettingsOpenInWeb = false;
+        _hadForegroundDuringSettings = false;
+
+        SaveSettings();
+        PostToWeb(new { type = "closeSettings" });
+        ApplyBackdrop();
+
+        // 全屏/浮动弹出态：点击窗口外部失焦时同步平滑滑出收起面板；
+        // 非全屏/桌面常驻态：仅保存并关闭设置页，保留桌面组件固定显示。
+        if (_isOpen && _isFloatingOverlay && !_isEditingInWeb)
+        {
+            SlideOut();
+        }
+    }
+
+    private bool IsCursorInsidePanelBounds()
+    {
+        var cursorPx = System.Windows.Forms.Control.MousePosition;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double cx = cursorPx.X / dpi.DpiScaleX;
+        double cy = cursorPx.Y / dpi.DpiScaleY;
+        double targetLeft = SystemParameters.WorkArea.Right - Width - EdgeMarginRight;
+        return cx >= targetLeft && cx <= targetLeft + Width && cy >= Top && cy <= Top + Height;
     }
 
     private bool IsCursorInsideSidebarOrRightEdge()

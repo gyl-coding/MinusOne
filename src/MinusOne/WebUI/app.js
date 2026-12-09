@@ -150,6 +150,7 @@ function runSlideOut() {
   state.visible = false;
   setEditing(false);
   setSettingsOpen(false);
+  setLicenseOpen(false);
 
   const finish = () => {
     if (seq !== slideAnimSeq || state.visible) return;
@@ -295,6 +296,11 @@ window.chrome?.webview?.addEventListener("message", ev => {
 
     case "openSettings":
       setSettingsOpen(true);
+      break;
+
+    case "closeSettings":
+      if (state.settingsOpen) setSettingsOpen(false);
+      if (state.licenseOpen) setLicenseOpen(false);
       break;
 
     case "startupState":
@@ -1304,6 +1310,10 @@ function syncPlate() {
   panel.classList.toggle("plate", state.editing || state.settingsOpen || state.licenseOpen);
 }
 
+function pushUiState() {
+  postHost({ type: "uiState", editing: state.editing, settingsOpen: !!(state.settingsOpen || state.licenseOpen) });
+}
+
 function setEditing(on) {
   if (state.editing === on) return;
   state.editing = on;
@@ -1312,11 +1322,12 @@ function setEditing(on) {
   syncPlate();
   if (on) {
     setSettingsOpen(false);
+    setLicenseOpen(false);
     mounted.forEach(ctrl => ctrl.closeSearch?.());
     postHost({ type: "refreshPlugins" });
     renderLibrary();
   }
-  postHost({ type: "uiState", editing: state.editing, settingsOpen: state.settingsOpen });
+  pushUiState();
 }
 
 function setSettingsOpen(on) {
@@ -1326,7 +1337,7 @@ function setSettingsOpen(on) {
   if (on) setEditing(false);
   if (on && state.licenseOpen) setLicenseOpen(false);
   syncPlate();
-  postHost({ type: "uiState", editing: state.editing, settingsOpen: state.settingsOpen });
+  pushUiState();
 }
 
 /* 未激活弹层：底部「未激活」入口打开，内含激活输入与三个二维码 */
@@ -1341,7 +1352,7 @@ function setLicenseOpen(on) {
     syncLicenseCards();
   }
   syncPlate();
-  postHost({ type: "uiState", editing: state.editing, settingsOpen: state.settingsOpen });
+  pushUiState();
 }
 
 /* 伪液态玻璃的模糊底：把壁纸按「屏幕尺寸 + 填充方式 + 窗口偏移」画在窗口底下，

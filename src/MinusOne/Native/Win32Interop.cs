@@ -339,6 +339,13 @@ public static class Win32Interop
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
+    public static bool IsWindowForeground(Window window)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+        return GetForegroundWindow() == hwnd;
+    }
+
     public static void SendToDesktopBottom(Window window)
     {
         var hwnd = new WindowInteropHelper(window).Handle;
