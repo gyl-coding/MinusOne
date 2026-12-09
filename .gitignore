@@ -40,10 +40,8 @@ weather-cache.json
 *.dat
 MinusOne.log*
 
-# ---------- WebUI 真实二维码（个人微信 / 群码 / 收款码，不入公开源码分支） ----------
-# 图片仅在本地打包时随 pack.ps1 进入编译后的发布包，源码仓库排除以防被爬虫批量抓取。
-src/MinusOne/WebUI/assets/*.png
-src/MinusOne/WebUI/assets/*.jpg
+# ---------- WebUI 真实二维码（收款码，不入公开源码分支） ----------
+src/MinusOne/WebUI/assets/qr-pay.png
 
 # ---------- 离屏渲染自检产物 ----------
 design/render.png

@@ -96,11 +96,13 @@ Windows 的桌面小组件要联网、要微软账号、还会自己弹出来；
 
 <p align="center"><img src="docs/assets/settings.webp" width="330" alt="MinusOne 设置面板：主题模式、透明背景、列参考线、面板固定方式、自动隐藏、游戏模式、开机自启"></p>
 
-## 不装就不占资源
+## 一直开着也不心疼
 
-插件是纯 Web 插件（`plugin.json` + 一个 `widget.js`），不编译 DLL。没放到面板上的插件只读一次清单，**不加载、不执行**；面板收起时所有组件收到 `OnDeactivated()`，定时器和轮询全部停掉。
+插件是纯 Web 插件（`plugin.json` + 一个 `widget.js`），不编译 DLL。没放到面板上的插件只读一次清单，**不加载、不执行**；面板收起时所有组件收到 `OnDeactivated()`，定时器和轮询全部停掉——放着不动，它就是一张图。
 
-所以放着不动，它就是一张图。
+在任务管理器里按 minusone 筛一下，就剩两行：主程序 34MB、WebView2 管理器 107MB；CPU 0.3%，闲置时磁盘读写 0MB/秒，GPU 基本不动，电源使用情况是「非常低」。
+
+<p align="center"><img src="docs/assets/memory.webp" width="820" alt="任务管理器按 minusone 筛选：MinusOne 34.1MB、WebView2 管理器 107.5MB，CPU 均为 0.3%，磁盘 0MB/秒，电源使用情况非常低"></p>
 
 ## 下载安装
 
@@ -127,7 +129,24 @@ Windows 的桌面小组件要联网、要微软账号、还会自己弹出来；
 
 ## 用户交流群
 
-用起来遇到问题、想提功能，欢迎到 [GitHub Issues](https://github.com/gyl-coding/MinusOne/issues) 或 [Gitee Issues](https://gitee.com/gyl_coding/minus-one/issues) 留言。微信群二维码还在整理，弄好会放在这里。
+用久了想吐槽、碰到问题想找人问、或者想看下一版先做什么，都可以进群；不想进群也可以直接加作者微信。
+
+<table align="center">
+  <tr>
+    <td align="center">
+      <img src="src/MinusOne/WebUI/assets/qr-group.png" width="240" alt="MinusOne 微信用户交流群二维码"><br>
+      <b>用户交流群</b>
+    </td>
+    <td align="center">
+      <img src="src/MinusOne/WebUI/assets/qr-author.png" width="240" alt="作者微信二维码"><br>
+      <b>作者微信</b>
+    </td>
+  </tr>
+</table>
+
+<p align="center"><sub>微信群二维码有有效期（微信的限制），失效了就在 <a href="https://github.com/gyl-coding/MinusOne/issues">Issue</a> 里说一声，我会重新贴一张。</sub></p>
+
+也欢迎直接提 [GitHub Issue](https://github.com/gyl-coding/MinusOne/issues) 或 [Gitee Issue](https://gitee.com/gyl_coding/minus-one/issues)，能复现的问题在 issue 里跟更好追溯。
 
 <details>
 <summary><b>参与开发</b></summary>

@@ -407,7 +407,7 @@ git push gitee HEAD:master
 上传代码前必须确保以下文件被 `.gitignore` 与 `publish-release.ps1` 安全门禁严格排除，**绝对禁止提交或推送到任何远端仓库**：
 - **授权签名私钥与令牌**：`%USERPROFILE%\.minusone\private.pem`、任何 `*.pem`、`*.key`、`*.pfx`、`*.p12`、`*.snk`、`*.lic`、`*.token`、`.env*`。
 - **本地运行与用户隐私数据**：`Data\`、`settings.json`、`license.json`、`weather-cache.json`、`MinusOne.log*`。
-- **个人收款码与微信二维码原图**：`src/MinusOne/WebUI/assets/*.png`、`*.jpg`（仅允许本地 `pack.ps1` 打入编译产物，禁止提交到源码分支）。
+- **个人收款码与微信二维码原图**：`src/MinusOne/WebUI/assets/*.png`、`*.jpg`（三张码的公开范围见 §9.3：入群码与作者码入库，赞赏码排除；改动前需作者本人确认）。
 - **本地开发工具与会话缓存**：`.workbuddy\`（含浏览器缓存与会话记忆）、`.idea\`、`.vs\`、`dist\`、`bin\`、`obj\`。
 
 ---
@@ -421,6 +421,7 @@ git push gitee HEAD:master
 ### 9.2 截图资源
 - 图片统一放 `docs\assets\`，格式 **WebP（quality 88~92）**，宽度按展示宽度的 2 倍导出（Retina），单张控制在 100KB 以内。
 - 图片由 `design\index.html` **离屏渲染**生成（与运行态视觉一致，2x devicePixelRatio），不使用手工截图，避免 DPI 缩放出糊、壁纸和桌面图标不一致。
+  **唯一例外**是 `docs\assets\memory.webp`（任务管理器实拍）：必须先在搜索框按 `minusone` 筛选、裁到只剩表头与两行进程，不要露出别的应用和无关数字。
 - 渲染脚本：`tools\readme-assets\shoot.mjs`（Playwright + 本机 Chrome 截取各状态）→ `tools\readme-assets\build.py`（PIL 裁剪、缩放、转 WebP）。
   ```powershell
   cd tools\readme-assets
@@ -430,3 +431,10 @@ git push gitee HEAD:master
   ```
 - 截图里**不要出现设计稿自用的示例文案**（如「输出 WinUI 3 原型」「右侧面板 = 网格容器」），裁切时避开 `提醒事项` 与 `备忘录` 两块；也不要把调试浮层（边缘提示、设计参数面板）带进图。
 - 改动较大导致界面变化时，重新跑一遍上面两步覆盖 `docs\assets\` 同名文件即可，README 不需要改动。
+
+### 9.3 二维码
+- 三张码都在 `src\MinusOne\WebUI\assets\`：`qr-pay.png`（赞赏）、`qr-group.png`（入群）、`qr-author.png`（作者微信），600×600、带白色静区。
+- **公开策略**：`qr-group.png` 与 `qr-author.png` 随源码提交，README 直接引用这两张（不再在 `docs\assets\` 存副本，一份码一个来源）；
+  `qr-pay.png` 仍在 `.gitignore` 里排除，只随 `pack.ps1` 进 `dist`，不进源码分支。
+- 调整公开范围时必须**同时**改 `.gitignore` 与 README 的 `<img>`，只改一边会出现「仓库里没图 → 破图」或「码已泄露还以为没公开」。
+- **绝不要对码图做有损压缩**（有损 WebP / JPEG 会破坏码点导致扫不出来）；要压缩用无损 WebP（`lossless=True`）。
