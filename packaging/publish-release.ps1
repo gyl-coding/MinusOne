@@ -192,37 +192,47 @@ try {
     Remove-Item -LiteralPath $tmpRelDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$giteeToken = $env:GITEE_TOKEN
+$giteeToken = @(
+    $env:GITEE_TOKEN_MINUS_ONE,
+    [Environment]::GetEnvironmentVariable("GITEE_TOKEN_MINUS_ONE", "User"),
+    [Environment]::GetEnvironmentVariable("GITEE_TOKEN_MINUS_ONE", "Machine"),
+    $env:GITEE_TOKEN,
+    [Environment]::GetEnvironmentVariable("GITEE_TOKEN", "User"),
+    [Environment]::GetEnvironmentVariable("GITEE_TOKEN", "Machine")
+) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+
 $giteeTokenFile = Join-Path $env:USERPROFILE ".minusone\gitee.token"
 if ((-not $giteeToken) -and (Test-Path $giteeTokenFile)) {
     $giteeToken = (Get-Content $giteeTokenFile -Raw).Trim()
 }
 
 if ($giteeToken) {
+    $giteeToken = $giteeToken.Trim()
     try {
         $gtRelease = $null
         try {
             $gtRelease = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/tags/$tag?access_token=$([Uri]::EscapeDataString($giteeToken))"
         } catch { }
 
-        if ($gtRelease) {
-            $gtPatch = @{
-                access_token     = $giteeToken
-                tag_name         = $tag
-                name             = "MinusOne $tag"
-                body             = $ReleaseNotes
-            }
-            $gtRelease = Invoke-RestMethod -Method Patch -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)" -Body $gtPatch
+        if ($gtRelease -and $gtRelease.id) {
+            $gtPatchBytes = [System.Text.Encoding]::UTF8.GetBytes((@{
+                access_token = $giteeToken
+                tag_name     = $tag
+                name         = "MinusOne $tag"
+                body         = $ReleaseNotes
+            } | ConvertTo-Json -Compress))
+            $gtRelease = Invoke-RestMethod -Method Patch -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)" -Body $gtPatchBytes -ContentType "application/json; charset=utf-8"
         } else {
-            $gtBody = @{
+            $gtPostBytes = [System.Text.Encoding]::UTF8.GetBytes((@{
                 access_token     = $giteeToken
                 tag_name         = $tag
                 name             = "MinusOne $tag"
                 body             = $ReleaseNotes
                 target_commitish = "master"
-            }
-            $gtRelease = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases" -Body $gtBody
+            } | ConvertTo-Json -Compress))
+            $gtRelease = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases" -Body $gtPostBytes -ContentType "application/json; charset=utf-8"
         }
+        Write-Host ("    + Gitee 发行版已就绪: https://gitee.com/gyl_coding/minus-one/releases/tag/{0} (ID={1})" -f $tag, $gtRelease.id) -ForegroundColor Green
 
         $existingFiles = @()
         try {
@@ -247,10 +257,14 @@ if ($giteeToken) {
                 $fs = [System.IO.File]::OpenRead($assetPath)
                 try {
                     $sc = New-Object System.Net.Http.StreamContent($fs)
+                    $sc.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/octet-stream")
                     $form.Add($sc, "file", $leaf)
                     $resp = $http.PostAsync("https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files", $form).GetAwaiter().GetResult()
+                    $respText = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
                     if ($resp.IsSuccessStatusCode) {
-                        Write-Host ("    + Gitee Release 附件已上传: {0}" -f $leaf) -ForegroundColor Green
+                        Write-Host ("    + Gitee 发行版附件已上传: {0}" -f $leaf) -ForegroundColor Green
+                    } else {
+                        Write-Host ("    [警告] Gitee 附件上传返回 {0}: {1}" -f [int]$resp.StatusCode, $respText) -ForegroundColor Yellow
                     }
                 } finally {
                     $fs.Dispose()
@@ -264,7 +278,7 @@ if ($giteeToken) {
         Write-Host ("    [提示] Gitee Releases API 上传未成功（release 分支直连 EXE 已生效）：{0}" -f $_.Exception.Message) -ForegroundColor Yellow
     }
 } else {
-    Write-Host "    [提示] 如需同步创建 Gitee「发行版」页面附件，可将 Gitee 私人令牌存入 %USERPROFILE%\.minusone\gitee.token" -ForegroundColor DarkGray
+    Write-Host "    [提示] 未检测到环境变量 GITEE_TOKEN_MINUS_ONE，跳过 Gitee「发行版」附件上传" -ForegroundColor Yellow
 }
 
 Write-Step "双仓代码与 EXE 发布全部完成！"

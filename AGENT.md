@@ -279,7 +279,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.
 ```
 
 - **GitHub 发布通道**：推送 `main` 分支与 `v<版本>` 标签，并通过 GitHub Releases API 自动创建/更新对应 Release，上传 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip`。
-- **Gitee 发布通道**：推送 `main` / `master` 分支与 `v<版本>` 标签，同时以单提交孤立分支（`release` 分支，每次强制替换不累积历史体积）发布免登录一键直连安装包 `MinusOne-Setup-win-x64.exe` 与版本归档；若本机 `%USERPROFILE%\.minusone\gitee.token`（或环境变量 `GITEE_TOKEN`）已配置 Gitee 私人令牌，脚本还会同步上传附件至 Gitee「发行版（Releases）」。
+- **Gitee 发布通道**：推送 `main` / `master` 分支与 `v<版本>` 标签，通过系统环境变量 `GITEE_TOKEN_MINUS_ONE`（脚本自动从 Machine / User / Process 环境变量读取，绝不入库）调用 Gitee OpenAPI 自动创建/更新 Gitee「发行版（Releases）」并上传 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip` 附件，同时更新 `release` 孤立分支提供免登录一键直连下载。
 
 ### 8.2 密钥与隐私文件严禁上传红线
 上传代码前必须确保以下文件被 `.gitignore` 与 `publish-release.ps1` 安全门禁严格排除，**绝对禁止提交或推送到任何远端仓库**：
