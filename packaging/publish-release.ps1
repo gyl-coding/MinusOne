@@ -239,40 +239,23 @@ if ($giteeToken) {
             $existingFiles = @(Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files?access_token=$([Uri]::EscapeDataString($giteeToken))")
         } catch { }
 
-        Add-Type -AssemblyName System.Net.Http
-        $http = New-Object System.Net.Http.HttpClient
-        $http.Timeout = [TimeSpan]::FromMinutes(5)
-        try {
-            foreach ($assetPath in @($setupExe, $zipFile)) {
-                $leaf = Split-Path $assetPath -Leaf
-                foreach ($ef in $existingFiles) {
-                    if ($ef.name -eq $leaf -and $ef.id) {
-                        try {
-                            Invoke-RestMethod -Method Delete -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files/$($ef.id)?access_token=$([Uri]::EscapeDataString($giteeToken))" | Out-Null
-                        } catch { }
-                    }
-                }
-                $form = New-Object System.Net.Http.MultipartFormDataContent
-                $form.Add((New-Object System.Net.Http.StringContent($giteeToken)), "access_token")
-                $fs = [System.IO.File]::OpenRead($assetPath)
-                try {
-                    $sc = New-Object System.Net.Http.StreamContent($fs)
-                    $sc.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/octet-stream")
-                    $form.Add($sc, "file", $leaf)
-                    $resp = $http.PostAsync("https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files", $form).GetAwaiter().GetResult()
-                    $respText = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                    if ($resp.IsSuccessStatusCode) {
-                        Write-Host ("    + Gitee 发行版附件已上传: {0}" -f $leaf) -ForegroundColor Green
-                    } else {
-                        Write-Host ("    [警告] Gitee 附件上传返回 {0}: {1}" -f [int]$resp.StatusCode, $respText) -ForegroundColor Yellow
-                    }
-                } finally {
-                    $fs.Dispose()
-                    $form.Dispose()
+        $curlExe = "C:\Windows\System32\curl.exe"
+        foreach ($assetPath in @($setupExe, $zipFile)) {
+            $leaf = Split-Path $assetPath -Leaf
+            foreach ($ef in $existingFiles) {
+                if ($ef.name -eq $leaf -and $ef.id) {
+                    try {
+                        Invoke-RestMethod -Method Delete -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files/$($ef.id)?access_token=$([Uri]::EscapeDataString($giteeToken))" | Out-Null
+                    } catch { }
                 }
             }
-        } finally {
-            $http.Dispose()
+            $uploadJson = & $curlExe -sS -X POST "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files" -F "access_token=$giteeToken" -F "file=@$assetPath"
+            if ($LASTEXITCODE -eq 0 -and $uploadJson -match '"browser_download_url"') {
+                $parsed = $uploadJson | ConvertFrom-Json
+                Write-Host ("    + Gitee 发行版附件已上传: {0}" -f $parsed.browser_download_url) -ForegroundColor Green
+            } else {
+                Write-Host ("    [警告] Gitee 附件上传异常: {0}" -f $uploadJson) -ForegroundColor Yellow
+            }
         }
     } catch {
         Write-Host ("    [提示] Gitee Releases API 上传未成功（release 分支直连 EXE 已生效）：{0}" -f $_.Exception.Message) -ForegroundColor Yellow

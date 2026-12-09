@@ -6,8 +6,9 @@
 
 ## 一键下载安装（Windows x64）
 
-- **国内用户 / 小白一键安装（Gitee 高速直连，无需登录）**：
-  - [下载独立安装程序 `MinusOne-Setup-win-x64.exe`](https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe)（双击即可自动完成安装、创建快捷方式并启动）
+- **国内用户 / 小白一键安装（Gitee 发行版 & 免登录直连）**：
+  - [前往 Gitee 发行版（Releases）下载 `.exe` 安装版或 `.zip` 便携版](https://gitee.com/gyl_coding/minus-one/releases)
+  - [免登录直连下载 `MinusOne-Setup-win-x64.exe`](https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe)（双击即可自动完成安装、创建快捷方式并启动）
   - Gitee 仓库主页：<https://gitee.com/gyl_coding/minus-one>
 - **国际用户 / 开发者（GitHub Releases）**：
   - [前往 GitHub Releases 下载 `.exe` 安装版或 `.zip` 绿色便携版](https://github.com/gyl-coding/MinusOne/releases/latest)
