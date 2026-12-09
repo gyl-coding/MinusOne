@@ -47,6 +47,9 @@ public sealed class SidebarWindow : Window
     private readonly NativeDataService _nativeData;
     private readonly WeatherService _weatherService;
     private readonly UpdateService _updateService;
+    private readonly NotificationService _notificationService;
+    private readonly BluetoothBatteryService _btBatteryService;
+    private readonly SystemControlService _systemControl;
     private readonly WidgetPluginManager _pluginManager;
     private readonly EdgeTriggerWindow _edgeTrigger;
 
@@ -59,6 +62,7 @@ public sealed class SidebarWindow : Window
     private readonly DispatcherTimer _elevateFallbackTimer;
     private readonly DispatcherTimer _settingsFocusWatchTimer;
     private readonly DispatcherTimer _updateScheduleTimer;
+    private readonly DispatcherTimer _backgroundAlarmTimer;
 
     private bool _webReady;
     private bool _firstPaintDone;
@@ -71,11 +75,17 @@ public sealed class SidebarWindow : Window
     private string? _pendingPostElevateMessageType;
     private bool _isEditingInWeb;
     private bool _isSettingsOpenInWeb;
+    private bool _isModalDialogOpen;
     private bool _hadForegroundDuringSettings;
     private DateTimeOffset _settingsOpenedAtUtc;
     private int _telemetryTickCount;
     private string? _wallpaperUrl;
     private bool _lastOverApp;
+
+    private long _focusDeadlineUnixMs;
+    private string _focusDeadlineTitle = string.Empty;
+    private string _focusDeadlineBody = string.Empty;
+    private int _reminderCheckTick;
 
     public SidebarWindow(
         AppSettings settings,
@@ -97,8 +107,20 @@ public sealed class SidebarWindow : Window
         _nativeData = nativeData;
         _weatherService = new WeatherService(storage);
         _updateService = new UpdateService(storage);
+        _notificationService = new NotificationService(settings, theme);
+        _btBatteryService = new BluetoothBatteryService();
+        _systemControl = new SystemControlService();
         _pluginManager = pluginManager;
         _edgeTrigger = edgeTrigger;
+
+        // Restore custom photos directory from PhotosPlugin independent config if present
+        if (_storage.LoadScopedConfig(true, "plugin.photos") is { } phCfg &&
+            phCfg.ValueKind == JsonValueKind.Object &&
+            phCfg.TryGetProperty("folder", out var folderProp) &&
+            folderProp.ValueKind == JsonValueKind.String)
+        {
+            _nativeData.SetCustomPhotosDirectory(folderProp.GetString());
+        }
 
         _settings.UpdateCheckIntervalHours = UpdateService.NormalizeIntervalHours(_settings.UpdateCheckIntervalHours);
 
@@ -139,8 +161,13 @@ public sealed class SidebarWindow : Window
             }
         };
 
-        _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2200) };
         _telemetryTimer.Tick += async (_, _) => await PushLiveTelemetryAsync();
+
+        // 极轻量后台到点提醒调度器（每秒仅做一次整数比较，无告警时 0 分配 / 0% CPU；确保面板隐藏时专注计时与提醒事项也能准时弹窗）
+        _backgroundAlarmTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _backgroundAlarmTimer.Tick += (_, _) => CheckBackgroundAlarms();
+        _backgroundAlarmTimer.Start();
 
         _firstPaintFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
         _firstPaintFallbackTimer.Tick += (_, _) =>
@@ -215,7 +242,7 @@ public sealed class SidebarWindow : Window
         {
             _ = Dispatcher.BeginInvoke(() =>
             {
-                if (_isElevating || Win32Interop.IsWindowForeground(this))
+                if (_isModalDialogOpen || _isElevating || Win32Interop.IsWindowForeground(this))
                     return;
 
                 if (_isSettingsOpenInWeb)
@@ -310,10 +337,7 @@ public sealed class SidebarWindow : Window
                 core.SetVirtualHostNameToFolderMapping("userplugins.minusone.local", _pluginManager.UserPluginsDirectory, CoreWebView2HostResourceAccessKind.Allow);
             }
 
-            if (Directory.Exists(_nativeData.PhotosDirectory))
-            {
-                core.SetVirtualHostNameToFolderMapping("photos.minusone.local", _nativeData.PhotosDirectory, CoreWebView2HostResourceAccessKind.Allow);
-            }
+            RemapPhotosVirtualHost(core);
 
             // 伪液态玻璃：把壁纸所在的目录挂到虚拟主机，页面里用同一张图复刻桌面，
             // 卡片才能用 backdrop-filter 模糊到"真实的壁纸"（DWM 层取不到）。
@@ -508,8 +532,174 @@ public sealed class SidebarWindow : Window
                                 _settings.WidgetTransparent = val;
                                 _settings.WidgetTransparency = val ? Math.Max(1, _settings.WidgetTransparency == 0 ? 50 : _settings.WidgetTransparency) : 0;
                                 break;
+                            case "notificationsEnabled":
+                                _settings.NotificationsEnabled = val;
+                                break;
+                            case "notificationShowDetails":
+                                _settings.NotificationShowDetails = val;
+                                break;
                         }
                         SaveSettings();
+                    }
+                    break;
+
+                case "setNotificationPosition":
+                    if (root.TryGetProperty("position", out var npProp))
+                    {
+                        var pos = npProp.GetString();
+                        _settings.NotificationPosition = string.Equals(pos, "BottomRight", StringComparison.OrdinalIgnoreCase)
+                            ? "BottomRight"
+                            : "TopRight";
+                        SaveSettings();
+                    }
+                    break;
+
+                case "setNotificationDuration":
+                    if (root.TryGetProperty("seconds", out var ndProp) && ndProp.TryGetInt32(out int ndSec))
+                    {
+                        _settings.NotificationDurationSeconds = Math.Clamp(ndSec, 0, 31);
+                        SaveSettings();
+                    }
+                    break;
+
+                case "notify":
+                    {
+                        string nTitle = root.TryGetProperty("title", out var nt) ? (nt.GetString() ?? "MinusOne 提醒") : "MinusOne 提醒";
+                        string nBody = root.TryGetProperty("body", out var nb) ? (nb.GetString() ?? string.Empty) : string.Empty;
+                        string nCat = root.TryGetProperty("category", out var nc) ? (nc.GetString() ?? "default") : "default";
+                        bool isPreview = root.TryGetProperty("preview", out var npv) && npv.ValueKind == JsonValueKind.True;
+                        _notificationService.Show(nTitle, nBody, nCat, bypassEnableCheck: isPreview);
+                    }
+                    break;
+
+                case "scheduleFocusDeadline":
+                    {
+                        long endMs = root.TryGetProperty("endUnixMs", out var em) && em.TryGetInt64(out long v) ? v : 0;
+                        _focusDeadlineUnixMs = endMs;
+                        _focusDeadlineTitle = root.TryGetProperty("title", out var ft) ? (ft.GetString() ?? "专注计时") : "专注计时";
+                        _focusDeadlineBody = root.TryGetProperty("body", out var fb) ? (fb.GetString() ?? "计时已完成") : "计时已完成";
+                    }
+                    break;
+
+                case "savePluginConfig":
+                    if (root.TryGetProperty("pluginId", out var pidProp) && root.TryGetProperty("config", out var pcfgProp))
+                    {
+                        var pid = pidProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(pid))
+                        {
+                            _storage.SaveScopedConfig(isPlugin: true, pid, pcfgProp);
+                        }
+                    }
+                    break;
+
+                case "saveWidgetConfig":
+                    if (root.TryGetProperty("widgetType", out var widProp) && root.TryGetProperty("config", out var wcfgProp))
+                    {
+                        var wid = widProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(wid))
+                        {
+                            _storage.SaveScopedConfig(isPlugin: false, wid, wcfgProp);
+                        }
+                    }
+                    break;
+
+                case "readScopedCache":
+                    if (root.TryGetProperty("reqId", out var rcReq) &&
+                        root.TryGetProperty("scopeId", out var rcScope) &&
+                        root.TryGetProperty("key", out var rcKey))
+                    {
+                        bool isPlug = !root.TryGetProperty("isPlugin", out var ip) || ip.GetBoolean();
+                        string? content = _storage.LoadScopedCacheText(isPlug, rcScope.GetString() ?? "", rcKey.GetString() ?? "");
+                        PostToWeb(new { type = "scopedCacheResult", reqId = rcReq.GetString(), content });
+                    }
+                    break;
+
+                case "writeScopedCache":
+                    if (root.TryGetProperty("scopeId", out var wcScope) &&
+                        root.TryGetProperty("key", out var wcKey))
+                    {
+                        bool isPlug = !root.TryGetProperty("isPlugin", out var ip) || ip.GetBoolean();
+                        string content = root.TryGetProperty("content", out var wcVal) ? (wcVal.GetString() ?? "") : "";
+                        _storage.SaveScopedCacheText(isPlug, wcScope.GetString() ?? "", wcKey.GetString() ?? "", content);
+                    }
+                    break;
+
+                case "execSystemSwitch":
+                    if (root.TryGetProperty("action", out var swActProp))
+                    {
+                        string swAct = swActProp.GetString() ?? string.Empty;
+                        var (ok, msg, swState) = await _systemControl.ExecuteAsync(swAct);
+                        PostToWeb(new { type = "systemSwitchesUpdated", switches = swState, ok, message = msg, action = swAct });
+                        if (swAct == "cleanMemory" && !string.IsNullOrWhiteSpace(msg))
+                        {
+                            _notificationService.Show("内存清理完成", msg, "system");
+                        }
+                    }
+                    break;
+
+                case "requestLyrics":
+                    if (root.TryGetProperty("title", out var ltProp))
+                    {
+                        string lTitle = ltProp.GetString() ?? string.Empty;
+                        string lArtist = root.TryGetProperty("artist", out var laProp) ? (laProp.GetString() ?? string.Empty) : string.Empty;
+                        int lDur = root.TryGetProperty("durationSec", out var ldProp) && ldProp.TryGetDouble(out double d) ? (int)Math.Round(d) : 0;
+                        var lines = await _nativeData.GetLyricsAsync(_storage, lTitle, lArtist, lDur);
+                        PostToWeb(new { type = "lyricsResult", title = lTitle, artist = lArtist, lines });
+                    }
+                    break;
+
+                case "pickQuickLink":
+                    {
+                        PickedAppShortcut? picked = null;
+                        _isModalDialogOpen = true;
+                        try
+                        {
+                            picked = _nativeData.PickQuickLinkTarget();
+                        }
+                        finally
+                        {
+                            _isModalDialogOpen = false;
+                            if (_isOpen && _isFloatingOverlay) Activate();
+                        }
+                        if (picked is not null)
+                        {
+                            PostToWeb(new { type = "quickLinkPicked", item = picked });
+                        }
+                    }
+                    break;
+
+                case "pickPhotosFolder":
+                    {
+                        string? folder = null;
+                        _isModalDialogOpen = true;
+                        try
+                        {
+                            folder = _nativeData.PickFolder("选择「回忆」相册组件要展示的本地图片文件夹", _nativeData.ActivePhotosDirectory);
+                        }
+                        finally
+                        {
+                            _isModalDialogOpen = false;
+                            if (_isOpen && _isFloatingOverlay) Activate();
+                        }
+                        if (!string.IsNullOrWhiteSpace(folder))
+                        {
+                            _nativeData.SetCustomPhotosDirectory(folder);
+                            if (_webView.CoreWebView2 is not null)
+                            {
+                                RemapPhotosVirtualHost(_webView.CoreWebView2);
+                            }
+                            PostToWeb(new { type = "photosFolderPicked", folder, photos = _nativeData.ListLocalPhotoUrls() });
+                        }
+                    }
+                    break;
+
+                case "syncCalendarIcs":
+                    if (root.TryGetProperty("url", out var icsUrlProp))
+                    {
+                        string icsUrl = icsUrlProp.GetString() ?? string.Empty;
+                        bool force = root.TryGetProperty("force", out var fProp) && fProp.ValueKind == JsonValueKind.True;
+                        var (ok, msg, events) = await _nativeData.FetchCalendarIcsAsync(_storage, icsUrl, force);
+                        PostToWeb(new { type = "calendarIcsResult", url = icsUrl, ok, message = msg, events });
                     }
                     break;
 
@@ -570,7 +760,8 @@ public sealed class SidebarWindow : Window
                 case "mediaControl":
                     if (root.TryGetProperty("action", out var actProp))
                     {
-                        await _nativeData.ControlMediaAsync(actProp.GetString() ?? string.Empty);
+                        string? appId = root.TryGetProperty("appId", out var aidProp) ? aidProp.GetString() : null;
+                        await _nativeData.ControlMediaAsync(actProp.GetString() ?? string.Empty, appId);
                         await Task.Delay(180);
                         await PushLiveTelemetryAsync(forceAll: true);
                     }
@@ -637,6 +828,10 @@ public sealed class SidebarWindow : Window
                     }
                     break;
 
+                case "openFeedback":
+                    OpenFeedbackIssues();
+                    break;
+
                 case "close":
                     SlideOut();
                     break;
@@ -653,6 +848,7 @@ public sealed class SidebarWindow : Window
     {
         _pluginManager.DiscoverAll();
         bool startupEnabled = await _startup.IsEnabledAsync();
+        var switches = await _systemControl.GetStateAsync(forceRadios: true);
         _lastOverApp = ComputeIsOverAppWindow();
         PostToWeb(new
         {
@@ -662,7 +858,12 @@ public sealed class SidebarWindow : Window
             license = _license.Current,
             startupEnabled,
             plugins = _pluginManager.GetDiscoveredPlugins(),
+            pluginConfigs = _storage.LoadAllScopedConfigs(isPlugin: true),
+            widgetConfigs = _storage.LoadAllScopedConfigs(isPlugin: false),
+            switches,
+            bluetoothBatteries = _btBatteryService.Current,
             photos = _nativeData.ListLocalPhotoUrls(),
+            photosFolder = _nativeData.ActivePhotosDirectory,
             pluginsDirectory = _pluginManager.UserPluginsDirectory,
             maxScreenColumns = WidgetGridEngine.CalculateMaxColumnsForScreen(SystemParameters.WorkArea.Width),
             wallpaper = BuildWallpaperInfo(),
@@ -674,6 +875,7 @@ public sealed class SidebarWindow : Window
         });
 
         _ = RefreshWeatherInBackgroundAsync(force: false);
+        _ = RefreshBluetoothBatteriesInBackgroundAsync(force: true);
     }
 
     /// <summary>
@@ -777,6 +979,13 @@ public sealed class SidebarWindow : Window
         var m = _metrics.Sample();
         var media = await _nativeData.GetMediaAsync();
         bool wifi = (_telemetryTickCount % 4 == 0 || forceAll) ? NativeDataService.IsWifiConnected() : true;
+        var switches = (_telemetryTickCount % 3 == 0 || forceAll) ? await _systemControl.GetStateAsync() : null;
+
+        if (_telemetryTickCount % 9 == 0 || forceAll)
+        {
+            _ = RefreshBluetoothBatteriesInBackgroundAsync(force: false);
+        }
+
         if ((_telemetryTickCount % 40 == 0 || forceAll) && _weatherService.NeedsRefresh(_settings.WeatherLocationId))
         {
             _ = RefreshWeatherInBackgroundAsync(force: false);
@@ -790,6 +999,10 @@ public sealed class SidebarWindow : Window
             {
                 cpu = Math.Round(m.CpuPercent, 1),
                 ram = Math.Round(m.MemoryPercent, 1),
+                ramUsedGb = m.UsedMemoryGb,
+                ramTotalGb = m.TotalMemoryGb,
+                gpu = Math.Round(m.GpuPercent, 1),
+                disks = m.Disks,
                 downBps = m.DownloadBytesPerSec,
                 upBps = m.UploadBytesPerSec,
                 battery = m.BatteryPercent,
@@ -798,6 +1011,8 @@ public sealed class SidebarWindow : Window
                 batteryRemainingSec = m.BatteryLifeRemainingSeconds
             },
             media,
+            switches,
+            bluetoothBatteries = _btBatteryService.Current,
             wifiConnected = wifi
         });
     }
@@ -1393,6 +1608,300 @@ public sealed class SidebarWindow : Window
         && _settings.AutoHideOnMouseLeave
         && !_isEditingInWeb
         && !_isSettingsOpenInWeb;
+
+    private void OpenFeedbackIssues()
+    {
+        var workArea = SystemParameters.WorkArea;
+        double dpiScale = 1.0;
+        try
+        {
+            dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        }
+        catch { }
+
+        string ver = _updateService.Current.CurrentVersion;
+        var lic = _license.Current;
+        string licText = lic.IsPro
+            ? (string.IsNullOrWhiteSpace(lic.Serial) ? "已激活（Pro 专业版）" : $"已激活（Pro 专业版 · SN: {lic.Serial}）")
+            : "未激活（免费版）";
+        string os = RuntimeInformation.OSDescription.Trim();
+        string arch = RuntimeInformation.OSArchitecture.ToString();
+
+        string rawLogPath = Log.FilePath ?? Path.Combine(AppContext.BaseDirectory, Log.FileName);
+        string logFileSummary;
+        string[] recentLogLines = Array.Empty<string>();
+        try
+        {
+            var fi = new FileInfo(rawLogPath);
+            if (fi.Exists)
+            {
+                string sizeText = fi.Length >= 1024 * 1024
+                    ? $"{fi.Length / (1024.0 * 1024.0):0.00} MB"
+                    : $"{Math.Max(0.1, fi.Length / 1024.0):0.0} KB";
+                logFileSummary = $"{SanitizePathForPublicIssue(rawLogPath)}（{sizeText}）";
+                recentLogLines = ReadRecentSanitizedLogLines(rawLogPath, maxBytes: 32 * 1024, maxLines: 80);
+            }
+            else
+            {
+                logFileSummary = $"{SanitizePathForPublicIssue(rawLogPath)}（尚未生成）";
+            }
+        }
+        catch (Exception ex)
+        {
+            logFileSummary = $"{SanitizePathForPublicIssue(rawLogPath)}（读取失败：{ex.GetType().Name}）";
+        }
+
+        string headerBlock = string.Join(Environment.NewLine, new[]
+        {
+            "### 问题描述 / 功能建议",
+            "（请在此描述遇到的问题或功能建议，可附截图）",
+            "",
+            "### 运行环境",
+            $"- MinusOne 版本：v{ver}",
+            $"- 是否激活：{licText}",
+            $"- 操作系统：{os} ({arch})",
+            $"- 屏幕工作区：{workArea.Width:0}×{workArea.Height:0} DIP ({dpiScale * 100:0}% 缩放)",
+            $"- 面板配置：{_settings.Columns} 列 · 主题 {_settings.Theme} · 底板透明 {(_settings.TransparentBackground ? "开" : "关")} · 组件透明 {_settings.WidgetTransparency}%",
+            $"- 日志文件：{logFileSummary}"
+        });
+
+        string BuildTemplateWithLogs(ReadOnlySpan<string> lines, bool truncatedForUrl)
+        {
+            if (lines.Length == 0) return headerBlock;
+            var body = string.Join(Environment.NewLine, lines.ToArray());
+            if (truncatedForUrl)
+            {
+                body = $"# 为避免浏览器 URL 超长，此处仅预填最近 {lines.Length} 行；完整最近 {recentLogLines.Length} 行已复制到剪贴板，可按 Ctrl+V 粘贴{Environment.NewLine}" + body;
+            }
+            return string.Join(Environment.NewLine, new[]
+            {
+                headerBlock,
+                "",
+                "### 运行日志（MinusOne.log）",
+                "<details>",
+                "<summary>点击展开最近运行日志</summary>",
+                "",
+                "```text",
+                body,
+                "```",
+                "</details>"
+            });
+        }
+
+        string clipboardTemplate = BuildTemplateWithLogs(recentLogLines, truncatedForUrl: false);
+        try
+        {
+            System.Windows.Clipboard.SetDataObject(clipboardTemplate, true);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"复制反馈环境信息到剪贴板失败：{ex.Message}");
+        }
+
+        // 控制 GET URL 编码后长度不超过 ~3200 字节，避免 Gitee Nginx 返回 414 Request-URI Too Large
+        const int MaxEncodedDescLength = 3200;
+        int urlLineCount = Math.Min(recentLogLines.Length, 25);
+        string urlTemplate = BuildTemplateWithLogs(
+            recentLogLines.AsSpan(recentLogLines.Length - urlLineCount, urlLineCount),
+            truncatedForUrl: urlLineCount < recentLogLines.Length);
+        string encodedDesc = Uri.EscapeDataString(urlTemplate);
+
+        while (encodedDesc.Length > MaxEncodedDescLength && urlLineCount > 0)
+        {
+            urlLineCount = Math.Max(0, urlLineCount - 3);
+            urlTemplate = BuildTemplateWithLogs(
+                recentLogLines.AsSpan(recentLogLines.Length - urlLineCount, urlLineCount),
+                truncatedForUrl: urlLineCount > 0 && urlLineCount < recentLogLines.Length);
+            encodedDesc = Uri.EscapeDataString(urlTemplate);
+        }
+
+        string issueUrl = $"https://gitee.com/gyl_coding/minus-one/issues/new?issue%5Bdescription%5D={encodedDesc}";
+        try
+        {
+            Process.Start(new ProcessStartInfo(issueUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"打开 Gitee Issues 页面失败：{ex.Message}");
+        }
+    }
+
+    private static string[] ReadRecentSanitizedLogLines(string logPath, int maxBytes, int maxLines)
+    {
+        using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        long len = fs.Length;
+        if (len <= 0) return Array.Empty<string>();
+
+        int toRead = (int)Math.Min(len, maxBytes);
+        if (len > toRead)
+        {
+            fs.Seek(len - toRead, SeekOrigin.Begin);
+        }
+
+        var buf = new byte[toRead];
+        int read = 0;
+        while (read < toRead)
+        {
+            int n = fs.Read(buf, read, toRead - read);
+            if (n <= 0) break;
+            read += n;
+        }
+
+        int start = 0;
+        if (len > toRead)
+        {
+            // 对齐到完整行首，避免截断半行或半个 UTF-8 字符
+            while (start < read && buf[start] != (byte)'\n') start++;
+            if (start < read) start++;
+        }
+
+        string text = System.Text.Encoding.UTF8.GetString(buf, start, Math.Max(0, read - start));
+        var lines = text
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(SanitizePathForPublicIssue)
+            .ToArray();
+
+        return lines.Length <= maxLines ? lines : lines[^maxLines..];
+    }
+
+    private static string SanitizePathForPublicIssue(string input)
+    {
+        if (string.IsNullOrEmpty(input)) return input;
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            input = input.Replace(userProfile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
+        }
+        string userName = Environment.UserName;
+        if (!string.IsNullOrWhiteSpace(userName))
+        {
+            input = input.Replace($@"\Users\{userName}\", @"\Users\***\", StringComparison.OrdinalIgnoreCase);
+        }
+        return input;
+    }
+
+    private void RemapPhotosVirtualHost(CoreWebView2 core)
+    {
+        try
+        {
+            var dir = _nativeData.ActivePhotosDirectory;
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                core.SetVirtualHostNameToFolderMapping("photos.minusone.local", dir, CoreWebView2HostResourceAccessKind.Allow);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"挂载回忆相册目录失败：{ex.Message}");
+        }
+    }
+
+    private async Task RefreshBluetoothBatteriesInBackgroundAsync(bool force)
+    {
+        var list = await _btBatteryService.GetConnectedBatteriesAsync(force);
+        _ = Dispatcher.BeginInvoke(() => PostToWeb(new { type = "bluetoothBatteriesUpdated", devices = list }));
+    }
+
+    private void CheckBackgroundAlarms()
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        if (_focusDeadlineUnixMs > 0 && nowMs >= _focusDeadlineUnixMs)
+        {
+            _focusDeadlineUnixMs = 0;
+            _notificationService.Show(_focusDeadlineTitle, _focusDeadlineBody, "focus");
+            PostToWeb(new { type = "focusDeadlineFired" });
+        }
+
+        if (++_reminderCheckTick % 8 != 0)
+            return;
+
+        try
+        {
+            var cfg = _storage.LoadScopedConfig(isPlugin: true, "plugin.reminders");
+            if (cfg is null || cfg.Value.ValueKind != JsonValueKind.Object) return;
+            if (!cfg.Value.TryGetProperty("items", out var itemsEl) || itemsEl.ValueKind != JsonValueKind.Array) return;
+
+            var nowLocal = DateTime.Now;
+            bool changed = false;
+            var updatedItems = new List<Dictionary<string, object?>>();
+
+            foreach (var item in itemsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+                foreach (var prop in item.EnumerateObject())
+                {
+                    dict[prop.Name] = prop.Value.ValueKind switch
+                    {
+                        JsonValueKind.String => prop.Value.GetString(),
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        JsonValueKind.Number => prop.Value.TryGetInt64(out long lv) ? lv : prop.Value.GetDouble(),
+                        _ => null
+                    };
+                }
+
+                bool done = dict.TryGetValue("done", out var dv) && dv is true;
+                bool notified = dict.TryGetValue("notified", out var nv) && nv is true;
+                string text = dict.TryGetValue("text", out var tv) && tv is string ts ? ts : "";
+                string dueStr = dict.TryGetValue("due", out var dueV) && dueV is string ds ? ds.Trim()
+                    : (dict.TryGetValue("time", out var timeV) && timeV is string tms ? tms.Trim() : "");
+
+                if (!done && !notified && !string.IsNullOrWhiteSpace(dueStr) && TryParseReminderDueLocal(dueStr, nowLocal, out var dueDt))
+                {
+                    if (nowLocal >= dueDt && (nowLocal - dueDt).TotalHours <= 12)
+                    {
+                        dict["notified"] = true;
+                        dict["notifiedDate"] = nowLocal.ToString("yyyy-MM-dd");
+                        changed = true;
+                        _notificationService.Show("提醒事项", string.IsNullOrWhiteSpace(text) ? "待办时间已到" : text, "reminder");
+                    }
+                }
+
+                updatedItems.Add(dict);
+            }
+
+            if (changed)
+            {
+                var newCfg = JsonSerializer.SerializeToElement(new { items = updatedItems }, JsonOptions);
+                _storage.SaveScopedConfig(isPlugin: true, "plugin.reminders", newCfg);
+                PostToWeb(new { type = "pluginConfigUpdated", pluginId = "plugin.reminders", config = newCfg });
+            }
+        }
+        catch { }
+    }
+
+    private static bool TryParseReminderDueLocal(string raw, DateTime nowLocal, out DateTime dueLocal)
+    {
+        dueLocal = default;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        // 1) "HH:mm" -> today's HH:mm
+        if (TimeSpan.TryParseExact(raw, new[] { @"hh\:mm", @"h\:mm" }, System.Globalization.CultureInfo.InvariantCulture, out var hm)
+            && hm.TotalHours < 24)
+        {
+            dueLocal = nowLocal.Date.Add(hm);
+            return true;
+        }
+
+        // 2) Full date-time "yyyy-MM-ddTHH:mm" or "yyyy-MM-dd HH:mm"
+        if (DateTime.TryParse(raw, out var parsed))
+        {
+            dueLocal = parsed;
+            return true;
+        }
+
+        return false;
+    }
+
+    public void DisposeServices()
+    {
+        _backgroundAlarmTimer.Stop();
+        _updateScheduleTimer.Stop();
+        _telemetryTimer.Stop();
+        _systemControl.Dispose();
+    }
 
     private void SaveSettings() => _storage.SaveSync("settings.json", _settings);
 }

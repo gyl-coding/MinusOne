@@ -32,6 +32,7 @@ public partial class App : Application
     private SystemMetricsService _metrics = null!;
     private NativeDataService _nativeData = null!;
     private WidgetPluginManager _pluginManager = null!;
+    private DeviceRegisterService? _deviceRegister;
     private AppSettings _settings = null!;
 
     protected override async void OnStartup(StartupEventArgs e)
@@ -132,6 +133,45 @@ public partial class App : Application
             _storage.SaveSync("settings.json", _settings);
         }
 
+        // v5 迁移：初始化全局通知默认项，并将旧 settings.json 中内嵌的备忘录/提醒事项配置迁移到独立目录
+        if (_settings.ConfigVersion < 5)
+        {
+            _settings.NotificationsEnabled = true;
+            if (string.IsNullOrWhiteSpace(_settings.NotificationPosition))
+                _settings.NotificationPosition = "TopRight";
+            if (_settings.NotificationDurationSeconds is < 0 or > 31)
+                _settings.NotificationDurationSeconds = 5;
+            _settings.NotificationShowDetails = true;
+
+            foreach (var w in _settings.Widgets)
+            {
+                if (w.TypeId == "notes" && w.Config.TryGetValue("text", out var noteText) && !string.IsNullOrWhiteSpace(noteText))
+                {
+                    if (_storage.LoadScopedConfig(false, "notes") is null)
+                    {
+                        var el = System.Text.Json.JsonSerializer.SerializeToElement(new { text = noteText });
+                        _storage.SaveScopedConfig(false, "notes", el);
+                    }
+                }
+                else if (w.TypeId == "plugin.reminders" && w.Config.TryGetValue("items", out var remJson) && !string.IsNullOrWhiteSpace(remJson))
+                {
+                    if (_storage.LoadScopedConfig(true, "plugin.reminders") is null)
+                    {
+                        try
+                        {
+                            using var doc = System.Text.Json.JsonDocument.Parse(remJson);
+                            var el = System.Text.Json.JsonSerializer.SerializeToElement(new { items = doc.RootElement });
+                            _storage.SaveScopedConfig(true, "plugin.reminders", el);
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            _settings.ConfigVersion = 5;
+            _storage.SaveSync("settings.json", _settings);
+        }
+
         await _license.LoadAsync();
         int maxAllowedCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, SystemParameters.WorkArea.Width);
         _settings.Columns = Math.Clamp(_settings.Columns, WidgetGridEngine.MinCols, maxAllowedCols);
@@ -139,6 +179,14 @@ public partial class App : Application
                  (_license.Current.IsPro
                      ? $" 序列号 {_license.Current.Serial}"
                      : _license.Current.Message is { Length: > 0 } reason ? $" 原因 {reason}" : string.Empty));
+
+        bool isOffscreenRender = e.Args.Any(a => a.StartsWith("--render=", StringComparison.OrdinalIgnoreCase));
+        if (!isOffscreenRender)
+        {
+            _deviceRegister = new DeviceRegisterService(_storage, _license);
+            _deviceRegister.Start();
+        }
+
         _theme.ApplyTheme(_settings.Theme);
 
         _edgeTrigger = new EdgeTriggerWindow(
@@ -226,6 +274,9 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         Log.Info("==== 退出 ====");
+        _deviceRegister?.Dispose();
+        _sidebar?.DisposeServices();
+        _metrics?.Dispose();
         (_theme as IDisposable)?.Dispose();
         _pluginManager?.Dispose();
         _trayIcon?.Dispose();

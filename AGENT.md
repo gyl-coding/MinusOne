@@ -104,13 +104,15 @@
    }
    ```
 3. **入口契约 (`widget.js`)**：
-   - 导出 `export function mount(el, ctx)`，返回 `{ updateTelemetry?(t, cpuHistory), unmount?() }`。
+   - 导出 `export function mount(el, ctx)`，返回 `{ updateTelemetry?(t, cpuHistory), onResize?(newSize), unmount?() }`。
    - 宿主注入的 `ctx` 标准能力包括：
-     - `ctx.instance`：当前组件实例（含 `id`、`size`、`config` 键值对象）；
-     - `ctx.saveConfig()`：将 `ctx.instance.config` 持久化保存到本地配置；
+     - `ctx.instance`：当前组件实例（含 `id`、`size`）；
+     - `ctx.getPluginConfig()` / `ctx.savePluginConfig(data)`：读写本插件专属独立配置文件 **`<安装目录>\Data\Plugins\<pluginId>\config.json`**；
+     - `ctx.readCache(key)` / `ctx.writeCache(key, text)`：异步读写本插件专属缓存目录 **`<安装目录>\Data\Plugins\<pluginId>\cache\<key>`**；
+     - `ctx.notify({ title, body, category })`：调用项目全局通用通知窗口弹出右上角/右下角通知（自动受全局通知开关、停留时长与隐私详情开关管控）；
      - `ctx.getTelemetry()` / `ctx.getPhotos()`：只读获取宿主已采集的系统遥测或相册列表；
-     - `ctx.launch(target)`：由用户点击触发打开受控外部程序、路径或 `ms-settings:` 系统设置深链；
-     - `ctx.mediaControl(action)`：系统媒体播放控制（`toggle` / `prev` / `next`）。
+     - `ctx.launch(target)`：由用户点击触发打开受控外部程序、路径或 URL；
+     - `ctx.mediaControl(action, extra)`：系统媒体播放与音源会话切换控制。
    - 必须完整适配 `data-size="Slim|Small|Medium|Large"` 四档尺寸，并全部使用宿主深浅色 CSS 变量（`--text`、`--text-2`、`--text-3`、`--widget-bg`、`--ctl-chip`、`--accent` 等）。
 
 ### 4.2 协作与提交流程（先 Fork → 开发 → 请求合并）
@@ -129,13 +131,15 @@
   - **方案 A · 高清真实截图**：展示插件在 **深色 / 浅色** 模式及 **细 (`Slim`) / 小 (`Small`) / 中 (`Medium`) / 大 (`Large`)** 四档尺寸下的实际渲染效果（推荐 WebP 格式，单张 ≤ 150 KB）；
   - **方案 B · 演示视频 / 动图**：针对强交互或动态效果插件，提供直观的操作录屏（MP4 / WebP / GIF，建议 ≤ 5 MB；大体积视频请直接上传至 PR 描述正文，**不要把数 MB 的视频文件提交进 Git 源码目录**，参见 §4.5 体积限制）。
 
-### 4.4 文件写入与持久化规范（严禁散落，统一归入安装目录）
-1. **优先使用 `ctx.saveConfig()` 存配置**：组件开关、城市/列表项、用户偏好等轻量状态，一律写入 `ctx.instance.config`（字符串键值或序列化 JSON）并调用 `ctx.saveConfig()`，由宿主统一原子写入 **`<安装目录>\Data\settings.json`**。
-2. **独立文件必须落在安装目录 `Data\` 下**：若插件确需写入独立缓存或数据文件（须经宿主 `IStorageService` 通道），**必须且只能**存放在 **`<安装目录>\Data\Plugins\<pluginId>\`** 子目录中（仅当处于 MSIX 商店版或 `Program Files` 只读目录时，由 `IStorageService` 自动透明回退至 `LocalFolder\Plugins\<pluginId>\`，便携与默认安装下一律不出安装目录）。
-3. **严禁写入的位置**：
-   - 严禁往 `C:\` 根目录、桌面、文档、`%APPDATA%`、`%TEMP%` 或注册表散落任何私有文件；
-   - 严禁往插件自身静态源码目录（`<安装目录>\Plugins\<Name>\`）写运行时数据（版本升级覆盖安装时会被清空）；
-   - 严禁依赖 WebView2 的 `localStorage` / `IndexedDB` 存储不可丢失的用户核心数据（清理 WebView2 缓存或迁移目录即丢失）。
+### 4.4 独立配置与缓存目录规范（严禁散落，一插件一专属目录）
+1. **每个插件独立一个专属数据目录（`<安装目录>\Data\Plugins\<pluginId>\`）**：
+   - **个人设置文件（`config.json`）**：所有插件需要记住的个人设置、列表项、开关偏好等，必须通过 `ctx.getPluginConfig()` / `ctx.savePluginConfig(data)` 独立保存在 **`<安装目录>\Data\Plugins\<pluginId>\config.json`**（内置组件的扩展配置同理独立保存在 `<安装目录>\Data\Widgets\<typeId>\config.json`），不再堆入主程序的 `Data\settings.json`。
+   - **缓存数据目录（`cache\`）**：插件运行中产生的任何缓存数据（如歌词 `.lrc` 缓存、提取的应用图标缓存、接口响应缓存等），必须与配置一样保留在对应插件目录的 **`<安装目录>\Data\Plugins\<pluginId>\cache\`** 子目录下（通过 `ctx.readCache(key)` / `ctx.writeCache(key, text)` 或宿主 `IStorageService.GetPluginCacheDirectory(pluginId)` 访问）。
+   - *注：仅当处于 MSIX 商店版或 `Program Files` 只读目录时，由 `IStorageService` 自动透明映射至 `LocalFolder\Plugins\<pluginId>\`；默认与便携安装下一律位于安装目录 `Data\Plugins\<pluginId>\`，且升级覆盖安装时自动完整保留。*
+2. **严禁写入的位置**：
+   - 严禁往 `C:\` 根目录、桌面、文档、`%APPDATA%`、`%TEMP%` 或注册表散落任何私有配置或缓存文件；
+   - 严禁往插件静态代码部署目录（`<安装目录>\Plugins\<Name>\`）写运行时数据（版本升级重新部署静态资源时会被清理）；
+   - 严禁依赖 WebView2 的 `localStorage` / `IndexedDB` 存储不可丢失的用户核心配置或缓存。
 
 ### 4.5 插件静态资源与体积上限
 MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严格瘦身：

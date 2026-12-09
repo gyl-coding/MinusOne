@@ -145,6 +145,45 @@
           </div>
         </section>
 
+        <section class="sheet-sec" id="secNotify">
+          <div class="sec-head">
+            <b>通知提醒</b>
+            <button type="button" class="upd-btn ntf-test-btn" id="btnTestNotify">预览通知</button>
+          </div>
+          <div class="sw-row" data-bool="notificationsEnabled">
+            <div>
+              <div class="sw-title">开启通知提醒</div>
+              <div class="sw-sub">专注计时、提醒事项及插件全局通用横幅通知</div>
+            </div>
+            <div class="sw" id="swNotifyEnabled"></div>
+          </div>
+          <div class="ntf-opts" id="ntfOpts">
+            <div class="ctl-row ctl-after-sw">
+              <div class="ctl-label"><span>弹出位置</span></div>
+              <div class="seg" id="segNotifyPos">
+                <button type="button" data-pos="TopRight">右上角</button>
+                <button type="button" data-pos="BottomRight">右下角</button>
+              </div>
+            </div>
+            <div class="ctl-row">
+              <div class="ctl-label">
+                <span>停留时长</span>
+                <b id="lblNotifyDurVal">5 秒</b>
+              </div>
+              <div class="rng-wrap">
+                <input type="range" class="rng" id="rngNotifyDur" min="0" max="31" step="1" value="5" />
+              </div>
+            </div>
+            <div class="sw-row" data-bool="notificationShowDetails">
+              <div>
+                <div class="sw-title">显示通知详情</div>
+                <div class="sw-sub">关闭后隐藏具体提醒内容，保护办公与投屏隐私</div>
+              </div>
+              <div class="sw" id="swNotifyDetail"></div>
+            </div>
+          </div>
+        </section>
+
         <section class="sheet-sec" id="secUpdate">
           <div class="sec-head"><b>版本与更新</b><span id="updCurVer">v0.2.0</span></div>
           <div class="ctl-row">
@@ -172,6 +211,19 @@
 
         <!-- Pro 卡片与「未激活」弹层共用同一份模板，由 app.js 挂载 -->
         <div class="lic-host" id="settingsLicHost"></div>
+
+        <section class="sheet-sec fb-sec" id="secFeedback">
+          <div class="fb-row">
+            <div class="fb-info">
+              <div class="fb-title">问题与建议反馈</div>
+              <div class="fb-sub" id="fbSub">自动复制环境与运行日志，跳转至 Gitee Issues</div>
+            </div>
+            <button type="button" class="upd-btn fb-btn" id="btnFeedback">
+              <span>提交反馈</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8"/></svg>
+            </button>
+          </div>
+        </section>
 
       </div>
     </div>

@@ -1,3 +1,12 @@
+import {
+  mountClockWidget,
+  mountSysMonWidget,
+  mountCalendarWidget,
+  mountBatteryWidget,
+  mountFocusWidget,
+  mountNotesWidget
+} from "./builtins.js";
+
 const UNIT = 148;
 const GAP = 16;
 const HALF_ROW = (UNIT - GAP) / 2; // 66px -> 2 Slim capsules = 1 Small (148px)
@@ -42,8 +51,27 @@ const state = {
     weatherCityName: "上海",
     weatherParentCity: "上海",
     updateCheckIntervalHours: 1,
+    notificationsEnabled: true,
+    notificationPosition: "TopRight",
+    notificationDurationSeconds: 5,
+    notificationShowDetails: true,
     widgets: []
   },
+  pluginConfigs: {},
+  widgetConfigs: {},
+  switches: {
+    isMuted: false,
+    keepAwake: false,
+    bluetoothOn: true,
+    bluetoothAvailable: true,
+    wifiOn: true,
+    wifiAvailable: true,
+    systemDarkMode: true,
+    hibernateAvailable: true,
+    lastActionMessage: ""
+  },
+  bluetoothBatteries: [],
+  photosFolder: "",
   weather: null,
   update: {
     isSupported: true,
@@ -80,6 +108,21 @@ const state = {
 const mounted = new Map();
 // Cached ES modules for lazy-loaded web plugins: pluginId -> module
 const loadedPluginModules = new Map();
+// Pending cache read promises: reqId -> resolve(content)
+const pendingCacheResolvers = new Map();
+function requestScopedCache(isPlugin, scopeId, key) {
+  return new Promise(resolve => {
+    const reqId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    pendingCacheResolvers.set(reqId, resolve);
+    postHost({ type: "readScopedCache", reqId, isPlugin: !!isPlugin, scopeId, key });
+    setTimeout(() => {
+      if (pendingCacheResolvers.has(reqId)) {
+        pendingCacheResolvers.delete(reqId);
+        resolve(null);
+      }
+    }, 3000);
+  });
+}
 // Active layout placements for drag squeeze-away
 let lastPlacements = [];
 
@@ -208,7 +251,12 @@ window.chrome?.webview?.addEventListener("message", ev => {
       }
       state.startupEnabled = !!msg.startupEnabled;
       state.plugins = msg.plugins || [];
+      state.pluginConfigs = Object.assign({}, msg.pluginConfigs || {});
+      state.widgetConfigs = Object.assign({}, msg.widgetConfigs || {});
+      if (msg.switches) state.switches = Object.assign({}, state.switches, msg.switches);
+      if (Array.isArray(msg.bluetoothBatteries)) state.bluetoothBatteries = msg.bluetoothBatteries;
       state.photos = msg.photos || [];
+      state.photosFolder = msg.photosFolder || "";
       if (msg.weather) state.weather = msg.weather;
       if (msg.update) state.update = Object.assign({}, state.update, msg.update);
       document.body.dataset.overApp = msg.overApp ? "1" : "0";
@@ -338,10 +386,12 @@ window.chrome?.webview?.addEventListener("message", ev => {
     case "telemetry":
       if (msg.metrics) {
         state.telemetry.metrics = msg.metrics;
-        state.cpuHistory.shift();
+        if (state.cpuHistory.length >= 16) state.cpuHistory.shift();
         state.cpuHistory.push(Math.max(8, Math.min(100, msg.metrics.cpu || 8)));
       }
       if (msg.media) state.telemetry.media = msg.media;
+      if (msg.switches) state.switches = Object.assign({}, state.switches, msg.switches);
+      if (Array.isArray(msg.bluetoothBatteries)) state.bluetoothBatteries = msg.bluetoothBatteries;
       if (typeof msg.wifiConnected === "boolean") state.telemetry.wifiConnected = msg.wifiConnected;
       mounted.forEach(ctrl => ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory));
       break;
@@ -413,6 +463,57 @@ window.chrome?.webview?.addEventListener("message", ev => {
       if (msg.update) {
         state.update = Object.assign({}, state.update, msg.update);
         syncUpdateControls();
+      }
+      break;
+
+    case "bluetoothBatteriesUpdated":
+      if (Array.isArray(msg.devices)) {
+        state.bluetoothBatteries = msg.devices;
+        mounted.forEach(ctrl => ctrl.updateBluetooth?.(state.bluetoothBatteries));
+      }
+      break;
+
+    case "systemSwitchesUpdated":
+      if (msg.switches) state.switches = Object.assign({}, state.switches, msg.switches);
+      mounted.forEach(ctrl => ctrl.onSwitchesUpdated?.(state.switches, msg));
+      break;
+
+    case "lyricsResult":
+      mounted.forEach(ctrl => ctrl.onLyricsResult?.(msg));
+      break;
+
+    case "quickLinkPicked":
+      if (msg.item) mounted.forEach(ctrl => ctrl.onQuickLinkPicked?.(msg.item));
+      break;
+
+    case "photosFolderPicked":
+      state.photosFolder = msg.folder || "";
+      if (Array.isArray(msg.photos)) state.photos = msg.photos;
+      mounted.forEach(ctrl => ctrl.onPhotosFolderPicked?.(state.photosFolder, state.photos));
+      break;
+
+    case "calendarIcsResult":
+      mounted.forEach(ctrl => ctrl.onCalendarIcsResult?.(msg));
+      break;
+
+    case "pluginConfigUpdated":
+      if (msg.pluginId && msg.config) {
+        state.pluginConfigs[msg.pluginId] = msg.config;
+        mounted.forEach(ctrl => {
+          if (ctrl.typeId === msg.pluginId) ctrl.onConfigUpdated?.(msg.config);
+        });
+      }
+      break;
+
+    case "focusDeadlineFired":
+      mounted.forEach(ctrl => ctrl.onFocusDeadlineFired?.());
+      break;
+
+    case "scopedCacheResult":
+      if (msg.reqId && pendingCacheResolvers.has(msg.reqId)) {
+        const resolve = pendingCacheResolvers.get(msg.reqId);
+        pendingCacheResolvers.delete(msg.reqId);
+        resolve(msg.content ?? null);
       }
       break;
   }
@@ -819,19 +920,22 @@ function createBuiltInWidget(inst) {
 
   const ctrl = { el, instance: inst, typeId: inst.typeId };
 
+  const builtinEnv = {
+    isEditing: () => state.editing,
+    getTelemetry: () => state.telemetry,
+    getBluetoothBatteries: () => state.bluetoothBatteries,
+    getWidgetConfig: typeId => state.widgetConfigs[typeId] || null,
+    saveWidgetConfig: (typeId, data) => {
+      state.widgetConfigs[typeId] = data;
+      postHost({ type: "saveWidgetConfig", widgetType: typeId, config: data });
+    },
+    notify: ({ title, body, category }) => postHost({ type: "notify", title, body, category: category || "default" }),
+    scheduleFocusDeadline: (endUnixMs, title, body) => postHost({ type: "scheduleFocusDeadline", endUnixMs, title, body }),
+    syncCalendarIcs: (url, force) => postHost({ type: "syncCalendarIcs", url, force: !!force })
+  };
+
   if (inst.typeId === "clock") {
-    el.classList.add("w-clock");
-    el.innerHTML = `<div class="clock-time">--:--</div><div class="clock-date"></div><div class="clock-week"></div>`;
-    const tEl = el.querySelector(".clock-time");
-    const dEl = el.querySelector(".clock-date");
-    const wEl = el.querySelector(".clock-week");
-    ctrl.tickClock = () => {
-      const d = new Date();
-      tEl.textContent = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-      dEl.textContent = `${d.getMonth() + 1}月${d.getDate()}日`;
-      wEl.textContent = `${WD[d.getDay()]} · ${d.getFullYear()}`;
-    };
-    ctrl.tickClock();
+    mountClockWidget(el, ctrl, builtinEnv);
   } else if (inst.typeId === "weather") {
     el.classList.add("w-weather");
     el.innerHTML = `
@@ -1064,131 +1168,16 @@ function createBuiltInWidget(inst) {
     ctrl.onResize = () => renderData(state.weather);
     renderData(state.weather);
   } else if (inst.typeId === "sysmon") {
-    el.classList.add("w-sys");
-    el.innerHTML = `
-      <div class="w-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17h4l2-9 3 13 2.5-8 1.5 4h5"/></svg>系统占用</div>
-      <div class="sys-rings">
-        <div class="ring-block">
-          <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg cpu-fg" cx="22" cy="22" r="18" style="--rc:#5ad1a5"/></svg>
-          <div class="ring-num cpu-num">--%</div><div class="ring-label">CPU</div>
-        </div>
-        <div class="ring-block">
-          <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg ram-fg" cx="22" cy="22" r="18" style="--rc:#6ea8ff"/></svg>
-          <div class="ring-num ram-num">--%</div><div class="ring-label">内存</div>
-        </div>
-        <div class="sys-bars">${"<i></i>".repeat(8)}</div>
-      </div>
-      <div class="sys-foot"><span>下行 <b class="net-down">0 KB/s</b></span><span>上行 <b class="net-up">0 KB/s</b></span></div>`;
-    const cpuFg = el.querySelector(".cpu-fg");
-    const ramFg = el.querySelector(".ram-fg");
-    const cpuNum = el.querySelector(".cpu-num");
-    const ramNum = el.querySelector(".ram-num");
-    const downEl = el.querySelector(".net-down");
-    const upEl = el.querySelector(".net-up");
-    const bars = [...el.querySelectorAll(".sys-bars i")];
-    const fmtNet = bps => bps >= 1048576 ? `${(bps / 1048576).toFixed(1)} MB/s` : bps >= 1024 ? `${(bps / 1024).toFixed(0)} KB/s` : `${Math.round(bps)} B/s`;
-
-    ctrl.updateTelemetry = (t, hist) => {
-      const C = 113.1;
-      const cpu = Math.round(t.metrics.cpu || 0);
-      const ram = Math.round(t.metrics.ram || 0);
-      cpuFg.style.strokeDashoffset = C - (C * cpu) / 100;
-      ramFg.style.strokeDashoffset = C - (C * ram) / 100;
-      cpuNum.textContent = `${cpu}%`;
-      ramNum.textContent = `${ram}%`;
-      downEl.textContent = fmtNet(t.metrics.downBps || 0);
-      upEl.textContent = fmtNet(t.metrics.upBps || 0);
-      bars.forEach((b, i) => { b.style.height = `${Math.max(10, hist[i] || 15)}%`; });
-    };
-    ctrl.updateTelemetry(state.telemetry, state.cpuHistory);
+    mountSysMonWidget(el, ctrl, builtinEnv);
+    ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
   } else if (inst.typeId === "calendar") {
-    el.classList.add("w-cal");
-    const now = new Date();
-    const y = now.getFullYear(), m = now.getMonth(), today = now.getDate();
-    const first = new Date(y, m, 1);
-    const startIdx = (first.getDay() + 6) % 7;
-    const days = new Date(y, m + 1, 0).getDate();
-    const prevDays = new Date(y, m, 0).getDate();
-    let cells = ["一", "二", "三", "四", "五", "六", "日"].map(w => `<div class="wd">${w}</div>`).join("");
-    for (let i = 0; i < startIdx; i++) cells += `<div class="d mute">${prevDays - startIdx + 1 + i}</div>`;
-    for (let d = 1; d <= days; d++) cells += `<div class="d${d === today ? " today" : ""}">${d}</div>`;
-    const rest = (7 - ((startIdx + days) % 7)) % 7;
-    for (let i = 1; i <= rest; i++) cells += `<div class="d mute">${i}</div>`;
-    el.innerHTML = `<div class="cal-head"><div class="cal-month">${m + 1}月<em>${y}</em></div><div class="cal-year">${WD[now.getDay()].replace("星期", "周")}</div></div><div class="cal-grid">${cells}</div>`;
+    mountCalendarWidget(el, ctrl, builtinEnv);
   } else if (inst.typeId === "battery") {
-    el.classList.add("w-batt");
-    el.innerHTML = `
-      <svg class="batt-ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="17"/><circle class="fg" cx="22" cy="22" r="17"/></svg>
-      <div class="batt-num"><b>100</b><span>%</span></div>
-      <div class="batt-note">交流电源</div>`;
-    const fg = el.querySelector(".fg");
-    const numVal = el.querySelector(".batt-num b");
-    const numUnit = el.querySelector(".batt-num span");
-    const note = el.querySelector(".batt-note");
-    ctrl.updateTelemetry = t => {
-      const m = t.metrics;
-      const C = 106.8;
-      const pct = m.hasBattery ? m.battery : 100;
-      fg.style.strokeDashoffset = C - (C * pct) / 100;
-      fg.style.stroke = (!m.isCharging && pct <= 20) ? "#ff453a" : "#32d74b";
-      numVal.textContent = m.hasBattery ? String(pct) : "AC";
-      numUnit.style.display = m.hasBattery ? "" : "none";
-      if (!m.hasBattery) note.textContent = "台式机电源";
-      else if (m.isCharging) note.textContent = pct >= 100 ? "已充满" : "正在充电";
-      else if (m.batteryRemainingSec > 0) {
-        const hrs = Math.floor(m.batteryRemainingSec / 3600);
-        const mins = Math.floor((m.batteryRemainingSec % 3600) / 60);
-        note.textContent = `约 ${hrs} 小时 ${mins} 分`;
-      } else note.textContent = "使用电池中";
-    };
-    ctrl.updateTelemetry(state.telemetry);
+    mountBatteryWidget(el, ctrl, builtinEnv);
   } else if (inst.typeId === "focus") {
-    el.classList.add("w-timer");
-    const total = 25 * 60;
-    let rem = total, running = false, iv = null;
-    el.innerHTML = `
-      <svg class="tm-ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="19"/><circle class="fg" cx="22" cy="22" r="19"/></svg>
-      <div class="tm-inner"><div><div class="tm-num">25:00</div><div class="tm-lab">点击开始</div></div></div>`;
-    const fg = el.querySelector(".fg");
-    const num = el.querySelector(".tm-num");
-    const lab = el.querySelector(".tm-lab");
-    const paint = () => {
-      const C = 119.4;
-      fg.style.strokeDashoffset = C - (C * rem) / total;
-      num.textContent = `${pad2(Math.floor(rem / 60))}:${pad2(rem % 60)}`;
-      lab.textContent = running ? "专注中" : rem === 0 ? "已完成" : "点击开始";
-    };
-    el.addEventListener("click", () => {
-      if (state.editing) return;
-      if (rem <= 0) rem = total;
-      running = !running;
-      if (running) {
-        iv = setInterval(() => {
-          if (rem > 0) rem--;
-          else { running = false; clearInterval(iv); iv = null; }
-          paint();
-        }, 1000);
-      } else { clearInterval(iv); iv = null; }
-      paint();
-    });
-    el.addEventListener("contextmenu", e => {
-      e.preventDefault();
-      running = false; clearInterval(iv); iv = null; rem = total; paint();
-    });
-    ctrl.unmount = () => { if (iv) clearInterval(iv); };
-    paint();
+    mountFocusWidget(el, ctrl, builtinEnv);
   } else if (inst.typeId === "notes") {
-    el.classList.add("w-note");
-    el.innerHTML = `
-      <div class="note-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 3.5h14v17H5z"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg>备忘录</div>
-      <textarea class="note-input" placeholder="记点什么..."></textarea>`;
-    const ta = el.querySelector(".note-input");
-    ta.value = inst.config?.text || "右侧滑出面板 = 液体毛玻璃网格容器\n悬停最底部组件即可进入编辑或设置。";
-    ta.addEventListener("input", () => {
-      inst.config = inst.config || {};
-      inst.config.text = ta.value;
-    });
-    ta.addEventListener("blur", () => persistWidgets());
+    mountNotesWidget(el, ctrl, builtinEnv);
   }
 
   el.appendChild(buildEditTools(inst));
@@ -1221,16 +1210,38 @@ async function mountPluginWidget(inst, pluginDesc) {
 
     const hostCtx = {
       instance: inst,
+      isEditing: () => state.editing,
       getTelemetry: () => state.telemetry,
       getPhotos: () => state.photos,
+      getPhotosFolder: () => state.photosFolder,
+      getSwitches: () => state.switches,
+      getPluginConfig: () => state.pluginConfigs[pluginDesc.id] || null,
+      savePluginConfig: data => {
+        state.pluginConfigs[pluginDesc.id] = data;
+        postHost({ type: "savePluginConfig", pluginId: pluginDesc.id, config: data });
+      },
+      readCache: key => requestScopedCache(true, pluginDesc.id, key),
+      writeCache: (key, content) => postHost({ type: "writeScopedCache", isPlugin: true, scopeId: pluginDesc.id, key, content }),
+      notify: ({ title, body, category }) => postHost({ type: "notify", title, body, category: category || "default" }),
       saveConfig: () => persistWidgets(),
       launch: target => postHost({ type: "launch", target }),
-      mediaControl: action => postHost({ type: "mediaControl", action })
+      mediaControl: (action, appId) => postHost({ type: "mediaControl", action, appId: appId || null }),
+      execSystemSwitch: action => postHost({ type: "execSystemSwitch", action }),
+      requestLyrics: (title, artist, durationSec) => postHost({ type: "requestLyrics", title, artist, durationSec }),
+      pickQuickLink: () => postHost({ type: "pickQuickLink" }),
+      pickPhotosFolder: () => postHost({ type: "pickPhotosFolder" })
     };
 
     const handle = mod.mount(el, hostCtx);
     if (handle) {
       ctrl.updateTelemetry = handle.updateTelemetry;
+      ctrl.onResize = handle.onResize;
+      ctrl.onSwitchesUpdated = handle.onSwitchesUpdated;
+      ctrl.onLyricsResult = handle.onLyricsResult;
+      ctrl.onQuickLinkPicked = handle.onQuickLinkPicked;
+      ctrl.onPhotosFolderPicked = handle.onPhotosFolderPicked;
+      ctrl.onConfigUpdated = handle.onConfigUpdated;
+      ctrl.tickClock = handle.tickClock;
       ctrl.unmount = handle.unmount;
       ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
     }
@@ -1709,6 +1720,7 @@ function syncAppearanceAndControls() {
   document.getElementById("swAutoHide")?.classList.toggle("on", !!state.settings.autoHideOnMouseLeave);
   document.getElementById("swGameMode")?.classList.toggle("on", !!state.settings.gameModeEnabled);
   document.getElementById("swStartup")?.classList.toggle("on", !!state.startupEnabled);
+  syncNotificationControls();
 
   const isPro = !!state.license?.isPro;
   // 未激活入口只在免费版出现；CSS 依赖 body[data-license] 控制显隐
@@ -1895,6 +1907,66 @@ document.querySelectorAll(".sw-row[data-bool]").forEach(row => {
   });
 });
 
+function syncNotificationControls() {
+  const enabled = state.settings.notificationsEnabled !== false;
+  document.getElementById("swNotifyEnabled")?.classList.toggle("on", enabled);
+  document.getElementById("ntfOpts")?.classList.toggle("is-disabled", !enabled);
+
+  const pos = String(state.settings.notificationPosition || "TopRight").toLowerCase() === "bottomright"
+    ? "BottomRight"
+    : "TopRight";
+  document.querySelectorAll("#segNotifyPos button").forEach(b =>
+    b.classList.toggle("on", b.dataset.pos === pos));
+
+  const dur = Math.max(0, Math.min(31, Math.round(Number(state.settings.notificationDurationSeconds ?? 5))));
+  const lblDur = document.getElementById("lblNotifyDurVal");
+  if (lblDur) lblDur.textContent = dur >= 31 ? "手动关闭" : `${dur} 秒`;
+  const rngDur = document.getElementById("rngNotifyDur");
+  if (rngDur) {
+    if (Number(rngDur.value) !== dur) rngDur.value = String(dur);
+    rngDur.style.setProperty("--pct", `${((dur / 31) * 100).toFixed(1)}%`);
+  }
+
+  document.getElementById("swNotifyDetail")?.classList.toggle("on", state.settings.notificationShowDetails !== false);
+}
+
+document.getElementById("segNotifyPos")?.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-pos]");
+  if (!btn) return;
+  state.settings.notificationPosition = btn.dataset.pos;
+  postHost({ type: "setNotificationPosition", position: btn.dataset.pos });
+  syncNotificationControls();
+});
+
+let ntfDurTimer = null;
+document.getElementById("rngNotifyDur")?.addEventListener("input", e => {
+  const sec = Math.max(0, Math.min(31, Math.round(Number(e.currentTarget.value) || 0)));
+  state.settings.notificationDurationSeconds = sec;
+  syncNotificationControls();
+  if (ntfDurTimer) clearTimeout(ntfDurTimer);
+  ntfDurTimer = setTimeout(() => {
+    ntfDurTimer = null;
+    postHost({ type: "setNotificationDuration", seconds: sec });
+  }, 60);
+});
+
+document.getElementById("rngNotifyDur")?.addEventListener("change", e => {
+  if (ntfDurTimer) { clearTimeout(ntfDurTimer); ntfDurTimer = null; }
+  const sec = Math.max(0, Math.min(31, Math.round(Number(e.currentTarget.value) || 0)));
+  postHost({ type: "setNotificationDuration", seconds: sec });
+});
+
+document.getElementById("btnTestNotify")?.addEventListener("click", e => {
+  e.stopPropagation();
+  postHost({
+    type: "notify",
+    title: "MinusOne 通知预览",
+    body: "专注计时与提醒事项到点后将以此样式弹出，不会打断当前输入焦点。",
+    category: "focus",
+    preview: true
+  });
+});
+
 document.getElementById("rowStartup").addEventListener("click", () => {
   postHost({ type: "setStartup", enabled: !state.startupEnabled });
 });
@@ -1915,6 +1987,22 @@ document.getElementById("btnUpdAction")?.addEventListener("click", e => {
     postHost({ type: "installUpdate" });
   } else {
     postHost({ type: "checkUpdateNow" });
+  }
+});
+
+let fbResetTimer = null;
+document.getElementById("btnFeedback")?.addEventListener("click", () => {
+  postHost({ type: "openFeedback" });
+  const sub = document.getElementById("fbSub");
+  if (sub) {
+    sub.textContent = "已复制环境与运行日志，正在打开 Gitee Issues...";
+    sub.classList.add("copied");
+    if (fbResetTimer) clearTimeout(fbResetTimer);
+    fbResetTimer = setTimeout(() => {
+      fbResetTimer = null;
+      sub.textContent = "自动复制环境与运行日志，跳转至 Gitee Issues";
+      sub.classList.remove("copied");
+    }, 3200);
   }
 });
 

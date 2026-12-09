@@ -54,11 +54,21 @@ public sealed class AppSettings
     public string WeatherParentCity { get; set; } = "上海";
     /// <summary>自动更新检查频率（小时）：1 = 1小时（默认），12 = 12小时，24 = 1天。</summary>
     public int UpdateCheckIntervalHours { get; set; } = 1;
+
+    /// <summary>全局通知总开关（默认开启）。</summary>
+    public bool NotificationsEnabled { get; set; } = true;
+    /// <summary>全局通知弹出位置："TopRight"（右上角，默认）或 "BottomRight"（右下角）。</summary>
+    public string NotificationPosition { get; set; } = "TopRight";
+    /// <summary>全局通知停留时长（秒）：0~30 表示秒数，31 表示手动关闭（默认 5 秒）。</summary>
+    public int NotificationDurationSeconds { get; set; } = 5;
+    /// <summary>全局通知是否显示详细正文（默认开启；关闭时隐藏具体事项文字）。</summary>
+    public bool NotificationShowDetails { get; set; } = true;
+
     public List<WidgetInstance> Widgets { get; set; } = new();
 
     public static AppSettings CreateDefault() => new()
     {
-        ConfigVersion = 4,
+        ConfigVersion = 5,
         Columns = 3,
         Theme = ThemeMode.System,
         PinMode = PinMode.DesktopLayer,
@@ -71,6 +81,10 @@ public sealed class AppSettings
         WidgetTransparent = false,
         WidgetTransparency = 0,
         UpdateCheckIntervalHours = 1,
+        NotificationsEnabled = true,
+        NotificationPosition = "TopRight",
+        NotificationDurationSeconds = 5,
+        NotificationShowDetails = true,
         // Composition mirrors design/index.html (11 cards, 3-column layout)
         Widgets = new List<WidgetInstance>
         {

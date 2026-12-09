@@ -67,7 +67,8 @@ public sealed class WeatherSnapshot
 /// </summary>
 public sealed class WeatherService
 {
-    private const string CacheFileName = "weather-cache.json";
+    private const string CacheFileName = @"Widgets\weather\cache\weather-cache.json";
+    private const string LegacyCacheFileName = "weather-cache.json";
     private const string BaseUrl = "https://weatheroffer.com/api/weather";
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(30);
 
@@ -81,7 +82,8 @@ public sealed class WeatherService
     public WeatherService(IStorageService storage)
     {
         _storage = storage;
-        _cached = _storage.LoadSync<WeatherSnapshot>(CacheFileName);
+        _cached = _storage.LoadSync<WeatherSnapshot>(CacheFileName)
+                  ?? _storage.LoadSync<WeatherSnapshot>(LegacyCacheFileName);
     }
 
     private static HttpClient CreateHttpClient()

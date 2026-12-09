@@ -1,25 +1,36 @@
+using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace MinusOne.Services;
 
+public sealed record DiskUsageItem(
+    string Name,
+    double UsedGb,
+    double TotalGb,
+    int Percent);
+
 public sealed record SystemMetricsSnapshot(
     double CpuPercent,
     double MemoryPercent,
+    double UsedMemoryGb,
+    double TotalMemoryGb,
+    double GpuPercent,
     double DownloadBytesPerSec,
     double UploadBytesPerSec,
     int BatteryPercent,
     bool IsCharging,
     bool HasBattery,
-    int BatteryLifeRemainingSeconds);
+    int BatteryLifeRemainingSeconds,
+    IReadOnlyList<DiskUsageItem> Disks);
 
 /// <summary>
 /// Ultra-lightweight, zero-admin, zero-driver system metrics sampler.
-/// Uses pure Win32 GetSystemTimes + GlobalMemoryStatusEx + IP Helper.
-/// Only samples when explicitly queried by visible widgets (zero idle CPU).
+/// Uses pure Win32 GetSystemTimes + GlobalMemoryStatusEx + IP Helper + PDH GPU Engine + DriveInfo.
+/// Only samples when explicitly queried by visible widgets (zero idle CPU / GPU).
 /// </summary>
-public sealed class SystemMetricsService
+public sealed class SystemMetricsService : IDisposable
 {
     private ulong _prevIdle;
     private ulong _prevKernel;
@@ -34,11 +45,24 @@ public sealed class SystemMetricsService
     private DateTime _prevNetTime;
     private bool _hasNetBaseline;
 
+    // GPU PDH query (sampled every 3s to guarantee zero overhead)
+    private IntPtr _gpuQuery;
+    private IntPtr _gpuCounter;
+    private bool _gpuInitAttempted;
+    private double _lastGpuPercent;
+    private DateTime _lastGpuSampleUtc = DateTime.MinValue;
+
+    // Disk usage cache (sampled every 30s)
+    private IReadOnlyList<DiskUsageItem> _diskCache = Array.Empty<DiskUsageItem>();
+    private DateTime _diskCacheUtc = DateTime.MinValue;
+
     public SystemMetricsSnapshot Sample()
     {
         var cpu = SampleCpu();
-        var mem = SampleMemory();
+        var (memPct, usedGb, totalGb) = SampleMemory();
         var (down, up) = SampleNetwork();
+        var gpu = SampleGpuThrottled();
+        var disks = SampleDisksThrottled();
 
         var power = SystemInformation.PowerStatus;
         var hasBattery = (power.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) == 0;
@@ -47,9 +71,18 @@ public sealed class SystemMetricsService
         var remaining = power.BatteryLifeRemaining;
 
         return new SystemMetricsSnapshot(
-            cpu, mem, down, up,
+            cpu,
+            memPct,
+            usedGb,
+            totalGb,
+            gpu,
+            down,
+            up,
             Math.Clamp(batteryPct, 0, 100),
-            charging, hasBattery, remaining);
+            charging,
+            hasBattery,
+            remaining,
+            disks);
     }
 
     private double SampleCpu()
@@ -85,16 +118,131 @@ public sealed class SystemMetricsService
         return Math.Clamp((double)busy / total * 100.0, 0, 100);
     }
 
-    private static double SampleMemory()
+    private static (double Percent, double UsedGb, double TotalGb) SampleMemory()
     {
         var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
-        return GlobalMemoryStatusEx(ref mem) ? mem.dwMemoryLoad : 0;
+        if (!GlobalMemoryStatusEx(ref mem) || mem.ullTotalPhys == 0)
+            return (0, 0, 0);
+
+        double totalGb = mem.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+        double availGb = mem.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+        double usedGb = Math.Max(0, totalGb - availGb);
+        return (mem.dwMemoryLoad, Math.Round(usedGb, 1), Math.Round(totalGb, 1));
     }
 
-    /// <summary>
-    /// Adapter enumeration costs tens of milliseconds; cache it for 30s so activating
-    /// several widgets at once cannot stall the UI thread.
-    /// </summary>
+    private double SampleGpuThrottled()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastGpuSampleUtc).TotalSeconds < 2.8)
+            return _lastGpuPercent;
+
+        _lastGpuSampleUtc = now;
+
+        try
+        {
+            if (!_gpuInitAttempted)
+            {
+                _gpuInitAttempted = true;
+                if (PdhOpenQuery(null, IntPtr.Zero, out _gpuQuery) == 0 && _gpuQuery != IntPtr.Zero)
+                {
+                    if (PdhAddEnglishCounterW(_gpuQuery, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out _gpuCounter) == 0)
+                    {
+                        PdhCollectQueryData(_gpuQuery);
+                    }
+                    else
+                    {
+                        PdhCloseQuery(_gpuQuery);
+                        _gpuQuery = IntPtr.Zero;
+                    }
+                }
+            }
+
+            if (_gpuQuery == IntPtr.Zero || _gpuCounter == IntPtr.Zero)
+                return 0;
+
+            if (PdhCollectQueryData(_gpuQuery) != 0)
+                return _lastGpuPercent;
+
+            uint bufferSize = 0;
+            uint itemCount = 0;
+            uint status = PdhGetFormattedCounterArrayW(_gpuCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, IntPtr.Zero);
+            if (status != PDH_MORE_DATA || bufferSize == 0 || itemCount == 0)
+                return _lastGpuPercent;
+
+            IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
+            try
+            {
+                if (PdhGetFormattedCounterArrayW(_gpuCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, buffer) != 0)
+                    return _lastGpuPercent;
+
+                // Sum per engine type (3D, Copy, VideoDecode, Compute) and pick max engine utilization (matches Task Manager)
+                double sum3D = 0, sumVideo = 0, sumCopy = 0, sumCompute = 0, sumOther = 0;
+                int itemSize = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>();
+
+                for (int i = 0; i < itemCount; i++)
+                {
+                    var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>(buffer + i * itemSize);
+                    if (item.FmtValue.CStatus != 0) continue;
+                    double val = item.FmtValue.doubleValue;
+                    if (val <= 0 || double.IsNaN(val)) continue;
+
+                    string name = Marshal.PtrToStringUni(item.szName) ?? string.Empty;
+                    if (name.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase)) sum3D += val;
+                    else if (name.Contains("engtype_Video", StringComparison.OrdinalIgnoreCase)) sumVideo += val;
+                    else if (name.Contains("engtype_Copy", StringComparison.OrdinalIgnoreCase)) sumCopy += val;
+                    else if (name.Contains("engtype_Compute", StringComparison.OrdinalIgnoreCase)) sumCompute += val;
+                    else sumOther += val;
+                }
+
+                double peak = Math.Max(sum3D, Math.Max(sumVideo, Math.Max(sumCopy, Math.Max(sumCompute, sumOther))));
+                _lastGpuPercent = Math.Clamp(Math.Round(peak, 1), 0, 100);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        catch
+        {
+            // Never let optional GPU PDH counter disrupt metrics
+        }
+
+        return _lastGpuPercent;
+    }
+
+    private IReadOnlyList<DiskUsageItem> SampleDisksThrottled()
+    {
+        var now = DateTime.UtcNow;
+        if (_diskCache.Count > 0 && (now - _diskCacheUtc).TotalSeconds < 30)
+            return _diskCache;
+
+        _diskCacheUtc = now;
+        try
+        {
+            var list = new List<DiskUsageItem>(4);
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
+                long total = d.TotalSize;
+                if (total <= 0) continue;
+                long free = d.AvailableFreeSpace;
+                long used = Math.Max(0, total - free);
+                double totalGb = Math.Round(total / (1024.0 * 1024.0 * 1024.0), 0);
+                double usedGb = Math.Round(used / (1024.0 * 1024.0 * 1024.0), 0);
+                int pct = Math.Clamp((int)Math.Round((double)used / total * 100.0), 0, 100);
+                list.Add(new DiskUsageItem(d.Name.TrimEnd('\\'), usedGb, totalGb, pct));
+                if (list.Count >= 3) break;
+            }
+            _diskCache = list;
+        }
+        catch
+        {
+            _diskCache = Array.Empty<DiskUsageItem>();
+        }
+
+        return _diskCache;
+    }
+
     private NetworkInterface[] GetActiveNics()
     {
         if (_nicCache is not null && (DateTime.UtcNow - _nicCacheAtUtc).TotalSeconds < 30)
@@ -157,7 +305,20 @@ public sealed class SystemMetricsService
         return (down, up);
     }
 
+    public void Dispose()
+    {
+        if (_gpuQuery != IntPtr.Zero)
+        {
+            try { PdhCloseQuery(_gpuQuery); } catch { }
+            _gpuQuery = IntPtr.Zero;
+            _gpuCounter = IntPtr.Zero;
+        }
+    }
+
     private static ulong ToUInt64(FILETIME ft) => ((ulong)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+
+    private const uint PDH_FMT_DOUBLE = 0x00000200;
+    private const uint PDH_MORE_DATA = 0x800007D2;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FILETIME
@@ -180,9 +341,38 @@ public sealed class SystemMetricsService
         public ulong ullAvailExtendedVirtual;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_DOUBLE
+    {
+        public uint CStatus;
+        public double doubleValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_ITEM_DOUBLE
+    {
+        public IntPtr szName;
+        public PDH_FMT_COUNTERVALUE_DOUBLE FmtValue;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQuery(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounterW(IntPtr hQuery, string szFullCounterPath, IntPtr dwUserData, out IntPtr phCounter);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhGetFormattedCounterArrayW(IntPtr hCounter, uint dwFormat, ref uint lpdwBufferSize, ref uint lpdwItemCount, IntPtr ItemBuffer);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr hQuery);
 }
