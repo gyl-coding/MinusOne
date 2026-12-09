@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e2230"/>
+      <stop offset=".55" stop-color="#12141b"/>
+      <stop offset="1" stop-color="#07080b"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d2dcef"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".20"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#ffffff" stroke-opacity=".13" stroke-width="1.5"/>
+
+  <g transform="translate(128 126) scale(1.12) translate(-128 -126)">
+    <rect x="80" y="56" width="132" height="94" rx="24" fill="#ffffff" fill-opacity=".14" transform="rotate(-9 146 103)"/>
+    <rect x="70" y="68" width="140" height="98" rx="24" fill="#ffffff" fill-opacity=".34" transform="rotate(-4 140 117)"/>
+    <rect x="52" y="78" width="152" height="108" rx="26" fill="#000000" fill-opacity=".50" filter="url(#cardShadow)"/>
+    <rect x="52" y="78" width="152" height="108" rx="26" fill="url(#card)"/>
+    <rect x="78" y="110" width="60" height="19" rx="9.5" fill="#0a84ff"/>
+    <rect x="78" y="146" width="86" height="9" rx="4.5" fill="#0f1218" fill-opacity=".26"/>
+  </g>
+</svg>

@@ -1,0 +1,10 @@
+{
+  "id": "plugin.photos",
+  "name": "回忆",
+  "description": "读取「图片\\MinusOne」里的照片铺成回忆墙（无照片时展示柔和艺术渐变）",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "defaultSize": "Large",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

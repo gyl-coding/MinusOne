@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSIX Packaging Template for Microsoft Store submission.
+  Replace Publisher / Identity values with your Partner Center reserved identity when packaging.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap rescap desktop">
+
+  <Identity
+    Name="MinusOneStudio.MinusOne"
+    Publisher="CN=REPLACE-WITH-YOUR-PUBLISHER-ID"
+    Version="0.1.0.0" />
+
+  <Properties>
+    <DisplayName>MinusOne 灵动负一屏</DisplayName>
+    <PublisherDisplayName>MinusOne Studio</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="zh-CN" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" Executable="MinusOne.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="MinusOne"
+        Description="轻量毛玻璃桌面小组件侧边栏"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+
+      <Extensions>
+        <!-- Store-compliant startup task: disabled by default, enabled only when user opts in -->
+        <desktop:Extension Category="windows.startupTask" Executable="MinusOne.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="MinusOneStartupTask" Enabled="false" DisplayName="MinusOne 灵动负一屏" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

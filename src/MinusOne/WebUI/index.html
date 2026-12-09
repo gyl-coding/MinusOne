@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MinusOne</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="dark" data-transparent="1" data-widget-transparent="0" data-wallpaper="0">
+  <aside class="panel" id="panel">
+    <!-- 编辑模式专属：左侧拉条（未激活最多 4 列，激活后按小组件整数倍自由向左扩展） -->
+    <div class="resize-grip" id="resizeGrip" title="左右拖动调整列数">
+      <div class="resize-bar"></div>
+      <div class="resize-tip" id="resizeTip">3 列</div>
+    </div>
+
+    <div class="panel-body" id="panelBody">
+      <div class="grid-wrap" id="gridWrap">
+        <!-- 小组件由 app.js 动态渲染 -->
+
+        <!-- 底部操作栏：仅悬停最底下一行组件（或编辑态）时浮现 -->
+        <div class="board-actions" id="boardActions">
+          <button class="ba-btn" data-act="edit" id="btnEdit" title="编辑布局与组件">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L20 8l-4-4L4 16z"/><path d="M14.5 5.5 18.5 9.5"/></svg>
+            <span>编辑</span>
+          </button>
+          <button class="ba-btn" data-act="settings" id="btnSettings" title="面板设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.1"/><circle cx="10" cy="17" r="2.1"/></svg>
+            <span>设置</span>
+          </button>
+          <button class="ba-btn" data-act="unlicensed" id="btnUnlicensed" title="未激活 · 查看 Pro 专业版">
+            <span>未激活</span>
+          </button>
+          <button class="ba-btn primary" data-act="done" id="btnDone" title="保存并退出编辑模式">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5 9.5 17.5 20 7"/></svg>
+            <span>完成</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 编辑态：组件库（按组件开发时间排序，未添加组件展示细/小/中/大四档尺寸） -->
+      <section class="wlib" id="wlib">
+        <div class="wlib-head">
+          <b>组件库</b>
+        </div>
+        <div class="wlib-grid" id="wlibGrid"></div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- iOS 液体玻璃设置面板 -->
+  <div class="sheet" id="sheet">
+    <div class="sheet-backdrop" id="sheetBackdrop"></div>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-label="设置">
+      <header class="sheet-head">
+        <div class="sheet-title">设置</div>
+        <button class="sheet-x" id="sheetClose" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+
+      <div class="sheet-body">
+        <section class="sheet-sec">
+          <div class="sec-head"><b>外观</b><span>iOS 液体毛玻璃</span></div>
+          <div class="ctl-row">
+            <div class="ctl-label"><span>主题模式</span></div>
+            <div class="seg" id="segTheme">
+              <button data-theme-mode="Dark">深色</button>
+              <button data-theme-mode="Light">浅色</button>
+              <button data-theme-mode="System">跟随系统</button>
+            </div>
+          </div>
+          <div class="sw-row" data-bool="transparentBackground">
+            <div>
+              <div class="sw-title">透明背景</div>
+              <div class="sw-sub">隐藏底板，组件与组件之间完全透明</div>
+            </div>
+            <div class="sw" id="swTransparent"></div>
+          </div>
+          <div class="sw-row" data-bool="widgetTransparent">
+            <div>
+              <div class="sw-title">小组件背景透明</div>
+              <div class="sw-sub">组件背景改为透明，直接透出桌面</div>
+            </div>
+            <div class="sw" id="swWidgetTransparent"></div>
+          </div>
+        </section>
+
+        <section class="sheet-sec">
+          <div class="sec-head"><b>行为与固定</b></div>
+          <div class="sw-row" data-bool="desktopAlwaysVisible">
+            <div>
+              <div class="sw-title">
+                <span>桌面始终显示</span>
+                <span class="help-tip" data-tip="桌面始终显示" tabindex="0" role="note" aria-label="桌面始终显示">?</span>
+              </div>
+            </div>
+            <div class="sw" id="swDesktopAlways"></div>
+          </div>
+          <div class="sw-row" data-bool="rightEdgeFloatEnabled">
+            <div>
+              <div class="sw-title">
+                <span>全屏右侧滑动</span>
+                <span class="help-tip" data-tip="全屏模式下，鼠标右滑弹出" tabindex="0" role="note" aria-label="全屏模式下，鼠标右滑弹出">?</span>
+              </div>
+            </div>
+            <div class="sw" id="swRightFloat"></div>
+          </div>
+          <div class="sw-row" data-bool="autoHideOnMouseLeave">
+            <div>
+              <div class="sw-title">自动隐藏</div>
+              <div class="sw-sub">鼠标移出面板区域后自动滑出收起</div>
+            </div>
+            <div class="sw" id="swAutoHide"></div>
+          </div>
+          <div class="sw-row" data-bool="gameModeEnabled">
+            <div>
+              <div class="sw-title">游戏模式</div>
+              <div class="sw-sub">全屏游戏时不弹出，普通全屏软件正常弹出</div>
+            </div>
+            <div class="sw" id="swGameMode"></div>
+          </div>
+          <div class="sw-row" id="rowStartup">
+            <div>
+              <div class="sw-title">开机自动启动</div>
+              <div class="sw-sub">仅在手动开启后生效（符合商店规范）</div>
+            </div>
+            <div class="sw" id="swStartup"></div>
+          </div>
+        </section>
+
+        <!-- Pro 卡片与「未激活」弹层共用同一份模板，由 app.js 挂载 -->
+        <div class="lic-host" id="settingsLicHost"></div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- 未激活：Pro 激活弹层 -->
+  <div class="sheet sheet-license" id="licenseSheet">
+    <div class="sheet-backdrop" id="licenseBackdrop"></div>
+    <div class="sheet-card lic-sheet-card" role="dialog" aria-modal="true" aria-label="解锁 Pro 专业版">
+      <button class="sheet-x lic-sheet-x" id="licenseClose" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <div class="sheet-body lic-sheet-body" id="licenseHost"></div>
+    </div>
+  </div>
+
+  <!-- Pro 卡片模板：标题 + 状态徽章 + 激活输入 + 三个二维码 -->
+  <template id="licCardTemplate">
+    <div class="lic-card">
+      <div class="lic-head">
+        <div class="lic-title">解锁 Pro 专业版</div>
+        <span class="lic-badge">未激活</span>
+      </div>
+
+      <div class="lic-desc">微信扫码赞赏后联系作者获取激活码，把整串粘贴到下面即可。激活一次永久有效，绑定本机。</div>
+
+      <div class="pro-input-row lic-input-row">
+        <input class="lic-input" type="text" placeholder="请通过赞赏，联系作者获取激活码" autocomplete="off" spellcheck="false" />
+        <button type="button" class="pro-btn lic-activate">激活</button>
+      </div>
+      <div class="pro-msg lic-msg"></div>
+
+      <div class="qr-grid">
+        <div class="qr-item">
+          <div class="qr-card">
+            <img class="qr-img" src="assets/qr-pay.png" alt="微信收款码"
+                 onerror="this.closest('.qr-card').classList.add('is-empty'); this.remove();" />
+            <div class="qr-fallback">
+              <div class="qr-sub">收款码</div>
+            </div>
+          </div>
+          <div class="qr-label">激活</div>
+        </div>
+        <div class="qr-item">
+          <div class="qr-card">
+            <img class="qr-img" src="assets/qr-group.png" alt="微信入群二维码"
+                 onerror="this.closest('.qr-card').classList.add('is-empty'); this.remove();" />
+            <div class="qr-fallback">
+              <div class="qr-sub">入群码</div>
+            </div>
+          </div>
+          <div class="qr-label">入群</div>
+        </div>
+        <div class="qr-item">
+          <div class="qr-card">
+            <img class="qr-img" src="assets/qr-author.png" alt="作者微信"
+                 onerror="this.closest('.qr-card').classList.add('is-empty'); this.remove();" />
+            <div class="qr-fallback">
+              <div class="qr-sub">作者码</div>
+            </div>
+          </div>
+          <div class="qr-label">作者</div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

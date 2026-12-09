@@ -1,0 +1,10 @@
+{
+  "id": "plugin.reminders",
+  "name": "提醒事项",
+  "description": "随手待办清单，点击即可勾选完成（状态本地自动保存）",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

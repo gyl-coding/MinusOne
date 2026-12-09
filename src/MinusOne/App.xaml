@@ -1,0 +1,15 @@
+<Application x:Class="MinusOne.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             ShutdownMode="OnExplicitShutdown">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/DarkTheme.xaml" />
+                <ResourceDictionary Source="Themes/Controls.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Commercial-safe font stack: Windows native Segoe UI Variable + Microsoft YaHei UI -->
+            <FontFamily x:Key="AppFontFamily">Segoe UI Variable Display, Segoe UI Variable, Microsoft YaHei UI, Segoe UI</FontFamily>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

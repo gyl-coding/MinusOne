@@ -1,0 +1,2271 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Windows Widgets · macOS 风格右侧滑出面板 设计稿</title>
+<style>
+/* ============================================================
+   Tokens
+   ============================================================ */
+:root{
+  --unit: 148px;         /* 最小尺寸组件边长 = 布局最小单位 */
+  --gap: 16px;
+  --pad: 22px;
+  --cols: 3;
+
+  --r-widget: 22px;
+  --r-panel: 28px;
+  --ease: cubic-bezier(.32,.72,0,1);
+  --ease-out: cubic-bezier(.22,1,.36,1);
+
+  --font: -apple-system, "SF Pro Display", "SF Pro Text", "Segoe UI Variable Display",
+          "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+
+body[data-theme="dark"]{
+  --text:      rgba(255,255,255,.95);
+  --text-2:    rgba(255,255,255,.60);
+  --text-3:    rgba(255,255,255,.40);
+  --panel-bg:  rgba(26,26,30,.60);
+  --panel-bd:  rgba(255,255,255,.10);
+  --widget-bg: rgba(255,255,255,.085);
+  --widget-bd: rgba(255,255,255,.10);
+  --hover-bg:  rgba(255,255,255,.14);
+  --shadow:    0 30px 80px rgba(0,0,0,.48), 0 2px 8px rgba(0,0,0,.24);
+  --tool-bg:   rgba(0,0,0,.30);
+  --accent:    #0a84ff;
+  --grid-line: rgba(255,255,255,.16);
+  --ring-track: rgba(255,255,255,.14);
+
+  --ctl-track: rgba(255,255,255,.16);
+  --ctl-chip:  rgba(255,255,255,.08);
+  --ctl-on:    rgba(255,255,255,.92);
+  --ctl-on-text: #17171b;
+  --sheet-bg:  rgba(32,32,38,.80);
+  --sec-bg:    rgba(255,255,255,.055);
+}
+
+body[data-theme="light"]{
+  --text:      rgba(20,20,24,.95);
+  --text-2:    rgba(20,20,24,.58);
+  --text-3:    rgba(20,20,24,.38);
+  --panel-bg:  rgba(246,246,249,.70);
+  --panel-bd:  rgba(255,255,255,.85);
+  --widget-bg: rgba(255,255,255,.76);
+  --widget-bd: rgba(255,255,255,.92);
+  --hover-bg:  rgba(0,0,0,.06);
+  --shadow:    0 30px 70px rgba(20,20,40,.26), 0 2px 8px rgba(20,20,40,.10);
+  --tool-bg:   rgba(255,255,255,.55);
+  --accent:    #007aff;
+  --grid-line: rgba(0,0,0,.14);
+  --ring-track: rgba(0,0,0,.10);
+
+  --ctl-track: rgba(0,0,0,.14);
+  --ctl-chip:  rgba(0,0,0,.045);
+  --ctl-on:    #ffffff;
+  --ctl-on-text: #17171b;
+  --sheet-bg:  rgba(250,250,252,.88);
+  --sec-bg:    rgba(255,255,255,.66);
+}
+
+*{ box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body{
+  height: 100%;
+  overflow: hidden;
+}
+
+body{
+  font-family: var(--font);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  user-select: none;
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   Desktop / wallpaper
+   ============================================================ */
+.desktop{
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #10131f;
+}
+
+.wallpaper{
+  position: absolute;
+  inset: -6%;
+  background:
+    radial-gradient(58% 46% at 18% 22%, rgba(120,90,255,.55), transparent 62%),
+    radial-gradient(46% 40% at 82% 18%, rgba(255,110,150,.42), transparent 65%),
+    radial-gradient(52% 48% at 72% 82%, rgba(255,170,90,.36), transparent 62%),
+    radial-gradient(60% 55% at 30% 88%, rgba(60,180,255,.30), transparent 66%),
+    linear-gradient(158deg, #171a2b 0%, #2a2240 34%, #4a2a4e 62%, #7d3f4b 84%, #b06a4e 100%);
+  filter: saturate(112%);
+  transform: scale(1.02);
+  transition: filter .6s ease;
+}
+
+.wallpaper::after{
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.5'/%3E%3C/svg%3E");
+  opacity: .055;
+  mix-blend-mode: overlay;
+}
+
+/* 柔光波纹，模拟 Sonoma 壁纸 */
+.wallpaper .wave{
+  position: absolute;
+  left: -10%; right: -10%;
+  bottom: -18%;
+  height: 62%;
+  background:
+    radial-gradient(ellipse at 30% 100%, rgba(255,255,255,.10), transparent 60%),
+    radial-gradient(ellipse at 70% 100%, rgba(255,190,160,.16), transparent 62%);
+  filter: blur(30px);
+}
+
+body[data-theme="light"] .wallpaper{ filter: saturate(108%) brightness(1.16); }
+
+/* ============================================================
+   Desktop icons
+   ============================================================ */
+.desktop-icons{
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  display: grid;
+  gap: 6px;
+  z-index: 2;
+}
+
+.d-icon{
+  width: 78px;
+  padding: 8px 4px;
+  border-radius: 10px;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  transition: background .18s ease;
+}
+.d-icon:hover{ background: rgba(255,255,255,.12); }
+.d-icon svg{ width: 40px; height: 34px; filter: drop-shadow(0 4px 8px rgba(0,0,0,.35)); }
+.d-icon span{
+  font-size: 11.5px;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0,0,0,.65);
+  letter-spacing: .2px;
+  white-space: nowrap;
+}
+
+/* ============================================================
+   Taskbar
+   ============================================================ */
+.taskbar{
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 46px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(20,20,26,.52);
+  backdrop-filter: blur(34px) saturate(160%);
+  -webkit-backdrop-filter: blur(34px) saturate(160%);
+  border-top: .5px solid rgba(255,255,255,.10);
+}
+
+.tb-icon{
+  width: 36px; height: 34px;
+  border-radius: 7px;
+  display: grid; place-items: center;
+  transition: background .16s ease, transform .16s ease;
+}
+.tb-icon:hover{ background: rgba(255,255,255,.12); }
+.tb-icon:active{ transform: scale(.94); }
+.tb-icon svg{ width: 22px; height: 22px; }
+.tb-icon.active{ background: rgba(255,255,255,.14); }
+.tb-icon.active::after{
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  width: 14px; height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.tb-icon{ position: relative; }
+
+.tb-tray{
+  position: absolute;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: right;
+  opacity: .92;
+}
+.tb-tray .tray-glyphs{ display: flex; gap: 12px; opacity: .85; }
+.tb-tray svg{ width: 14px; height: 14px; }
+
+/* ============================================================
+   Edge handle
+   ============================================================ */
+.edge-zone{
+  position: fixed;
+  right: 0; top: 0; bottom: 46px;
+  width: 14px;
+  z-index: 40;
+}
+
+.edge-handle{
+  position: fixed;
+  right: 5px;
+  top: 50%;
+  width: 7px;
+  height: 76px;
+  transform: translateY(-50%) scaleX(1);
+  border-radius: 4px;
+  background: rgba(255,255,255,.30);
+  box-shadow: 0 0 0 .5px rgba(0,0,0,.16), 0 4px 14px rgba(0,0,0,.22);
+  backdrop-filter: blur(8px);
+  z-index: 41;
+  cursor: pointer;
+  transition: opacity .3s ease, transform .3s var(--ease), background .2s ease, height .3s var(--ease);
+}
+.edge-handle::before{
+  content: "";
+  position: absolute;
+  inset: 14px 2px;
+  border-radius: 3px;
+  background-image: radial-gradient(rgba(0,0,0,.30) 1px, transparent 1px);
+  background-size: 3px 8px;
+  opacity: .55;
+}
+.edge-zone:hover ~ .edge-handle,
+.edge-handle:hover{
+  background: rgba(255,255,255,.55);
+  height: 96px;
+}
+.panel-open .edge-handle{ opacity: 0; pointer-events: none; }
+
+/* ============================================================
+   Panel
+   ============================================================ */
+.panel{
+  position: fixed;
+  top: 14px;
+  right: 12px;
+  /* 高度由 JS 计算：内容整行数，最高铺满可用高度 */
+  height: calc(100vh - 74px);
+  width: 520px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-panel);
+  /* 默认透明：不画边框、不画底色，组件直接浮在桌面上 */
+  background: transparent;
+  border: .5px solid transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transform: translateX(calc(100% + 40px));
+  transition: transform .56s var(--ease), width .34s var(--ease),
+              height .34s var(--ease), background .3s ease,
+              border-color .3s ease, box-shadow .3s ease;
+  pointer-events: none;
+  overflow: hidden;
+  will-change: transform;
+}
+/* 只有进入编辑态才显示面板边框 */
+.panel.editing{
+  background: var(--panel-bg);
+  border-color: var(--panel-bd);
+  box-shadow: var(--shadow), inset 0 .5px 0 rgba(255,255,255,.14);
+  backdrop-filter: blur(44px) saturate(180%);
+  -webkit-backdrop-filter: blur(44px) saturate(180%);
+}
+.panel.open{
+  transform: translateX(0);
+  pointer-events: auto;
+}
+.panel.dragging{
+  transition: background .35s ease, border-color .35s ease;
+  cursor: col-resize;
+}
+
+/* body */
+.panel-body{
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--pad);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.panel-body::-webkit-scrollbar{ width: 0; height: 0; }
+
+.grid-wrap{
+  position: relative;
+  transition: height .34s var(--ease);
+}
+
+/* 列参考线 */
+.grid-overlay{
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+.grid-overlay i{
+  position: absolute;
+  top: 0; bottom: 0;
+  border: 1px dashed var(--grid-line);
+  border-radius: 14px;
+}
+
+/* ============================================================
+   Widget base
+   ============================================================ */
+.widget{
+  position: absolute;
+  border-radius: var(--r-widget);
+  background: var(--widget-bg);
+  border: .5px solid var(--widget-bd);
+  padding: 15px 16px;
+  overflow: hidden;
+  z-index: 1;
+  transition:
+    left .44s var(--ease), top .44s var(--ease),
+    width .44s var(--ease), height .44s var(--ease),
+    box-shadow .3s ease, background .35s ease, border-color .35s ease,
+    transform .3s var(--ease);
+  box-shadow: inset 0 .5px 0 rgba(255,255,255,.07);
+}
+.widget:hover{
+  box-shadow: inset 0 .5px 0 rgba(255,255,255,.12), 0 10px 24px rgba(0,0,0,.16);
+}
+.panel.dragging .widget{ transition: none; }
+
+/* 编辑态 · 右下角弧度拉条：拖大 / 拖小，切换 小·中·大 */
+.w-grip{
+  position: absolute;
+  right: 7px; bottom: 7px;
+  width: 24px; height: 24px;
+  display: none;
+  cursor: nwse-resize;
+  color: var(--text-2);
+  z-index: 6;
+  touch-action: none;
+  transition: color .16s ease, transform .18s var(--ease), opacity .16s ease;
+}
+.panel.editing .w-grip{ display: block; }
+.w-grip svg{ width: 100%; height: 100%; display: block; }
+.w-grip:hover{ color: var(--accent); transform: scale(1.07); }
+.panel.resizing .w-grip{ color: var(--accent); transform: scale(1.07); }
+.panel.resizing .widget{ transition: none; }
+
+/* 编辑态 · 移除按钮 */
+.w-remove{
+  position: absolute;
+  top: 7px; right: 7px;
+  width: 20px; height: 20px;
+  display: none;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(0,0,0,.42);
+  border: .5px solid rgba(255,255,255,.18);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #fff;
+  z-index: 6;
+  cursor: pointer;
+  transition: background .15s ease, transform .15s var(--ease);
+}
+.panel.editing .w-remove{ display: grid; }
+.w-remove svg{ width: 9px; height: 9px; }
+.w-remove:hover{ background: #ff453a; border-color: transparent; transform: scale(1.1); }
+
+/* 通用小标题 */
+.w-title{
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .5px;
+  color: var(--text-2);
+  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.w-title svg{ width: 11px; height: 11px; opacity: .8; }
+
+/* ============================================================
+   1. 时钟
+   ============================================================ */
+.w-clock{
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 16px 17px;
+}
+.clock-time{
+  font-size: 40px;
+  font-weight: 600;
+  letter-spacing: -1.6px;
+  line-height: 1;
+}
+.clock-time small{
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  margin-left: 3px;
+  color: var(--text-2);
+}
+.clock-date{
+  margin-top: 9px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  letter-spacing: .2px;
+}
+.clock-week{
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+/* ============================================================
+   2. 天气
+   ============================================================ */
+.w-weather{
+  background: linear-gradient(158deg, #4a9bf8 0%, #2f6fe0 46%, #1f4fbe 100%);
+  border-color: rgba(255,255,255,.16);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+}
+.w-weather::after{
+  content: "";
+  position: absolute;
+  right: -46px; top: -58px;
+  width: 190px; height: 190px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.30), transparent 66%);
+  pointer-events: none;
+}
+.wx-top{
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  position: relative;
+  z-index: 2;
+}
+.wx-city{
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: .3px;
+}
+.wx-temp{
+  font-size: 46px;
+  font-weight: 300;
+  letter-spacing: -2px;
+  line-height: 1.02;
+  margin-top: 1px;
+}
+.wx-icon{ width: 62px; height: 62px; margin-top: -2px; }
+.wx-desc{
+  margin-top: auto;
+  font-size: 12px;
+  color: rgba(255,255,255,.86);
+  letter-spacing: .2px;
+  position: relative;
+  z-index: 2;
+}
+.wx-desc b{ font-weight: 620; }
+
+/* ============================================================
+   3. 系统占用
+   ============================================================ */
+.w-sys{ display: flex; flex-direction: column; gap: 10px; }
+.sys-rings{ display: flex; align-items: center; gap: 14px; }
+.ring-block{ display: grid; justify-items: center; gap: 4px; }
+.ring{ width: 46px; height: 46px; transform: rotate(-90deg); }
+.ring circle{ fill: none; stroke-width: 4.5; }
+.ring .bg{ stroke: var(--ring-track); }
+.ring .fg{
+  stroke: var(--rc, #4ad0a0);
+  stroke-linecap: round;
+  stroke-dasharray: 113.1;
+  stroke-dashoffset: 113.1;
+  transition: stroke-dashoffset 1.1s var(--ease-out);
+}
+.ring-num{
+  position: relative;
+  margin-top: -46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .2px;
+}
+.ring-label{ font-size: 10px; color: var(--text-3); letter-spacing: .4px; }
+.sys-bars{
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 52px;
+  padding-bottom: 2px;
+}
+.sys-bars i{
+  flex: 1;
+  border-radius: 2.5px 2.5px 1px 1px;
+  background: linear-gradient(180deg, #6ea8ff, rgba(110,168,255,.28));
+  animation: barPulse 2.4s ease-in-out infinite;
+}
+@keyframes barPulse{
+  0%,100%{ transform: scaleY(1); opacity: .9; }
+  50%{ transform: scaleY(.72); opacity: .6; }
+}
+.sys-foot{
+  display: flex;
+  gap: 12px;
+  font-size: 10px;
+  color: var(--text-3);
+  letter-spacing: .2px;
+}
+.sys-foot b{ color: var(--text-2); font-weight: 600; }
+
+/* ============================================================
+   4. 音乐
+   ============================================================ */
+.w-music{
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background:
+    radial-gradient(120% 130% at 12% 0%, rgba(255,138,91,.30), transparent 58%),
+    radial-gradient(120% 140% at 92% 100%, rgba(139,92,255,.34), transparent 60%),
+    var(--widget-bg);
+}
+.mu-row{ display: flex; align-items: center; gap: 11px; }
+.mu-art{
+  width: 50px; height: 50px;
+  border-radius: 11px;
+  flex: none;
+  background: linear-gradient(140deg, #ff9d5c, #ff3d77 52%, #8b5cff);
+  box-shadow: 0 6px 16px rgba(255,61,119,.28);
+  display: grid; place-items: center;
+}
+.mu-art svg{ width: 22px; height: 22px; opacity: .92; }
+.mu-meta{ min-width: 0; }
+.mu-song{
+  font-size: 13px;
+  font-weight: 620;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mu-artist{ font-size: 11px; color: var(--text-2); margin-top: 2px; }
+.mu-wave{ display: flex; align-items: flex-end; gap: 2px; height: 16px; margin-left: auto; }
+.mu-wave i{
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--text-2);
+  animation: wave 1.1s ease-in-out infinite;
+}
+@keyframes wave{ 0%,100%{ transform: scaleY(.35); } 50%{ transform: scaleY(1); } }
+
+.mu-progress{
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255,255,255,.16);
+  overflow: hidden;
+}
+body[data-theme="light"] .mu-progress{ background: rgba(0,0,0,.10); }
+.mu-progress i{
+  display: block;
+  height: 100%;
+  width: 42%;
+  border-radius: 2px;
+  background: var(--text);
+  opacity: .85;
+}
+.mu-ctrl{ display: flex; align-items: center; gap: 14px; color: var(--text-2); }
+.mu-ctrl svg{ width: 15px; height: 15px; }
+.mu-ctrl .play{
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--text);
+  color: var(--panel-bg);
+}
+.mu-ctrl .play svg{ width: 12px; height: 12px; }
+.mu-time{ margin-left: auto; font-size: 10px; color: var(--text-3); letter-spacing: .3px; }
+
+/* ============================================================
+   5. 日历
+   ============================================================ */
+.w-cal{ padding: 13px 12px; }
+.cal-head{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+.cal-month{ font-size: 12.5px; font-weight: 650; letter-spacing: .3px; }
+.cal-month em{ font-style: normal; color: var(--text-2); font-weight: 500; margin-left: 3px; font-size: 10.5px; }
+.cal-year{ font-size: 10px; color: var(--text-3); }
+.cal-grid{
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+}
+.cal-grid .wd{
+  font-size: 8.5px;
+  color: var(--text-3);
+  padding-bottom: 2px;
+  letter-spacing: .2px;
+}
+.cal-grid .d{
+  font-size: 9.5px;
+  height: 13.5px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  border-radius: 50%;
+}
+.cal-grid .d.mute{ opacity: .28; }
+.cal-grid .d.today{
+  background: #ff453a;
+  color: #fff;
+  font-weight: 650;
+}
+.cal-grid .d.dot{ position: relative; }
+.cal-grid .d.dot::after{
+  content: "";
+  position: absolute;
+  bottom: 0px;
+  width: 2.5px; height: 2.5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* ============================================================
+   6. 电量
+   ============================================================ */
+.w-batt{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.batt-ring{ width: 74px; height: 74px; transform: rotate(-90deg); }
+.batt-ring circle{ fill: none; stroke-width: 6; }
+.batt-ring .bg,
+.tm-ring .bg{ stroke: var(--ring-track); }
+.batt-num{
+  margin-top: -74px;
+  height: 74px;
+  display: grid;
+  place-items: center;
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -.6px;
+}
+.batt-num span{ font-size: 11px; font-weight: 600; color: var(--text-2); margin-left: 1px; }
+.batt-note{ font-size: 10.5px; color: var(--text-3); }
+
+/* ============================================================
+   7. 照片（大）
+   ============================================================ */
+.w-photos{ padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.ph-head{ display: flex; align-items: baseline; justify-content: space-between; }
+.ph-title{ font-size: 13px; font-weight: 650; letter-spacing: .2px; }
+.ph-sub{ font-size: 10px; color: var(--text-3); }
+.ph-grid{
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 5px;
+}
+.ph-grid i{
+  border-radius: 11px;
+  position: relative;
+  overflow: hidden;
+}
+.ph-grid i:nth-child(1){
+  grid-row: span 2;
+  background: linear-gradient(155deg, #ffc46b, #ff7a5e 46%, #c9457d);
+}
+.ph-grid i:nth-child(1)::after{
+  content: "";
+  position: absolute;
+  left: -10%; right: -10%; bottom: -8%;
+  height: 46%;
+  background: radial-gradient(ellipse at 50% 100%, rgba(80,20,60,.55), transparent 68%);
+}
+.ph-grid i:nth-child(2){ background: linear-gradient(150deg, #7fd8ff, #3f7bff 60%, #5b3bd6); }
+.ph-grid i:nth-child(3){ background: linear-gradient(150deg, #c8f5d3, #46c08a 58%, #1f8a6b); }
+.ph-cap{
+  position: absolute;
+  left: 9px; bottom: 8px;
+  font-size: 9.5px;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0,0,0,.5);
+  z-index: 2;
+  letter-spacing: .3px;
+}
+
+/* ============================================================
+   8. 提醒事项
+   ============================================================ */
+.w-remind{ display: flex; flex-direction: column; gap: 8px; }
+.rm-item{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text);
+  letter-spacing: .1px;
+}
+.rm-item .box{
+  width: 13px; height: 13px;
+  border-radius: 50%;
+  border: 1.4px solid var(--text-3);
+  flex: none;
+  display: grid; place-items: center;
+}
+.rm-item .box svg{ width: 8px; height: 8px; opacity: 0; }
+.rm-item.done{ color: var(--text-3); text-decoration: line-through; text-decoration-thickness: 1px; }
+.rm-item.done .box{ background: var(--accent); border-color: var(--accent); }
+.rm-item.done .box svg{ opacity: 1; color: #fff; }
+.rm-item .time{ margin-left: auto; font-size: 9.5px; color: var(--text-3); }
+
+/* ============================================================
+   9. 专注计时
+   ============================================================ */
+.w-timer{
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.tm-ring{ width: 82px; height: 82px; transform: rotate(-90deg); }
+.tm-ring circle{ fill: none; stroke-width: 3; }
+.tm-inner{
+  margin-top: -82px;
+  height: 82px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+.tm-num{ font-size: 20px; font-weight: 600; letter-spacing: -.5px; }
+.tm-lab{ font-size: 9px; color: var(--text-3); letter-spacing: 1px; margin-top: 1px; }
+
+/* ============================================================
+   10. 快捷开关
+   ============================================================ */
+.w-short{ display: flex; flex-direction: column; gap: 9px; }
+.sc-grid{
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.sc{
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: rgba(255,255,255,.07);
+  color: var(--text-2);
+  transition: background .16s ease, color .16s ease, transform .16s ease;
+  cursor: pointer;
+}
+body[data-theme="light"] .sc{ background: rgba(0,0,0,.045); }
+.sc:hover{ transform: translateY(-1px); }
+.sc.on{ background: var(--accent); color: #fff; }
+.sc svg{ width: 17px; height: 17px; }
+
+/* ============================================================
+   11. 备忘录
+   ============================================================ */
+.w-note{
+  background:
+    linear-gradient(180deg, rgba(255,235,150,.16), rgba(255,220,120,.06)),
+    var(--widget-bg);
+  display: flex;
+  flex-direction: column;
+}
+.note-head{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  color: rgba(255,214,102,.95);
+  letter-spacing: .3px;
+}
+.note-head svg{ width: 12px; height: 12px; flex: none; opacity: .9; }
+body[data-theme="light"] .note-head{ color: #9a7412; }
+.note-body{
+  margin-top: 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  letter-spacing: .1px;
+}
+.note-body b{ color: var(--text); font-weight: 600; }
+.note-foot{
+  margin-top: auto;
+  font-size: 9.5px;
+  color: var(--text-3);
+  letter-spacing: .2px;
+}
+
+/* ============================================================
+   Resize grip
+   ============================================================ */
+.resize-grip{
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 10px;
+  z-index: 20;
+  cursor: col-resize;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s ease;
+}
+/* 只有编辑态才出现左边缘拖拽条 */
+.panel.editing .resize-grip{ opacity: 1; pointer-events: auto; }
+.resize-grip::after{
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 3px;
+  height: 34px;
+  transform: translateY(-50%);
+  border-radius: 2px;
+  background: var(--text-3);
+  opacity: .5;
+}
+.resize-tip{
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translate(-100%, -50%);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(0,0,0,.68);
+  color: #fff;
+  font-size: 10.5px;
+  letter-spacing: .3px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s ease;
+}
+.panel.dragging .resize-tip{ opacity: 1; }
+
+/* ============================================================
+   Board actions（鼠标移到最底部的组件上时，在其下方出现）
+   ============================================================ */
+.board-actions{
+  position: absolute;
+  left: 0; right: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  z-index: 4;
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition: opacity .2s ease, transform .3s var(--ease);
+}
+.grid-wrap:has(.widget.bottom-row:hover) .board-actions,
+.grid-wrap:has(.board-actions:hover) .board-actions,
+.panel.editing .board-actions{
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+/* 把悬停热区向上延伸到最后一个组件下方，避免鼠标穿过间隙时闪断 */
+.board-actions::before{
+  content: "";
+  position: absolute;
+  left: 0; right: 0;
+  top: -16px;
+  bottom: 0;
+}
+
+.ba-btn{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 99px;
+  border: .5px solid var(--widget-bd);
+  background: var(--widget-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: .3px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0,0,0,.14);
+  transition: background .16s ease, color .16s ease, transform .16s var(--ease);
+}
+.ba-btn svg{ width: 13px; height: 13px; }
+.ba-btn:hover{ background: var(--hover-bg); color: var(--text); }
+.ba-btn:active{ transform: scale(.95); }
+.ba-btn.primary{ background: var(--accent); color: #fff; border-color: transparent; }
+.ba-btn.primary:hover{ background: var(--accent); color: #fff; filter: brightness(1.08); }
+
+.panel.editing .ba-btn[data-act="edit"],
+.panel.editing .ba-btn[data-act="settings"]{ display: none; }
+.panel:not(.editing) .ba-btn[data-act="done"]{ display: none; }
+
+/* ============================================================
+   Widget library（编辑态：往下滑都是未添加的组件）
+   ============================================================ */
+.wlib{ display: none; margin-top: 8px; }
+.panel.editing .wlib{ display: block; }
+
+.wlib-head{
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 2px;
+  margin-bottom: 12px;
+}
+.wlib-head b{ font-size: 12px; font-weight: 650; letter-spacing: .3px; }
+.wlib-head span{ font-size: 10px; color: var(--text-3); letter-spacing: .2px; }
+
+.wlib-grid{ display: grid; gap: 16px; }
+
+.lib-tile{
+  position: relative;
+  height: calc(var(--unit, 148px) * .48);
+  border-radius: 18px;
+  border: 1px dashed var(--grid-line);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, color .16s ease, transform .18s var(--ease);
+}
+.lib-tile:hover{
+  background: var(--hover-bg);
+  border-color: var(--text-3);
+  color: var(--text);
+  transform: translateY(-2px);
+}
+.lib-name{ font-size: 12px; letter-spacing: .2px; }
+.lib-size{
+  position: absolute;
+  top: 8px; right: 8px;
+  font-size: 9px;
+  color: var(--text-3);
+  padding: 1px 5px;
+  border-radius: 6px;
+  border: .5px solid var(--widget-bd);
+}
+
+/* ============================================================
+   额外组件（编辑态可添加）
+   ============================================================ */
+.w-stock{ display: flex; flex-direction: column; gap: 8px; }
+.st-list{ display: flex; flex-direction: column; gap: 7px; margin-top: 1px; }
+.st-row{ display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; }
+.st-row .nm{ font-weight: 600; letter-spacing: .1px; }
+.st-row .cd{ font-size: 9px; color: var(--text-3); }
+.st-row .pv{ margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.st-row .chg{ width: 54px; text-align: right; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.up{ color: #ff5f52; }
+.down{ color: #3fd47f; }
+body[data-theme="light"] .up{ color: #e5372b; }
+body[data-theme="light"] .down{ color: #159a56; }
+
+.w-air{ display: flex; flex-direction: column; justify-content: center; }
+.air-val{ font-size: 38px; font-weight: 300; letter-spacing: -1.4px; line-height: 1; }
+.air-val small{ font-size: 10px; font-weight: 600; color: var(--text-3); margin-left: 4px; letter-spacing: 0; }
+.air-lab{ margin-top: 4px; font-size: 11px; font-weight: 620; color: #4ad0a0; letter-spacing: .2px; }
+.air-sub{ margin-top: auto; font-size: 9.5px; color: var(--text-3); letter-spacing: .2px; }
+
+.w-cities{ display: flex; flex-direction: column; gap: 10px; }
+.ct-row{ display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.ct-row .tm{ margin-left: auto; font-weight: 620; font-variant-numeric: tabular-nums; }
+.ct-row .tz{ width: 34px; text-align: right; font-size: 9.5px; color: var(--text-3); }
+
+.w-shot{ padding: 0; }
+.w-shot .ph{
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(152deg, #ffd27a, #ff8a5c 46%, #c8477f);
+}
+.w-shot .ph::after{
+  content: "";
+  position: absolute;
+  left: -12%; right: -12%; bottom: -10%;
+  height: 48%;
+  background: radial-gradient(ellipse at 50% 100%, rgba(70,20,55,.6), transparent 70%);
+}
+
+/* ============================================================
+   Settings sheet
+   ============================================================ */
+.sheet{
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  pointer-events: none;
+}
+.sheet-backdrop{
+  position: absolute;
+  inset: 0;
+  background: rgba(10,10,16,.38);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity .26s ease;
+}
+.sheet-card{
+  position: relative;
+  width: 400px;
+  max-width: 100%;
+  max-height: calc(100vh - 130px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  background: var(--sheet-bg);
+  border: .5px solid var(--panel-bd);
+  backdrop-filter: blur(46px) saturate(180%);
+  -webkit-backdrop-filter: blur(46px) saturate(180%);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  opacity: 0;
+  transform: translateY(10px) scale(.96);
+  transition: opacity .26s ease, transform .34s var(--ease);
+}
+.sheet.open{ pointer-events: auto; }
+.sheet.open .sheet-backdrop{ opacity: 1; }
+.sheet.open .sheet-card{ opacity: 1; transform: none; }
+
+.sheet-head{
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 18px 16px 10px 22px;
+}
+.sheet-title{ font-size: 14px; font-weight: 650; letter-spacing: .2px; }
+.sheet-x{
+  margin-left: auto;
+  width: 26px; height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  display: grid; place-items: center;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease;
+}
+.sheet-x:hover{ background: var(--hover-bg); color: var(--text); }
+.sheet-x svg{ width: 13px; height: 13px; }
+
+.sheet-body{
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 22px 20px;
+  scrollbar-width: none;
+}
+.sheet-body::-webkit-scrollbar{ width: 0; }
+
+.sheet-sec{
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--sec-bg);
+  border: .5px solid var(--widget-bd);
+}
+.sheet-sec + .sheet-sec{ margin-top: 10px; }
+.sec-head{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.sec-head b{ font-size: 11.5px; font-weight: 650; letter-spacing: .4px; color: var(--text-2); }
+.sec-head span{ font-size: 9.5px; color: var(--text-3); letter-spacing: .2px; }
+
+.ctl-row{ margin-bottom: 13px; }
+.ctl-row:last-child{ margin-bottom: 0; }
+.ctl-label{
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-3);
+  letter-spacing: .3px;
+  margin-bottom: 7px;
+}
+.ctl-label b{ color: var(--text); font-weight: 620; font-variant-numeric: tabular-nums; }
+
+/* slider */
+.slider{ position: relative; padding: 4px 0; }
+.slider input{
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ctl-track);
+  outline: none;
+  cursor: pointer;
+}
+.slider input::-webkit-slider-thumb{
+  -webkit-appearance: none;
+  width: 15px; height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0,0,0,.35), 0 0 0 .5px rgba(0,0,0,.12);
+  cursor: grab;
+}
+.ticks{
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 9px;
+  color: var(--text-3);
+}
+
+/* segmented */
+.seg{
+  display: flex;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--ctl-track);
+  gap: 2px;
+}
+.seg button{
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: .3px;
+  padding: 5px 0;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease;
+}
+.seg button:hover{ color: var(--text); }
+.seg button.on{
+  background: var(--ctl-on);
+  color: var(--ctl-on-text);
+  font-weight: 620;
+}
+
+/* switch row */
+.sw-row{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-2);
+  padding: 6px 0;
+  cursor: pointer;
+}
+.sw{
+  width: 34px; height: 20px;
+  border-radius: 10px;
+  background: var(--ctl-track);
+  position: relative;
+  transition: background .22s ease;
+  flex: none;
+}
+.sw::after{
+  content: "";
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 16px; height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,.3);
+  transition: transform .24s var(--ease);
+}
+.sw.on{ background: var(--accent); }
+.sw.on::after{ transform: translateX(14px); }
+
+.ctl-divider{
+  height: .5px;
+  background: var(--grid-line);
+  margin: 11px 0;
+  opacity: .6;
+}
+
+/* formula readout */
+.formula{
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: .5px solid var(--grid-line);
+  font-size: 9.5px;
+  line-height: 1.65;
+  color: var(--text-3);
+  letter-spacing: .2px;
+  font-family: "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+.formula b{ color: var(--text-2); font-weight: 600; }
+
+/* ============================================================
+   Toast / hint
+   ============================================================ */
+.hint{
+  position: fixed;
+  right: calc(var(--pw, 520px) + 26px);
+  top: 31%;
+  transform: translateY(-50%) translateX(10px);
+  padding: 9px 16px;
+  border-radius: 99px;
+  font-size: 12px;
+  letter-spacing: .3px;
+  color: #fff;
+  background: rgba(20,20,26,.58);
+  border: .5px solid rgba(255,255,255,.14);
+  backdrop-filter: blur(24px);
+  box-shadow: 0 12px 30px rgba(0,0,0,.28);
+  z-index: 60;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .4s ease, transform .4s var(--ease);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+}
+.hint.show{ opacity: 1; transform: translateY(-50%) translateX(0); }
+.hint kbd{
+  font-family: inherit;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255,255,255,.16);
+  border: .5px solid rgba(255,255,255,.2);
+}
+
+/* 窄屏 */
+@media (max-width: 980px){
+  .desktop-icons{ display: none; }
+}
+</style>
+</head>
+
+<body data-theme="dark">
+<div class="desktop" id="desktop">
+  <div class="wallpaper"><div class="wave"></div></div>
+
+  <!-- 桌面图标 -->
+  <div class="desktop-icons">
+    <div class="d-icon">
+      <svg viewBox="0 0 48 40">
+        <defs><linearGradient id="mon" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#9fd8ff"/><stop offset="1" stop-color="#3d8bd6"/>
+        </linearGradient></defs>
+        <rect x="2" y="3" width="44" height="28" rx="3" fill="url(#mon)" stroke="#dff1ff" stroke-width="1.6"/>
+        <rect x="5" y="6" width="38" height="22" rx="1.5" fill="#123a5c" opacity=".55"/>
+        <path d="M16 34h16l2 4H14z" fill="#c9d9e6"/>
+        <rect x="11" y="36.6" width="26" height="2.6" rx="1.3" fill="#e7f2fa"/>
+      </svg>
+      <span>此电脑</span>
+    </div>
+    <div class="d-icon">
+      <svg viewBox="0 0 48 40">
+        <defs><linearGradient id="bin" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#dfeaf5"/><stop offset="1" stop-color="#9fb4c8"/>
+        </linearGradient></defs>
+        <path d="M13 10h22l-2.4 26a3 3 0 0 1-3 2.6H18.4a3 3 0 0 1-3-2.6z" fill="url(#bin)" stroke="#eef6fd" stroke-width="1.4"/>
+        <rect x="10" y="7" width="28" height="4" rx="2" fill="#e6f0f9"/>
+        <path d="M21 15v17M27 15v17" stroke="#7d94a8" stroke-width="1.5" stroke-linecap="round"/>
+      </svg>
+      <span>回收站</span>
+    </div>
+  </div>
+
+  <!-- 任务栏 -->
+  <div class="taskbar">
+    <div class="tb-icon">
+      <svg viewBox="0 0 24 24"><rect x="2" y="2" width="9" height="9" rx="1.2" fill="#4cc2ff"/><rect x="13" y="2" width="9" height="9" rx="1.2" fill="#4cc2ff"/><rect x="2" y="13" width="9" height="9" rx="1.2" fill="#4cc2ff"/><rect x="13" y="13" width="9" height="9" rx="1.2" fill="#4cc2ff"/></svg>
+    </div>
+    <div class="tb-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#e8eef6" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.2"/><path d="M15.2 15.2 21 21" stroke-linecap="round"/></svg>
+    </div>
+    <div class="tb-icon">
+      <svg viewBox="0 0 24 24"><path d="M3 6.5a2 2 0 0 1 2-2h4l2 2.4h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#ffcb5b"/><path d="M3 9.6h18v7.9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#f7b32b"/></svg>
+    </div>
+    <div class="tb-icon">
+      <svg viewBox="0 0 24 24"><path d="M6 17c2.6-4 5.4-6 9-6.6M6 17c1.8.7 3.6.7 5.4.1" stroke="#5cc8ff" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M4 21c4.4-9 9.2-13.6 15.4-15.4C18 11.6 13.6 16.4 4 21z" fill="#2f9fe0"/></svg>
+    </div>
+    <div class="tb-icon active">
+      <svg viewBox="0 0 24 24"><rect x="2.6" y="4.4" width="18.8" height="15.2" rx="2.4" fill="#1f2229" stroke="#4b5563"/><path d="M6.4 9.4 9 12l-2.6 2.6" stroke="#7dd3a0" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.6 14.8h4.6" stroke="#d7dce3" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </div>
+    <div class="tb-icon">
+      <svg viewBox="0 0 24 24"><path d="M12 3.4 15.4 10l7.2 1-5.2 5.1 1.3 7.2L12 19.9l-6.7 3.4 1.3-7.2L1.4 11l7.2-1z" fill="#8fb6d8" opacity=".9" transform="translate(0,-1.6) scale(.98)"/></svg>
+    </div>
+
+    <div class="tb-tray">
+      <div class="tray-glyphs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6"><path d="M3 9c5-4.6 13-4.6 18 0M6 12.6c3.4-3 8.6-3 12 0M9.2 16.2c1.7-1.4 3.9-1.4 5.6 0"/><circle cx="12" cy="19.4" r="1.2" fill="#fff" stroke="none"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6"><path d="M4 9v6M8 6.5v11M12 8v8M16 10v4M20 11.5v1" stroke-linecap="round"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6"><rect x="2.5" y="7" width="16" height="10" rx="2.4"/><rect x="4.6" y="9.1" width="9.4" height="5.8" rx="1.2" fill="#fff" stroke="none"/><path d="M20.8 10.4v3.2" stroke-linecap="round"/></svg>
+      </div>
+      <div id="trayClock">15:35<br><span style="opacity:.7">2026/12/7</span></div>
+    </div>
+  </div>
+
+  <!-- 右边缘感应区 -->
+  <div class="edge-zone" id="edgeZone"></div>
+  <div class="edge-handle" id="edgeHandle" title="滑出小组件面板"></div>
+
+  <!-- 面板 -->
+  <aside class="panel open" id="panel">
+    <div class="resize-grip" id="resizeGrip">
+      <div class="resize-tip" id="resizeTip">3 列 · 520 px</div>
+    </div>
+
+    <div class="panel-body" id="panelBody">
+      <div class="grid-wrap" id="gridWrap">
+        <div class="grid-overlay" id="gridOverlay"></div>
+
+        <!-- 时钟 -->
+        <article class="widget w-clock" data-size="s">
+          <div class="clock-time" id="wClockTime">15:35<small></small></div>
+          <div class="clock-date" id="wClockDate">12月7日</div>
+          <div class="clock-week" id="wClockWeek">星期一 · 2026</div>
+        </article>
+
+        <!-- 天气 -->
+        <article class="widget w-weather" data-size="m">
+          <div class="wx-top">
+            <div>
+              <div class="wx-city">上海</div>
+              <div class="wx-temp">24°</div>
+            </div>
+            <svg class="wx-icon" viewBox="0 0 64 64">
+              <defs>
+                <radialGradient id="sunG" cx="35%" cy="30%">
+                  <stop offset="0" stop-color="#fffbe0"/><stop offset="1" stop-color="#ffce3d"/>
+                </radialGradient>
+              </defs>
+              <circle cx="32" cy="32" r="13.5" fill="url(#sunG)"/>
+              <g stroke="#ffe07a" stroke-width="3.2" stroke-linecap="round" opacity=".95">
+                <path d="M32 6.5v7"/><path d="M32 50.5v7"/>
+                <path d="M6.5 32h7"/><path d="M50.5 32h7"/>
+                <path d="M14.4 14.4l5 5"/><path d="M44.6 44.6l5 5"/>
+                <path d="M49.6 14.4l-5 5"/><path d="M19.4 44.6l-5 5"/>
+              </g>
+            </svg>
+          </div>
+          <div class="wx-desc"><b>晴</b> · 最高 27° 最低 19°</div>
+        </article>
+
+        <!-- 系统 -->
+        <article class="widget w-sys" data-size="m">
+          <div class="w-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17h4l2-9 3 13 2.5-8 1.5 4h5"/></svg>
+            系统占用
+          </div>
+          <div class="sys-rings">
+            <div class="ring-block">
+              <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg" cx="22" cy="22" r="18" style="--rc:#5ad1a5;--p:42"/></svg>
+              <div class="ring-num">42%</div>
+              <div class="ring-label">CPU</div>
+            </div>
+            <div class="ring-block">
+              <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg" cx="22" cy="22" r="18" style="--rc:#6ea8ff;--p:68"/></svg>
+              <div class="ring-num">68%</div>
+              <div class="ring-label">内存</div>
+            </div>
+            <div class="sys-bars" id="sysBars"></div>
+          </div>
+          <div class="sys-foot"><span>下行 <b>12.4 MB/s</b></span><span>上行 <b>1.2 MB/s</b></span></div>
+        </article>
+
+        <!-- 日历 -->
+        <article class="widget w-cal" data-size="s">
+          <div class="cal-head">
+            <div class="cal-month" id="calMonth">12月<em>2026</em></div>
+            <div class="cal-year" id="calToday">周一</div>
+          </div>
+          <div class="cal-grid" id="calGrid"></div>
+        </article>
+
+        <!-- 音乐 -->
+        <article class="widget w-music" data-size="m">
+          <div class="mu-row">
+            <div class="mu-art">
+              <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><path d="M9 18V6.5l9-2v11"/><circle cx="6.6" cy="18" r="2.6"/><circle cx="15.6" cy="15.5" r="2.6"/></svg>
+            </div>
+            <div class="mu-meta">
+              <div class="mu-song">Midnight City Lights</div>
+              <div class="mu-artist">Aurora Lane</div>
+            </div>
+            <div class="mu-wave">
+              <i style="height:100%;animation-delay:0s"></i>
+              <i style="height:70%;animation-delay:.15s"></i>
+              <i style="height:90%;animation-delay:.3s"></i>
+              <i style="height:50%;animation-delay:.45s"></i>
+            </div>
+          </div>
+          <div class="mu-progress"><i></i></div>
+          <div class="mu-ctrl">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14l-10-7z"/></svg>
+            <div class="play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l11 7-11 7z"/></svg></div>
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5l10 7-10 7z"/></svg>
+            <div class="mu-time">1:42 / 3:58</div>
+          </div>
+        </article>
+
+        <!-- 电量 -->
+        <article class="widget w-batt" data-size="s">
+          <svg class="batt-ring" viewBox="0 0 44 44">
+            <circle class="bg" cx="22" cy="22" r="17" stroke="rgba(255,255,255,.14)" stroke-width="5"/>
+            <circle class="fg" cx="22" cy="22" r="17" stroke="#32d74b" stroke-width="5" stroke-linecap="round" style="--p:82"/>
+          </svg>
+          <div class="batt-num">82<span>%</span></div>
+          <div class="batt-note">约 4 小时 12 分</div>
+        </article>
+
+        <!-- 照片（大） -->
+        <article class="widget w-photos" data-size="l">
+          <div class="ph-head">
+            <div class="ph-title">回忆</div>
+            <div class="ph-sub">一年前 · 杭州</div>
+          </div>
+          <div class="ph-grid">
+            <i><div class="ph-cap">西湖 · 黄昏</div></i>
+            <i></i>
+            <i></i>
+          </div>
+        </article>
+
+        <!-- 专注 -->
+        <article class="widget w-timer" data-size="s">
+          <svg class="tm-ring" viewBox="0 0 44 44">
+            <circle cx="22" cy="22" r="19" class="bg" stroke-width="3"/>
+            <circle cx="22" cy="22" r="19" stroke="#ff9f0a" stroke-width="3" stroke-linecap="round" style="--p:64"/>
+          </svg>
+          <div class="tm-inner">
+            <div>
+              <div class="tm-num">16:12</div>
+              <div class="tm-lab">专注中</div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 快捷开关 -->
+        <article class="widget w-short" data-size="s">
+          <div class="sc-grid">
+            <div class="sc on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 9c5-4.6 13-4.6 18 0M6 12.6c3.4-3 8.6-3 12 0M9.2 16.2c1.7-1.4 3.9-1.4 5.6 0"/><circle cx="12" cy="19.4" r="1.1" fill="currentColor" stroke="none"/></svg></div>
+            <div class="sc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M8 6l5 4-5 4z"/><path d="M17 6v12"/></svg></div>
+            <div class="sc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.6M12 18.8v2.6M21.4 12h-2.6M5.2 12H2.6M18.6 5.4l-1.9 1.9M7.3 16.7l-1.9 1.9M18.6 18.6l-1.9-1.9M7.3 7.3 5.4 5.4"/></svg></div>
+            <div class="sc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg></div>
+          </div>
+        </article>
+
+        <!-- 提醒事项 -->
+        <article class="widget w-remind" data-size="m">
+          <div class="w-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M11 6h9M11 12h9M11 18h9" opacity=".5"/></svg>
+            提醒事项
+          </div>
+          <div class="rm-item done">
+            <div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
+            确定组件尺寸规格
+            <div class="time">今天</div>
+          </div>
+          <div class="rm-item">
+            <div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
+            对齐面板动效曲线
+            <div class="time">16:00</div>
+          </div>
+          <div class="rm-item">
+            <div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
+            输出 WinUI 3 原型
+            <div class="time">明天</div>
+          </div>
+        </article>
+
+        <!-- 备忘录 -->
+        <article class="widget w-note" data-size="m">
+          <div class="note-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 3.5h14v17H5z"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></svg>
+            备忘录
+          </div>
+          <div class="note-body">
+            <b>右侧面板 = 网格容器</b><br>
+            宽度只允许 <b>n × 最小单元</b>，拖动左边缘吸附到 1–5 列。
+          </div>
+          <div class="note-foot">今天 14:28</div>
+        </article>
+
+        <!-- 底部操作：悬停最下方组件时出现 -->
+        <div class="board-actions" id="boardActions">
+          <button class="ba-btn" data-act="edit" id="btnEdit">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L20 8l-4-4L4 16z"/><path d="M14.5 5.5 18.5 9.5"/></svg>
+            <span>编辑</span>
+          </button>
+          <button class="ba-btn" data-act="settings" id="btnSettings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h4M12 17h8"/><circle cx="15" cy="7" r="2.1"/><circle cx="10" cy="17" r="2.1"/></svg>
+            <span>设置</span>
+          </button>
+          <button class="ba-btn primary" data-act="done" id="btnDone">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5 9.5 17.5 20 7"/></svg>
+            <span>完成</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 编辑态：未添加的组件 -->
+      <section class="wlib" id="wlib">
+        <div class="wlib-head">
+          <b>未添加的组件</b>
+          <span>点击即可添加到面板</span>
+        </div>
+        <div class="wlib-grid" id="wlibGrid"></div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- 设置窗口 -->
+  <div class="sheet" id="sheet">
+    <div class="sheet-backdrop" id="sheetBackdrop"></div>
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-label="设置">
+      <header class="sheet-head">
+        <div class="sheet-title">设置</div>
+        <button class="sheet-x" id="sheetClose" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+
+      <div class="sheet-body">
+        <section class="sheet-sec">
+          <div class="sec-head"><b>设计参数</b><span>拖动即时生效</span></div>
+
+          <div class="ctl-row">
+            <div class="ctl-label"><span>面板宽度</span><b id="lbCols">3 列 · 520 px</b></div>
+            <div class="slider">
+              <input type="range" min="2" max="5" step="1" value="3" id="colSlider" />
+              <div class="ticks"><span>2</span><span>3</span><span>4</span><span>5</span></div>
+            </div>
+          </div>
+
+          <div class="ctl-row">
+            <div class="ctl-label"><span>面板高度 · 铺满屏幕</span><b id="lbRows">1006 px · 内容 5 行</b></div>
+          </div>
+
+          <div class="ctl-row">
+            <div class="ctl-label"><span>全部组件尺寸</span></div>
+            <div class="seg" id="segSize">
+              <button data-all="s">小</button>
+              <button data-all="m">中</button>
+              <button data-all="l">大</button>
+            </div>
+          </div>
+
+          <div class="formula" id="formula">
+            <b>520</b> = 3×148 + 2×16 + 2×22
+          </div>
+        </section>
+
+        <section class="sheet-sec">
+          <div class="sec-head"><b>行为</b></div>
+          <div class="sw-row" data-toggle="grid">
+            <span>列参考线</span><div class="sw" id="swGrid"></div>
+          </div>
+          <div class="sw-row" data-toggle="pin">
+            <span>固定到桌面</span><div class="sw" id="swPin"></div>
+          </div>
+          <div class="sw-row" data-toggle="theme">
+            <span>深色模式</span><div class="sw on" id="swTheme"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint" id="hint">
+    把鼠标移到屏幕右边缘 <kbd>→</kbd> 滑出面板
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  /* ---------------- 常量 ---------------- */
+  const UNIT = 148;         // 最小组件边长（固定，不随屏幕缩放）
+  const GAP  = 16;
+  const PAD  = 22;
+  const EDGE_TOP    = 14;   // 面板距视口顶部
+  const EDGE_BOTTOM = 60;   // 面板距视口底部（给任务栏留位）
+  const ACT_H  = 40;        // 底部操作条高度
+  const ACT_GAP = 14;       // 操作条与最后一个组件之间的间距
+  const MIN_COLS = 2;       // 面板宽度最小 2 列
+  const SIZES = { s: [1, 1], m: [2, 1], l: [2, 2] };
+
+  const state = { cols: 3, pinned: false, grid: false, theme: "dark", editing: false };
+
+  const panel        = document.getElementById("panel");
+  const wrap         = document.getElementById("gridWrap");
+  const body         = document.getElementById("panelBody");
+  const overlay      = document.getElementById("gridOverlay");
+  const edgeZone     = document.getElementById("edgeZone");
+  const edgeHandle   = document.getElementById("edgeHandle");
+  const hint         = document.getElementById("hint");
+  const boardActions = document.getElementById("boardActions");
+  const wlibGrid     = document.getElementById("wlibGrid");
+  const wlib         = document.getElementById("wlib");
+  const sheet        = document.getElementById("sheet");
+
+  const panelWidth = cols => cols * UNIT + (cols - 1) * GAP + PAD * 2;
+  const gridHeight = rows => rows * UNIT + (rows - 1) * GAP;
+
+  /* 外框高度 = 视口可用高度（顶留 14、底留 60 给任务栏），铺满屏幕时的上限 */
+  const panelMaxHeight = () => window.innerHeight - EDGE_TOP - EDGE_BOTTOM;
+
+
+  /* ---------------- 网格排布（贪心装箱） ---------------- */
+  function layout() {
+    const cols = state.cols;
+    const occ = [];
+
+    const isFree = (x, y, w, h) => {
+      for (let j = 0; j < h; j++) {
+        const row = occ[y + j];
+        if (!row) continue;
+        for (let i = 0; i < w; i++) if (row[x + i]) return false;
+      }
+      return true;
+    };
+    const take = (x, y, w, h) => {
+      for (let j = 0; j < h; j++) {
+        occ[y + j] = occ[y + j] || [];
+        for (let i = 0; i < w; i++) occ[y + j][x + i] = 1;
+      }
+    };
+
+    let maxRow = 0;
+    const placed = [];
+    wrap.querySelectorAll(".widget").forEach(el => {
+      let [w, h] = SIZES[el.dataset.size] || SIZES.s;
+      w = Math.min(w, cols);
+
+      let px = 0, py = 0, found = false;
+      for (let y = 0; y < 240 && !found; y++) {
+        for (let x = 0; x <= cols - w; x++) {
+          if (isFree(x, y, w, h)) { px = x; py = y; found = true; break; }
+        }
+      }
+      take(px, py, w, h);
+
+      el.style.left   = (px * (UNIT + GAP)) + "px";
+      el.style.top    = (py * (UNIT + GAP)) + "px";
+      el.style.width  = (w * UNIT + (w - 1) * GAP) + "px";
+      el.style.height = (h * UNIT + (h - 1) * GAP) + "px";
+      maxRow = Math.max(maxRow, py + h);
+      placed.push([el, py + h]);
+    });
+
+    // 标记最后一行的组件：悬停它们时在下方出现操作条
+    placed.forEach(([el, bottom]) => el.classList.toggle("bottom-row", bottom === maxRow));
+
+    const barSpace = ACT_GAP + ACT_H;              // 底部操作条占位
+    const contentRows = Math.max(1, maxRow);       // 内容实际行数（整行）
+    wrap.style.height = gridHeight(contentRows) + barSpace + "px";
+    boardActions.style.top = (gridHeight(contentRows) + ACT_GAP) + "px";
+
+    const pw = panelWidth(cols);
+    wlibGrid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+
+    /* 外框高度随内容自适应：
+       组件整行高度（至少 1 行）+ 底部操作条，编辑态再加上「未添加的组件」高度，
+       最多铺满可用高度，超出则滚动 */
+    const maxH = panelMaxHeight();
+    const libH = state.editing ? wlib.offsetHeight + 8 : 0;
+    const contentH = gridHeight(contentRows) + PAD * 2 + barSpace + libH;
+    const ph = Math.min(maxH, contentH);
+    panel.style.width  = pw + "px";
+    panel.style.height = ph + "px";
+
+    // 列参考线
+    overlay.innerHTML = "";
+    if (state.grid) {
+      for (let i = 0; i < cols; i++) {
+        const d = document.createElement("i");
+        d.style.left  = (i * (UNIT + GAP)) + "px";
+        d.style.width = UNIT + "px";
+        overlay.appendChild(d);
+      }
+    }
+
+    // 读数
+    document.getElementById("lbCols").textContent = `${cols} 列 · ${pw} px`;
+    document.getElementById("lbRows").textContent = `${ph} px · ${contentRows} 行`;
+    document.getElementById("resizeTip").textContent =
+      `${cols} 列 · ${pw} × ${ph} px`;
+    document.documentElement.style.setProperty("--pw", pw + "px");
+    document.getElementById("formula").innerHTML =
+      `<b>${ph}</b> = ${contentRows}×${UNIT} + ${contentRows - 1}×${GAP} + 2×${PAD} + ${barSpace}<br>` +
+      `上限 <b>${maxH}</b> = 视口 ${window.innerHeight} − ${EDGE_TOP} − ${EDGE_BOTTOM}<br>` +
+      `${ph >= maxH ? "已到上限 · 内容滚动" : "内容未满 · 外框收窄"}`;
+  }
+
+  /* ---------------- 开关量同步 ---------------- */
+  function syncUI() {
+    document.getElementById("swGrid").classList.toggle("on", state.grid);
+    document.getElementById("swPin").classList.toggle("on", state.pinned);
+    document.getElementById("swTheme").classList.toggle("on", state.theme === "dark");
+    document.getElementById("colSlider").value = state.cols;
+    document.body.dataset.theme = state.theme;
+    panel.classList.toggle("pinned", state.pinned);
+  }
+
+  function setCols(n) {
+    n = Math.max(MIN_COLS, Math.min(maxCols(), n));
+    if (n === state.cols) return;
+    state.cols = n;
+    layout();
+    syncUI();
+  }
+
+  function maxCols() {
+    let n = MIN_COLS;
+    while (n < 5 && panelWidth(n + 1) < window.innerWidth * 0.9) n++;
+    return n;
+  }
+
+  /* ---------------- 面板开合 ---------------- */
+  let hideTimer = null;
+  let sheetOpen = false;
+
+  function openPanel() {
+    clearTimeout(hideTimer);
+    panel.classList.add("open");
+    document.body.classList.add("panel-open");
+  }
+  function closePanel() {
+    if (state.pinned) return;
+    if (sheetOpen) closeSheet();
+    setEditing(false);
+    panel.classList.remove("open");
+    document.body.classList.remove("panel-open");
+  }
+  function armHide(delay = 1100) {
+    clearTimeout(hideTimer);
+    if (state.pinned || state.editing || sheetOpen) return;
+    hideTimer = setTimeout(closePanel, delay);
+  }
+
+  function openSheet() {
+    sheetOpen = true;
+    openPanel();
+    clearTimeout(hideTimer);
+    sheet.classList.add("open");
+  }
+  function closeSheet() {
+    sheetOpen = false;
+    sheet.classList.remove("open");
+  }
+
+  document.addEventListener("mousemove", e => {
+    if (sheetOpen || state.editing) { clearTimeout(hideTimer); return; }
+    if (e.clientX > window.innerWidth - 10) { openPanel(); return; }
+    if (panel.contains(e.target)) { clearTimeout(hideTimer); return; }
+    armHide();
+  });
+
+  edgeHandle.addEventListener("click", () => {
+    document.body.classList.contains("panel-open") ? closePanel() : openPanel();
+  });
+
+  /* ---------------- 组件尺寸：右下角拉条拖动 ---------------- */
+  let resizing = null;
+
+  /* 拖过 1/3 个格距就跨一档：向右 → 变宽，向下 → 变高 */
+  const spanFromDelta = (start, delta) => {
+    const t = (UNIT + GAP) * 0.32;
+    if (delta > t)  return Math.min(2, start + 1);
+    if (delta < -t) return Math.max(1, start - 1);
+    return start;
+  };
+
+  function sizeFromDrag(startSize, dx, dy) {
+    const [sw, sh] = SIZES[startSize] || SIZES.s;
+    const cSpan = spanFromDelta(sw, dx);
+    const rSpan = spanFromDelta(sh, dy);
+    if (rSpan >= 2) return "l";
+    if (cSpan >= 2) return "m";
+    return "s";
+  }
+
+  function paintSize(el) {
+    const [w, h] = SIZES[el.dataset.size] || SIZES.s;
+    el.style.width  = (w * UNIT + (w - 1) * GAP) + "px";
+    el.style.height = (h * UNIT + (h - 1) * GAP) + "px";
+  }
+
+  wrap.addEventListener("pointerdown", e => {
+    const grip = e.target.closest(".w-grip");
+    if (!grip || !state.editing) return;
+    const el = grip.closest(".widget");
+    if (!el) return;
+    resizing = {
+      el,
+      startSize: el.dataset.size,
+      startX: e.clientX,
+      startY: e.clientY
+    };
+    panel.classList.add("resizing");
+    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+    e.preventDefault();
+  });
+
+  window.addEventListener("pointermove", e => {
+    if (!resizing) return;
+    const { el, startSize, startX, startY } = resizing;
+    const size = sizeFromDrag(startSize, e.clientX - startX, e.clientY - startY);
+    if (size !== el.dataset.size) {
+      el.dataset.size = size;
+      paintSize(el);          // 拖动中只改自身尺寸，松手再重排
+    }
+  });
+
+  window.addEventListener("pointerup", () => {
+    if (!resizing) return;
+    resizing = null;
+    panel.classList.remove("resizing");
+    layout();                 // 松手后重排 + 外框高度自适应
+  });
+
+  wrap.addEventListener("click", e => {
+    const rm = e.target.closest(".w-remove");
+    if (rm) {
+      const w = rm.closest(".widget");
+      if (state.editing && w) removeWidget(w);
+    }
+  });
+
+  /* ---------------- 控制面板 ---------------- */
+  document.getElementById("colSlider").addEventListener("input", e => {
+    state.cols = Math.min(+e.target.value, maxCols());
+    layout(); syncUI();
+  });
+
+  document.getElementById("segSize").addEventListener("click", e => {
+    const btn = e.target.closest("button[data-all]");
+    if (!btn) return;
+    const size = btn.dataset.all;
+    document.getElementById("segSize").querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
+    wrap.querySelectorAll(".widget").forEach(w => {
+      w.dataset.size = size;
+      paintSize(w);
+    });
+    layout();
+  });
+
+  document.querySelectorAll("[data-toggle]").forEach(row => {
+    row.addEventListener("click", () => {
+      const kind = row.dataset.toggle;
+      if (kind === "grid") { state.grid = !state.grid; layout(); }
+      if (kind === "pin")  { state.pinned = !state.pinned; if (state.pinned) openPanel(); else armHide(); }
+      if (kind === "theme"){ state.theme = state.theme === "dark" ? "light" : "dark"; }
+      syncUI();
+    });
+  });
+
+  /* ---------------- 编辑态 · 未添加的组件 ---------------- */
+  const SIZE_LABEL = { s: "小", m: "中", l: "大" };
+
+  const EXTRA = [
+    {
+      key: "stock", cls: "w-stock", name: "股票", size: "m",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-5 3.5 3L21 6"/><path d="M15.5 6H21v5.5"/></svg>',
+      body: '<div class="w-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-5 3 4 4.5-8 5 4"/></svg>自选行情</div>' +
+        '<div class="st-list">' +
+        '<div class="st-row"><span class="nm">上证指数</span><span class="cd">000001</span><span class="pv up">3 128.44</span><span class="chg up">+0.86%</span></div>' +
+        '<div class="st-row"><span class="nm">创业板指</span><span class="cd">399006</span><span class="pv up">1 964.20</span><span class="chg up">+1.42%</span></div>' +
+        '<div class="st-row"><span class="nm">纳斯达克</span><span class="cd">IXIC</span><span class="pv down">17 402.6</span><span class="chg down">-0.31%</span></div>' +
+        '</div>'
+    },
+    {
+      key: "todo", cls: "w-remind", name: "待办", size: "m",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M11 6h9M11 12h9M11 18h9" opacity=".55"/></svg>',
+      body: '<div class="w-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h3M4 12h3M4 18h3"/><path d="M11 6h9M11 12h9M11 18h9" opacity=".5"/></svg>待办清单</div>' +
+        '<div class="rm-item"><div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>整理组件尺寸标注<div class="time">今天</div></div>' +
+        '<div class="rm-item"><div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>同步 Figma 组件库<div class="time">周四</div></div>' +
+        '<div class="rm-item"><div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>评审动效参数<div class="time">周五</div></div>'
+    },
+    {
+      key: "air", cls: "w-air", name: "空气质量", size: "s",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h14a3 3 0 1 1-3 3"/><path d="M3 16h7"/></svg>',
+      body: '<div class="air-val">32<small>AQI</small></div>' +
+        '<div class="air-lab">优 · 空气清新</div>' +
+        '<div class="air-sub">PM2.5 12 μg/m³ · 适合户外</div>'
+    },
+    {
+      key: "cities", cls: "w-cities", name: "世界时钟", size: "m",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.6"/><path d="M3.5 12h17M12 3.4c2.6 2.4 2.6 14.8 0 17.2M12 3.4c-2.6 2.4-2.6 14.8 0 17.2"/></svg>',
+      body: '<div class="w-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.6"/><path d="M3.5 12h17"/></svg>世界时钟</div>' +
+        '<div class="w-cities">' +
+        '<div class="ct-row"><span class="nm">上海</span><span class="tm">15:35</span><span class="tz">本地</span></div>' +
+        '<div class="ct-row"><span class="nm">旧金山</span><span class="tm">23:35</span><span class="tz">-16h</span></div>' +
+        '<div class="ct-row"><span class="nm">柏林</span><span class="tm">08:35</span><span class="tz">-7h</span></div>' +
+        '</div>'
+    },
+    {
+      key: "shot", cls: "w-shot", name: "相册", size: "s",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4.6" width="18" height="14.8" rx="2.6"/><circle cx="8.6" cy="9.6" r="1.7"/><path d="M4.4 17.4 9.8 12l3.4 3.2 2.6-2.2 3.8 4.4"/></svg>',
+      body: '<div class="ph"></div><div class="ph-cap">圣托里尼 · 六月</div>'
+    }
+  ];
+
+  const X_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  /* 右下角加粗弧度拉条（贴着组件圆角的内侧） */
+  const GRIP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"><path d="M22 10A12 12 0 0 0 10 22"/></svg>';
+
+  function chromeHTML() {
+    return '<div class="w-remove" title="移除">' + X_SVG + "</div>" +
+      '<div class="w-grip" title="拖动切换小 / 中 / 大">' + GRIP_SVG + "</div>";
+  }
+
+  /* 面板上被移除的组件：键 → { name, size, node }，回到「未添加的组件」里可再放回 */
+  const REMOVED = new Map();
+
+  function makeTile(key, name, size) {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "lib-tile";
+    tile.dataset.key = key;
+    tile.innerHTML = '<span class="lib-name">' + name + "</span>" +
+      '<span class="lib-size">' + (SIZE_LABEL[size] || "小") + "</span>";
+    return tile;
+  }
+
+  function buildLibrary() {
+    wlibGrid.innerHTML = "";
+    REMOVED.forEach((item, key) => wlibGrid.appendChild(makeTile(key, item.name, item.size)));
+    EXTRA.forEach(def => {
+      if (def.added) return;
+      wlibGrid.appendChild(makeTile(def.key, def.name, def.size));
+    });
+  }
+
+  /* 给组件补上 x 移除按钮 + 右下角拉条（幂等） */
+  function ensureChrome(el) {
+    if (!el.querySelector(".w-remove")) {
+      const b = document.createElement("div");
+      b.className = "w-remove";
+      b.title = "移除";
+      b.innerHTML = X_SVG;
+      el.appendChild(b);
+    }
+    if (!el.querySelector(".w-grip")) {
+      const g = document.createElement("div");
+      g.className = "w-grip";
+      g.title = "拖动切换小 / 中 / 大";
+      g.innerHTML = GRIP_SVG;
+      el.appendChild(g);
+    }
+  }
+
+  function removeWidget(el) {
+    const key = el.dataset.wkey || ("k" + Date.now());
+    const name = el.dataset.wname || "组件";
+    const size = el.dataset.size || "s";
+    el.remove();
+    REMOVED.set(key, { name, size, node: el });
+    buildLibrary();
+    layout();
+  }
+
+  wlibGrid.addEventListener("click", e => {
+    const tile = e.target.closest(".lib-tile");
+    if (!tile) return;
+    const key = tile.dataset.key;
+    let el = null;
+
+    if (REMOVED.has(key)) {
+      el = REMOVED.get(key).node;
+      REMOVED.delete(key);
+      wrap.insertBefore(el, boardActions);
+    } else {
+      const def = EXTRA.find(d => d.key === key);
+      if (!def) return;
+      def.added = true;
+      el = document.createElement("article");
+      el.className = "widget " + def.cls;
+      el.dataset.size = def.size;
+      el.dataset.wkey = def.key;
+      el.dataset.wname = def.name;
+      el.innerHTML = chromeHTML() + def.body;
+      wrap.insertBefore(el, boardActions);
+    }
+
+    buildLibrary();
+    layout();
+
+    requestAnimationFrame(() => {
+      if (el.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom) {
+        el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+  });
+
+  let pinnedBeforeEdit = false;
+  function setEditing(on) {
+    if (state.editing === on) return;
+    state.editing = on;
+    panel.classList.toggle("editing", on);
+    if (on) {
+      pinnedBeforeEdit = state.pinned;
+      state.pinned = true;      // 编辑时不希望面板自动缩回
+      openPanel();
+    } else {
+      state.pinned = pinnedBeforeEdit;
+    }
+    layout();
+    syncUI();
+  }
+
+  /* ---------------- 底部操作 / 设置窗口 ---------------- */
+  /* 鼠标移出面板区域 → 自动保存（改动已实时生效）并退出编辑态 */
+  panel.addEventListener("mouseleave", () => {
+    if (!state.editing) return;
+    if (resizing || dragging) return;
+    setEditing(false);
+  });
+
+  document.getElementById("btnEdit").addEventListener("click", () => setEditing(true));
+  document.getElementById("btnDone").addEventListener("click", () => setEditing(false));
+  document.getElementById("btnSettings").addEventListener("click", openSheet);
+  document.getElementById("sheetClose").addEventListener("click", closeSheet);
+  document.getElementById("sheetBackdrop").addEventListener("click", closeSheet);
+
+  /* 已有组件：清掉旧的小中大切换、登记 key/名称，并挂上 × 与右下角拉条 */
+  const WKEYS = {
+    clock: "时钟", weather: "天气", sys: "系统占用", cal: "日历", music: "音乐",
+    batt: "电量", photos: "回忆", timer: "计时器", short: "快捷开关",
+    remind: "提醒事项", note: "备忘录"
+  };
+  wrap.querySelectorAll(".widget").forEach(el => {
+    el.querySelectorAll(".w-tools").forEach(n => n.remove());
+    if (!el.dataset.wkey) {
+      const cls = [...el.classList].find(c => c.startsWith("w-") && c !== "widget");
+      const key = cls ? cls.slice(2) : "k" + Math.random().toString(36).slice(2, 6);
+      el.dataset.wkey = key;
+      el.dataset.wname = WKEYS[key] || "组件";
+    }
+    ensureChrome(el);
+  });
+
+  buildLibrary();
+
+  /* ---------------- 拖拽改宽度（吸附到列） ---------------- */
+  const grip = document.getElementById("resizeGrip");
+  let dragging = false, dragStartX = 0, dragStartCols = 3;
+
+  grip.addEventListener("pointerdown", e => {
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartCols = state.cols;
+    panel.classList.add("dragging");
+    grip.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+
+  grip.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    const dx = dragStartX - e.clientX;
+    const raw = panelWidth(dragStartCols) + dx;
+    const cols = Math.round((raw - PAD * 2 + GAP) / (UNIT + GAP));
+    setCols(cols);
+  });
+
+  grip.addEventListener("pointerup", e => {
+    dragging = false;
+    panel.classList.remove("dragging");
+    try { grip.releasePointerCapture(e.pointerId); } catch (_) {}
+  });
+
+  /* ---------------- 快捷键 ---------------- */
+  document.addEventListener("keydown", e => {
+    const k = e.key.toLowerCase();
+    if (k === "p") { state.pinned = !state.pinned; if (state.pinned) openPanel(); syncUI(); }
+    if (k === "g") { state.grid = !state.grid; layout(); syncUI(); }
+    if (k === "t") { state.theme = state.theme === "dark" ? "light" : "dark"; syncUI(); }
+    if (k === "escape") {
+      if (sheetOpen) { closeSheet(); return; }
+      if (state.editing) { setEditing(false); return; }
+      state.pinned = false; syncUI(); closePanel();
+    }
+    if (k === "arrowright") setCols(state.cols + 1);
+    if (k === "arrowleft")  setCols(state.cols - 1);
+  });
+
+  window.addEventListener("resize", () => {
+    if (state.cols > maxCols()) state.cols = maxCols();
+    layout();
+  });
+
+  /* ---------------- 实时内容 ---------------- */
+  const pad2 = n => String(n).padStart(2, "0");
+  const WD = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+
+  /* 组件可能被移除（脱离 DOM），取值一律判空 */
+  const $ = id => document.getElementById(id);
+
+  function tickClock() {
+    const d = new Date();
+    const hh = pad2(d.getHours()), mm = pad2(d.getMinutes());
+    const t = $("wClockTime");
+    if (t) t.innerHTML = `${hh}:${mm}<small></small>`;
+    const dt = $("wClockDate");
+    if (dt) dt.textContent = `${d.getMonth() + 1}月${d.getDate()}日`;
+    const wk = $("wClockWeek");
+    if (wk) wk.textContent = `${WD[d.getDay()]} · ${d.getFullYear()}`;
+    const tc = $("trayClock");
+    if (tc) tc.innerHTML =
+      `${hh}:${mm}<br><span style="opacity:.7">${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}</span>`;
+  }
+
+  function buildCalendar() {
+    const grid = $("calGrid");
+    if (!grid) return;
+    const now = new Date();
+    const y = now.getFullYear(), m = now.getMonth();
+    $("calMonth").innerHTML = `${m + 1}月<em>${y}</em>`;
+    $("calToday").textContent = WD[now.getDay()].replace("星期", "周");
+
+    grid.innerHTML = "";
+    ["一", "二", "三", "四", "五", "六", "日"].forEach(w => {
+      const el = document.createElement("div");
+      el.className = "wd"; el.textContent = w;
+      grid.appendChild(el);
+    });
+
+    const first = new Date(y, m, 1);
+    let startIdx = (first.getDay() + 6) % 7;        // 周一为第一列
+    const days = new Date(y, m + 1, 0).getDate();
+    const prevDays = new Date(y, m, 0).getDate();
+
+    for (let i = 0; i < startIdx; i++) {
+      const el = document.createElement("div");
+      el.className = "d mute";
+      el.textContent = prevDays - startIdx + 1 + i;
+      grid.appendChild(el);
+    }
+    for (let d = 1; d <= days; d++) {
+      const el = document.createElement("div");
+      el.className = "d" + (d === now.getDate() ? " today" : "") + ([3, 9, 15, 22, 28].includes(d) ? " dot" : "");
+      el.textContent = d;
+      grid.appendChild(el);
+    }
+    const rest = (7 - ((startIdx + days) % 7)) % 7;
+    for (let i = 1; i <= rest; i++) {
+      const el = document.createElement("div");
+      el.className = "d mute";
+      el.textContent = i;
+      grid.appendChild(el);
+    }
+  }
+
+  function animateRings() {
+    document.querySelectorAll(".ring .fg, .batt-ring .fg, .tm-ring circle:last-child").forEach(c => {
+      const p = c.style.getPropertyValue("--p") || 60;
+      const C = 113.1;
+      c.style.strokeDasharray = C;
+      c.style.strokeDashoffset = C;
+      requestAnimationFrame(() => {
+        c.style.strokeDashoffset = C - (C * p) / 100;
+      });
+    });
+  }
+
+  function buildBars() {
+    const bars = document.getElementById("sysBars");
+    const vals = [42, 68, 55, 80, 62, 74, 48, 66, 58];
+    vals.forEach((v, i) => {
+      const b = document.createElement("i");
+      b.style.height = v + "%";
+      b.style.animationDelay = (i * 0.16) + "s";
+      bars.appendChild(b);
+    });
+  }
+
+  /* ---------------- 初始化 ---------------- */
+  // 让 CSS 变量与 JS 常量保持一致
+  document.documentElement.style.setProperty("--unit", UNIT + "px");
+  document.documentElement.style.setProperty("--gap", GAP + "px");
+  document.documentElement.style.setProperty("--pad", PAD + "px");
+
+  tickClock();
+  setInterval(tickClock, 1000);
+  buildCalendar();
+  buildBars();
+
+  // 预览参数：?theme=light&cols=4&grid=1&size=m
+  const q = new URLSearchParams(location.search);
+  if (q.get("theme") === "light") state.theme = "light";
+  if (q.get("grid") === "1") state.grid = true;
+  if (q.get("cols")) state.cols = Math.max(MIN_COLS, Math.min(+q.get("cols") || 3, maxCols()));
+  const qs = q.get("size");
+  if (qs && SIZES[qs]) {
+    wrap.querySelectorAll(".widget").forEach(w => { w.dataset.size = qs; });
+    document.getElementById("segSize").querySelectorAll("button")
+      .forEach(b => b.classList.toggle("on", b.dataset.all === qs));
+  }
+
+  // 小窗口下不要让面板溢出视口
+  state.cols = Math.max(MIN_COLS, Math.min(state.cols, maxCols()));
+
+  layout();
+  syncUI();
+  animateRings();
+
+  // 首次提示
+  setTimeout(() => hint.classList.add("show"), 700);
+  setTimeout(() => hint.classList.remove("show"), 5200);
+
+  // 内容为主：初始展开，鼠标一移动就会自动收起
+  document.body.classList.add("panel-open");
+})();
+</script>
+</body>
+</html>

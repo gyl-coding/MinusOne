@@ -1,0 +1,10 @@
+{
+  "id": "plugin.quicklinks",
+  "name": "快捷启动",
+  "description": "一键打开终端、资源管理器、计算器与记事本",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "defaultSize": "Small",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

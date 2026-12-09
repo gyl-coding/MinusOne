@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MinusOne · Logo 方案 10 选</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root{
+    --bg: #08090c;
+    --card: #101218;
+    --line: rgba(255,255,255,.075);
+    --text: rgba(255,255,255,.94);
+    --text-2: rgba(255,255,255,.52);
+    --text-3: rgba(255,255,255,.32);
+    --accent: #0a84ff;
+    --font: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Inter", system-ui, sans-serif;
+  }
+  html, body { background: var(--bg); color: var(--text); font-family: var(--font); }
+  body {
+    -webkit-font-smoothing: antialiased;
+    padding: 44px 40px 80px;
+    background:
+      radial-gradient(70% 40% at 12% 0%, rgba(60,90,220,.12), transparent 60%),
+      radial-gradient(60% 40% at 92% 8%, rgba(180,60,140,.10), transparent 62%),
+      var(--bg);
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1440px; margin: 0 auto; }
+
+  header { margin-bottom: 34px; }
+  .eyebrow {
+    font-size: 11px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--text-3); margin-bottom: 10px;
+  }
+  h1 { font-size: 30px; font-weight: 600; letter-spacing: -.02em; }
+  h1 span { color: var(--accent); }
+  .sub { margin-top: 10px; font-size: 13px; color: var(--text-2); line-height: 1.7; max-width: 720px; }
+
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+    gap: 16px; margin-top: 30px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+    padding: 14px 14px 16px; transition: border-color .2s, transform .2s;
+  }
+  .card:hover { border-color: rgba(255,255,255,.18); transform: translateY(-2px); }
+
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile {
+    border-radius: 14px; display: grid; place-items: center; height: 118px;
+    overflow: hidden;
+  }
+  .tile.dark {
+    background:
+      radial-gradient(60% 70% at 20% 18%, rgba(120,90,255,.30), transparent 62%),
+      radial-gradient(60% 70% at 84% 78%, rgba(255,140,90,.22), transparent 64%),
+      linear-gradient(150deg, #11131d, #241d33);
+  }
+  .tile.light { background: linear-gradient(160deg, #ffffff, #e9edf6); }
+  .tile svg { width: 92px; height: 92px; }
+  .tile.dark svg { filter: drop-shadow(0 6px 14px rgba(0,0,0,.45)); }
+  .tile.light svg { filter: drop-shadow(0 4px 10px rgba(20,30,60,.16)); }
+
+  .sizes {
+    display: flex; align-items: center; gap: 16px;
+    margin: 14px 2px 12px; padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .sizes svg { display: block; }
+  .sizes .s48 { width: 44px; height: 44px; }
+  .sizes .s32 { width: 32px; height: 32px; }
+  .sizes .s24 { width: 24px; height: 24px; }
+  .sizes .s16 { width: 16px; height: 16px; }
+  .sizes .cap { margin-left: auto; font-size: 10.5px; color: var(--text-3); letter-spacing: .04em; }
+
+  h3 { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+  h3 em { font-style: normal; color: var(--accent); margin-right: 7px; font-variant-numeric: tabular-nums; }
+  p { margin-top: 6px; font-size: 11.5px; line-height: 1.65; color: var(--text-2); }
+  .tags { margin-top: 9px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag {
+    font-size: 10px; padding: 3px 7px; border-radius: 6px;
+    background: rgba(255,255,255,.055); color: var(--text-3);
+    border: 1px solid rgba(255,255,255,.05);
+  }
+  footer {
+    margin-top: 36px; font-size: 12px; color: var(--text-3); line-height: 1.9;
+    border-top: 1px solid var(--line); padding-top: 20px;
+  }
+  footer b { color: var(--text-2); font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">MinusOne · Windows 11 Desktop Widgets</div>
+    <h1>Logo 方案 <span>10 选</span></h1>
+    <p class="sub">统一按 Windows 11 圆角磁贴（256×256 / 圆角 56）出图，左深色壁纸、右浅色底各预览一次，下方是 44 / 32 / 24 / 16px 的真实缩放效果。选定后我再出多尺寸 .ico 与矢量源文件。</p>
+  </header>
+
+  <div class="grid" id="grid"></div>
+
+  <footer>
+    <b>说明</b>：全部为纯矢量（SVG），无字体依赖，可直接转 .ico / .png 任意尺寸。<br>
+    <b>建议</b>：1 / 5 / 10 适合作为正式图标；3 / 6 辨识度最高但风格更"通用"；2 / 8 品牌感最强但小尺寸需简化。
+  </footer>
+</div>
+
+<!-- ============ 矢量源 ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+  <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity=".18"/>
+    <stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="g1bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2e3444"/><stop offset=".55" stop-color="#14161d"/><stop offset="1" stop-color="#08090c"/>
+  </linearGradient>
+  <linearGradient id="g1fg" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="156">
+    <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c8d3e8"/>
+  </linearGradient>
+  <linearGradient id="g1ac" gradientUnits="userSpaceOnUse" x1="140" y1="70" x2="200" y2="190">
+    <stop offset="0" stop-color="#5cb0ff"/><stop offset="1" stop-color="#0a5cff"/>
+  </linearGradient>
+
+  <linearGradient id="g2bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#16243c"/><stop offset="1" stop-color="#070a11"/>
+  </linearGradient>
+  <linearGradient id="g2bar" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#9bd4ff"/><stop offset=".5" stop-color="#3a9dff"/><stop offset="1" stop-color="#0a5cff"/>
+  </linearGradient>
+
+  <linearGradient id="g3bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e4e9f4"/>
+  </linearGradient>
+  <linearGradient id="g3cell" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#2b3040"/><stop offset="1" stop-color="#111319"/>
+  </linearGradient>
+
+  <radialGradient id="g4ball" cx=".34" cy=".26" r=".86">
+    <stop offset="0" stop-color="#fff4dc"/>
+    <stop offset=".20" stop-color="#ffc09a"/>
+    <stop offset=".44" stop-color="#ff6f95"/>
+    <stop offset=".68" stop-color="#a856e6"/>
+    <stop offset=".88" stop-color="#5a3ac0"/>
+    <stop offset="1" stop-color="#33236e"/>
+  </radialGradient>
+
+  <linearGradient id="g5bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#10131b"/><stop offset="1" stop-color="#070810"/>
+  </linearGradient>
+  <linearGradient id="g5ring" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#4ddcff"/><stop offset=".45" stop-color="#5b7bff"/><stop offset="1" stop-color="#c96bff"/>
+  </linearGradient>
+
+  <linearGradient id="g6bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#14161f"/><stop offset="1" stop-color="#08090c"/>
+  </linearGradient>
+  <linearGradient id="g6fill" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c3d0e6"/>
+  </linearGradient>
+
+  <linearGradient id="g7bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#181a22"/><stop offset="1" stop-color="#08090c"/>
+  </linearGradient>
+  <linearGradient id="g7card" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#d5deee"/>
+  </linearGradient>
+
+  <linearGradient id="g8bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#3f7bff"/><stop offset=".5" stop-color="#2a3ef0"/><stop offset="1" stop-color="#6a1fd8"/>
+  </linearGradient>
+
+  <linearGradient id="g10bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#4aa3ff"/><stop offset=".5" stop-color="#1b7bff"/><stop offset="1" stop-color="#0a4fe0"/>
+  </linearGradient>
+</defs>
+
+<!-- 01 字标 −1 -->
+<symbol id="lg1" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g1bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.5"/>
+  <path d="M60 128 L112 128" stroke="url(#g1fg)" stroke-width="26" stroke-linecap="round"/>
+  <path d="M178 76 L178 184" stroke="url(#g1ac)" stroke-width="26" stroke-linecap="round"/>
+  <path d="M178 76 L148 96" stroke="url(#g1ac)" stroke-width="26" stroke-linecap="round"/>
+</symbol>
+
+<!-- 02 侧滑面板 -->
+<symbol id="lg2" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g2bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="1.5"/>
+  <rect x="40" y="68" width="96" height="48" rx="16" fill="#fff" fill-opacity=".15"/>
+  <rect x="40" y="132" width="96" height="48" rx="16" fill="#fff" fill-opacity=".09"/>
+  <path d="M158 119 L143 128 L158 137" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="184" y="36" width="40" height="184" rx="20" fill="url(#g2bar)"/>
+  <rect x="194" y="52" width="5" height="56" rx="2.5" fill="#fff" fill-opacity=".6"/>
+</symbol>
+
+<!-- 03 少一格 -->
+<symbol id="lg3" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g3bg)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#0e1424" stroke-opacity=".10" stroke-width="1.5"/>
+  <rect x="57" y="57" width="68" height="68" rx="20" fill="url(#g3cell)"/>
+  <rect x="131" y="57" width="68" height="68" rx="20" fill="url(#g3cell)" fill-opacity=".82"/>
+  <rect x="57" y="131" width="68" height="68" rx="20" fill="url(#g3cell)" fill-opacity=".82"/>
+  <rect x="131" y="131" width="68" height="68" rx="20" fill="#0a84ff" fill-opacity=".08" stroke="#8fa6c8" stroke-opacity=".75" stroke-width="3" stroke-dasharray="11 9" stroke-linecap="round"/>
+  <rect x="151" y="161" width="28" height="8" rx="4" fill="#0a84ff"/>
+</symbol>
+
+<!-- 04 液体球 -->
+<symbol id="lg4" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="#0a0b10"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="1.5"/>
+  <circle cx="128" cy="128" r="84" fill="url(#g4ball)"/>
+  <ellipse cx="100" cy="84" rx="42" ry="26" fill="#fff" fill-opacity=".30" transform="rotate(-24 100 84)"/>
+  <rect x="62" y="115" width="132" height="26" rx="13" fill="#fff" fill-opacity=".95"/>
+  <circle cx="128" cy="128" r="84" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="1.5"/>
+</symbol>
+
+<!-- 05 断环 -->
+<symbol id="lg5" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g5bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="1.5"/>
+  <path d="M194.3 112.7 A68 68 0 1 1 143.3 61.7" fill="none" stroke="url(#g5ring)" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="180" cy="80" r="12" fill="#8fe4ff"/>
+</symbol>
+
+<!-- 06 负空间切分 -->
+<symbol id="lg6" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g6bg)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="1.5"/>
+  <rect x="48" y="48" width="160" height="70" rx="26" fill="url(#g6fill)"/>
+  <rect x="48" y="138" width="160" height="70" rx="26" fill="url(#g6fill)" fill-opacity=".86"/>
+  <rect x="48" y="48" width="160" height="70" rx="26" fill="url(#sheen)" opacity=".6"/>
+</symbol>
+
+<!-- 07 卡片叠层 -->
+<symbol id="lg7" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g7bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="1.5"/>
+  <rect x="72" y="76" width="132" height="96" rx="24" fill="#fff" fill-opacity=".18" transform="rotate(-9 138 124)"/>
+  <rect x="66" y="80" width="138" height="100" rx="24" fill="#fff" fill-opacity=".34" transform="rotate(-4 135 130)"/>
+  <rect x="56" y="84" width="144" height="104" rx="26" fill="url(#g7card)"/>
+  <rect x="80" y="118" width="54" height="16" rx="8" fill="#0a84ff"/>
+  <rect x="80" y="146" width="76" height="8" rx="4" fill="#0f1218" fill-opacity=".30"/>
+  <rect x="80" y="160" width="52" height="8" rx="4" fill="#0f1218" fill-opacity=".16"/>
+</symbol>
+
+<!-- 08 M 字标 -->
+<symbol id="lg8" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g8bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="1.5"/>
+  <path d="M64 184 L64 84 L128 152 L192 84 L192 184" fill="none" stroke="#fff" stroke-width="27" stroke-linecap="round" stroke-linejoin="round"/>
+</symbol>
+
+<!-- 09 极简单色 -->
+<symbol id="lg9" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="#fcfcfe"/>
+  <rect x="4" y="4" width="248" height="248" rx="52" fill="none" stroke="#111318" stroke-width="7"/>
+  <rect x="66" y="116" width="124" height="24" rx="12" fill="#111318"/>
+</symbol>
+
+<!-- 10 蓝底减号 -->
+<symbol id="lg10" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="url(#g10bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#sheen)"/>
+  <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#fff" stroke-opacity=".26" stroke-width="1.5"/>
+  <rect x="58" y="115" width="140" height="26" rx="13" fill="#fff"/>
+  <circle cx="196" cy="66" r="13" fill="#fff" fill-opacity=".92"/>
+</symbol>
+</svg>
+
+<script>
+const items = [
+  { id: 'lg1',  name: '字标「−1」', desc: '粗几何减号 + 数字 1，一读即懂。深空底 + 蓝渐变，最稳的商店图标形态。', tags: ['几何', '深色', '高辨识'] },
+  { id: 'lg2',  name: '侧滑面板',  desc: '把产品动作画进图标：左侧淡玻璃磁贴，右边缘一条发光滑出条 + 回收箭头。', tags: ['产品隐喻', '中蓝'] },
+  { id: 'lg3',  name: '少一格',    desc: '2×2 组件网格，右下那格用虚线勾出"被拿走的那一个"，直译 Minus One。', tags: ['网格', '浅色'] },
+  { id: 'lg4',  name: '液体玻璃球', desc: '取自壁纸的紫橙渐变球体，减号压在球面上。最"苹果味"、最讨喜的一版。', tags: ['渐变', '玻璃拟态'] },
+  { id: 'lg5',  name: '断环',      desc: '复刻组件里的环形仪表：环被切走一段，缺口留一颗光点。技术感强。', tags: ['环形', '渐变'] },
+  { id: 'lg6',  name: '负空间切分', desc: '方形被一条缝劈成两半，缝隙本身就是减号——越看越像，也最耐缩。', tags: ['负空间', '极简'] },
+  { id: 'lg7',  name: '卡片叠层',  desc: '三张错位卡片，最上那张写着减号。强调"一堆小组件"这个核心卖点。', tags: ['卡片', '层次'] },
+  { id: 'lg8',  name: 'M 字标',    desc: '三条折线构成的 M，蓝紫渐变底。纯字母标识，适合做长期品牌符号。', tags: ['字母标', '品牌'] },
+  { id: 'lg9',  name: '极简单色',  desc: '描边方框 + 一根减号，单色可反色。做系统托盘、浅色任务栏时最好用。', tags: ['单色', '浅色', '通用'] },
+  { id: 'lg10', name: '蓝底减号',  desc: '满版品牌蓝 + 白色减号 + 一颗角标点。冲击力最强，16px 下也清楚。', tags: ['纯色', '强冲击'] }
+];
+
+const grid = document.getElementById('grid');
+grid.innerHTML = items.map((it, i) => {
+  const n = String(i + 1).padStart(2, '0');
+  const use = (cls) => `<svg class="${cls}" viewBox="0 0 256 256"><use href="#${it.id}" width="256" height="256"/></svg>`;
+  return `
+  <article class="card">
+    <div class="tiles">
+      <div class="tile dark">${use('lg')}</div>
+      <div class="tile light">${use('lg')}</div>
+    </div>
+    <div class="sizes">
+      ${use('s48')}${use('s32')}${use('s24')}${use('s16')}
+      <span class="cap">44 / 32 / 24 / 16</span>
+    </div>
+    <h3><em>${n}</em>${it.name}</h3>
+    <p>${it.desc}</p>
+    <div class="tags">${it.tags.map(t => `<span class="tag">${t}</span>`).join('')}</div>
+  </article>`;
+}).join('');
+</script>
+</body>
+</html>

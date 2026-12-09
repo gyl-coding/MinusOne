@@ -1,0 +1,1153 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using MinusOne.Layout;
+using MinusOne.Models;
+using MinusOne.Native;
+using MinusOne.Plugins;
+using MinusOne.Services;
+using Brushes = System.Windows.Media.Brushes;
+
+namespace MinusOne.Windows;
+
+/// <summary>
+/// Single-instance transparent WebView2 host window for MinusOne.
+/// - Renders authentic iOS Liquid Glass HTML/CSS UI (1:1 with design/index.html)
+/// - Keeps 100% of Windows native capabilities: Win11 DWM Acrylic / Transparent Gaps,
+///   Fullscreen Topmost, Game Mode, Desktop Layer Pin (immune to Win+D),
+///   Top 46 DIP &amp; Bottom WorkArea safe bounds, Right-edge keep-open, Auto-hide.
+/// - Pushes real system metrics &amp; SMTC media ONLY while visible (0% idle CPU).
+/// </summary>
+public sealed class SidebarWindow : Window
+{
+    private const double EdgeMarginRight = 12.0;
+    private const double EdgeMarginTop = 20.0;    // 贴近顶部（设计稿 14；再小会压住最大化窗口右上角按钮）
+    private const double EdgeMarginBottom = 12.0; // Above Windows taskbar (WorkArea.Bottom)
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly AppSettings _settings;
+    private readonly IStorageService _storage;
+    private readonly IStartupService _startup;
+    private readonly ILicenseService _license;
+    private readonly IThemeService _theme;
+    private readonly SystemMetricsService _metrics;
+    private readonly NativeDataService _nativeData;
+    private readonly WeatherService _weatherService;
+    private readonly WidgetPluginManager _pluginManager;
+    private readonly EdgeTriggerWindow _edgeTrigger;
+
+    private readonly WebView2 _webView;
+    private readonly DispatcherTimer _autoHideTimer;
+    private readonly DispatcherTimer _telemetryTimer;
+    private readonly DispatcherTimer _firstPaintFallbackTimer;
+    private readonly DispatcherTimer _hideFallbackTimer;
+    private readonly DispatcherTimer _slideInCompleteTimer;
+    private readonly DispatcherTimer _elevateFallbackTimer;
+
+    private bool _webReady;
+    private bool _firstPaintDone;
+    private bool _pendingSlideIn;
+    private bool _pendingDesktopShow;
+    private bool _isOpen;
+    private bool _isFloatingOverlay;
+    private bool _isEditingInWeb;
+    private bool _isSettingsOpenInWeb;
+    private int _telemetryTickCount;
+    private string? _wallpaperUrl;
+    private bool _lastOverApp;
+
+    public SidebarWindow(
+        AppSettings settings,
+        IStorageService storage,
+        IStartupService startup,
+        ILicenseService license,
+        IThemeService theme,
+        SystemMetricsService metrics,
+        NativeDataService nativeData,
+        WidgetPluginManager pluginManager,
+        EdgeTriggerWindow edgeTrigger)
+    {
+        _settings = settings;
+        _storage = storage;
+        _startup = startup;
+        _license = license;
+        _theme = theme;
+        _metrics = metrics;
+        _nativeData = nativeData;
+        _weatherService = new WeatherService(storage);
+        _pluginManager = pluginManager;
+        _edgeTrigger = edgeTrigger;
+
+        var workArea = SystemParameters.WorkArea;
+        int initMaxCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, workArea.Width);
+        _settings.Columns = Math.Clamp(_settings.Columns, WidgetGridEngine.MinCols, initMaxCols);
+
+        Title = "MinusOne";
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        Background = Brushes.Transparent;
+
+        // 不再挂载 WindowChrome：WindowChrome 在 GlassFrameThickness=0 且 CornerRadius>0 时会秘密调用
+        // GDI SetWindowRgn 并覆写 DwmExtendFrameIntoClientArea，破坏 DWM 每像素 Alpha 合成（造成黑底/锯齿角）。
+        // 无边框 + NoResize 本身零非客户区，再配合 Win32Interop.ApplyWin11Backdrop 的 DwmEnableBlurBehindWindow
+        // 与 WebView2 透明合成层，可实现零黑底、零直角外框的 28px 抗锯齿圆角窗口。
+
+        Width = WidgetGridEngine.CalculatePanelWidth(_settings.Columns);
+        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        Top = workArea.Top + EdgeMarginTop;
+        Left = GetOffscreenLeft();
+
+        _webView = new WebView2
+        {
+            DefaultBackgroundColor = System.Drawing.Color.Transparent
+        };
+        Content = _webView;
+
+        _autoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+        _autoHideTimer.Tick += (_, _) =>
+        {
+            _autoHideTimer.Stop();
+            if (CanAutoHideNow() && !IsCursorInsideSidebarOrRightEdge())
+            {
+                SlideOut();
+            }
+        };
+
+        _telemetryTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _telemetryTimer.Tick += async (_, _) => await PushLiveTelemetryAsync();
+
+        _firstPaintFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
+        _firstPaintFallbackTimer.Tick += (_, _) =>
+        {
+            _firstPaintFallbackTimer.Stop();
+            if (!_firstPaintDone)
+            {
+                _firstPaintDone = true;
+                CompletePendingOpenAfterFirstPaint();
+            }
+        };
+
+        _hideFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
+        _hideFallbackTimer.Tick += (_, _) => FinishSlideOutHide();
+
+        _slideInCompleteTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(360) };
+        _slideInCompleteTimer.Tick += (_, _) =>
+        {
+            _slideInCompleteTimer.Stop();
+            if (CanAutoHideNow() && !IsCursorInsideSidebarOrRightEdge())
+            {
+                _autoHideTimer.Stop();
+                _autoHideTimer.Start();
+            }
+        };
+
+        _elevateFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        _elevateFallbackTimer.Tick += (_, _) => FinishElevateToFloatingOverlay();
+
+        _theme.EffectiveThemeChanged += (_, effective) =>
+        {
+            Dispatcher.Invoke(() =>
+            {
+                ApplyBackdrop();
+                PostToWeb(new { type = "themeChanged", effectiveTheme = effective.ToString().ToLowerInvariant(), selectedMode = _settings.Theme.ToString() });
+            });
+        };
+
+        SourceInitialized += OnSourceInitialized;
+        Loaded += async (_, _) => await InitializeWebViewAsync();
+        Deactivated += (_, _) =>
+        {
+            if (_isOpen && _isFloatingOverlay && !_isEditingInWeb && !_isSettingsOpenInWeb)
+            {
+                SlideOut();
+            }
+        };
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        Win32Interop.HideFromAltTab(this);
+
+        var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+        if (source?.CompositionTarget is not null)
+        {
+            // 非分层窗口默认把 alpha=0 的区域合成成黑色。置为 Transparent 之后，
+            // 即使把玻璃框收回 0（= 没有 DWM 投影），窗口也能真正透出桌面。
+            source.CompositionTarget.BackgroundColor = Colors.Transparent;
+        }
+
+        ApplyBackdrop();
+        ApplyWindowLayerState();
+
+        source?.AddHook(WndProcHook);
+    }
+
+    private bool IsRestingOnDesktopLayer => _settings.DesktopAlwaysVisible && !_isFloatingOverlay;
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32Interop.WM_WINDOWPOSCHANGING && IsRestingOnDesktopLayer)
+        {
+            var pos = Marshal.PtrToStructure<Win32Interop.WINDOWPOS>(lParam);
+            pos.hwndInsertAfter = Win32Interop.HWND_BOTTOM;
+            Marshal.StructureToPtr(pos, lParam, true);
+        }
+        else if (msg == Win32Interop.WM_DWMCOMPOSITIONCHANGED || msg == Win32Interop.WM_DISPLAYCHANGE)
+        {
+            ApplyBackdrop();
+        }
+        return IntPtr.Zero;
+    }
+
+    private async Task InitializeWebViewAsync()
+    {
+        if (_webReady) return;
+        try
+        {
+            // Keep WebView2 user data strictly inside <InstallDir>\Data\WebView2 (or MSIX LocalFolder)
+            var userDataFolder = Path.Combine(_storage.DataDirectory, "WebView2");
+            Directory.CreateDirectory(userDataFolder);
+
+            var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
+            await _webView.EnsureCoreWebView2Async(env);
+            _webView.DefaultBackgroundColor = System.Drawing.Color.Transparent;
+
+            var core = _webView.CoreWebView2;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+#if !DEBUG
+            core.Settings.AreDevToolsEnabled = false;
+#endif
+
+            var webUiDir = Path.Combine(AppContext.BaseDirectory, "WebUI");
+            Directory.CreateDirectory(webUiDir);
+            core.SetVirtualHostNameToFolderMapping("app.minusone.local", webUiDir, CoreWebView2HostResourceAccessKind.Allow);
+            core.SetVirtualHostNameToFolderMapping("plugins.minusone.local", _pluginManager.BuiltInPluginsDirectory, CoreWebView2HostResourceAccessKind.Allow);
+
+            if (!string.Equals(
+                    Path.GetFullPath(_pluginManager.UserPluginsDirectory).TrimEnd('\\'),
+                    Path.GetFullPath(_pluginManager.BuiltInPluginsDirectory).TrimEnd('\\'),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                core.SetVirtualHostNameToFolderMapping("userplugins.minusone.local", _pluginManager.UserPluginsDirectory, CoreWebView2HostResourceAccessKind.Allow);
+            }
+
+            if (Directory.Exists(_nativeData.PhotosDirectory))
+            {
+                core.SetVirtualHostNameToFolderMapping("photos.minusone.local", _nativeData.PhotosDirectory, CoreWebView2HostResourceAccessKind.Allow);
+            }
+
+            // 伪液态玻璃：把壁纸所在的目录挂到虚拟主机，页面里用同一张图复刻桌面，
+            // 卡片才能用 backdrop-filter 模糊到"真实的壁纸"（DWM 层取不到）。
+            var wallpaperPath = Win32Interop.GetWallpaperPath();
+            if (wallpaperPath is not null)
+            {
+                var wallpaperDir = Path.GetDirectoryName(wallpaperPath);
+                if (!string.IsNullOrEmpty(wallpaperDir))
+                {
+                    try
+                    {
+                        core.SetVirtualHostNameToFolderMapping("wallpaper.minusone.local", wallpaperDir, CoreWebView2HostResourceAccessKind.Allow);
+                        _wallpaperUrl = $"https://wallpaper.minusone.local/{Uri.EscapeDataString(Path.GetFileName(wallpaperPath))}";
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"壁纸目录挂载失败，伪液态玻璃不可用：{ex.Message}");
+                        _wallpaperUrl = null;
+                    }
+                }
+            }
+
+            core.WebMessageReceived += OnWebMessageReceived;
+            core.Navigate("https://app.minusone.local/index.html");
+            _webReady = true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("WebView2 初始化失败（大概率是缺少 Edge WebView2 Runtime）", ex);
+            System.Windows.MessageBox.Show(
+                $"WebView2 初始化失败，请确认系统已安装 Microsoft Edge WebView2 Runtime。\n\n{ex.Message}",
+                "MinusOne",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>WebUI 侧未捕获异常（window.onerror / unhandledrejection / 插件 import 失败）统一落日志。</summary>
+    private static void LogClientError(JsonElement root)
+    {
+        var message = root.TryGetProperty("message", out var m) ? m.GetString() : null;
+        var stack = root.TryGetProperty("stack", out var s) ? s.GetString() : null;
+        var source = root.TryGetProperty("source", out var src) ? src.GetString() : null;
+
+        if (string.IsNullOrWhiteSpace(message) && string.IsNullOrWhiteSpace(stack))
+        {
+            message = "(无消息内容)";
+        }
+
+        var text = string.IsNullOrWhiteSpace(source) ? message : $"[{source}] {message}";
+
+        if (!string.IsNullOrWhiteSpace(stack))
+        {
+            text = $"{text}{Environment.NewLine}{stack}";
+        }
+
+        Log.Error($"WebUI 异常：{text}");
+    }
+
+    private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("type", out var typeProp)) return;
+            var msgType = typeProp.GetString();
+
+            switch (msgType)
+            {
+                case "clientError":
+                    LogClientError(root);
+                    break;
+
+                case "ready":
+                    await PushInitialStateAsync();
+                    if (_isOpen || _pendingSlideIn || _pendingDesktopShow) await PushLiveTelemetryAsync(forceAll: true);
+                    break;
+
+                case "firstPaint":
+                    _firstPaintDone = true;
+                    _firstPaintFallbackTimer.Stop();
+                    CompletePendingOpenAfterFirstPaint();
+                    break;
+
+                case "slideOutDone":
+                    FinishSlideOutHide();
+                    break;
+
+                case "readyToElevate":
+                    FinishElevateToFloatingOverlay();
+                    break;
+
+                case "mouseEnter":
+                    _autoHideTimer.Stop();
+                    break;
+
+                case "mouseLeave":
+                    if (CanAutoHideNow() && !IsCursorInsideSidebarOrRightEdge())
+                    {
+                        _autoHideTimer.Stop();
+                        _autoHideTimer.Start();
+                    }
+                    break;
+
+                case "uiState":
+                    if (root.TryGetProperty("editing", out var ed)) _isEditingInWeb = ed.GetBoolean();
+                    if (root.TryGetProperty("settingsOpen", out var so)) _isSettingsOpenInWeb = so.GetBoolean();
+                    if (_isEditingInWeb || _isSettingsOpenInWeb) _autoHideTimer.Stop();
+                    // 编辑 / 设置时窗口自动切回非透明模式（浮出底板 + 投影）
+                    ApplyBackdrop();
+                    // 若刚刚在设置里打开了「桌面始终显示」且当前底下没有遮挡窗口，关闭设置后直接沉回桌面常驻层
+                    if (!_isEditingInWeb && !_isSettingsOpenInWeb && _isFloatingOverlay && _settings.DesktopAlwaysVisible && !IsSidebarAreaOccluded())
+                    {
+                        SinkToDesktopInPlace();
+                    }
+                    break;
+
+                case "setColumns":
+                    if (root.TryGetProperty("cols", out var colsProp))
+                        SetColumns(colsProp.GetInt32());
+                    break;
+
+                case "saveWidgets":
+                    if (root.TryGetProperty("widgets", out var widgetsEl))
+                    {
+                        var parsed = JsonSerializer.Deserialize<List<WidgetInstance>>(widgetsEl.GetRawText(), JsonOptions);
+                        if (parsed is not null)
+                        {
+                            _settings.Widgets = parsed;
+                            SaveSettings();
+                        }
+                    }
+                    break;
+
+                case "setTheme":
+                    if (root.TryGetProperty("mode", out var modeProp) &&
+                        Enum.TryParse<ThemeMode>(modeProp.GetString(), ignoreCase: true, out var tm))
+                    {
+                        _settings.Theme = tm;
+                        _theme.ApplyTheme(tm);
+                        ApplyBackdrop();
+                        SaveSettings();
+                    }
+                    break;
+
+                case "setBool":
+                    if (root.TryGetProperty("key", out var kProp) && root.TryGetProperty("value", out var vProp))
+                    {
+                        bool val = vProp.GetBoolean();
+                        switch (kProp.GetString())
+                        {
+                            case "desktopAlwaysVisible":
+                                _settings.DesktopAlwaysVisible = val;
+                                HandleDesktopAlwaysVisibleChanged(val);
+                                break;
+                            case "rightEdgeFloatEnabled":
+                                _settings.RightEdgeFloatEnabled = val;
+                                SyncEdgeTriggerVisibility();
+                                break;
+                            case "transparentBackground":
+                                _settings.TransparentBackground = val;
+                                ApplyBackdrop();
+                                break;
+                            case "autoHideOnMouseLeave":
+                                _settings.AutoHideOnMouseLeave = val;
+                                if (!val) _autoHideTimer.Stop();
+                                break;
+                            case "gameModeEnabled":
+                                _settings.GameModeEnabled = val;
+                                _edgeTrigger.RefreshSuppressionState();
+                                break;
+                            case "widgetTransparent":
+                                _settings.WidgetTransparent = val;
+                                break;
+                        }
+                        SaveSettings();
+                    }
+                    break;
+
+                case "setStartup":
+                    if (root.TryGetProperty("enabled", out var enProp))
+                    {
+                        var desired = enProp.GetBoolean();
+                        var (ok, msg) = await _startup.SetEnabledAsync(desired);
+                        var actual = await _startup.IsEnabledAsync();
+                        PostToWeb(new { type = "startupState", enabled = actual, ok, message = msg });
+                    }
+                    break;
+
+                case "activateLicense":
+                    if (root.TryGetProperty("code", out var codeProp))
+                    {
+                        var (ok, msg) = await _license.ActivateAsync(codeProp.GetString() ?? string.Empty);
+                        PostToWeb(new { type = "licenseResult", ok, message = msg, status = _license.Current });
+                    }
+                    break;
+
+                case "refreshPlugins":
+                    _pluginManager.DiscoverAll();
+                    PostToWeb(new { type = "pluginsUpdated", plugins = _pluginManager.GetDiscoveredPlugins() });
+                    break;
+
+                case "openPluginsFolder":
+                    Process.Start(new ProcessStartInfo("explorer.exe", _pluginManager.UserPluginsDirectory) { UseShellExecute = true });
+                    break;
+
+                case "launch":
+                    if (root.TryGetProperty("target", out var targetProp))
+                    {
+                        var target = targetProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(target))
+                        {
+                            try
+                            {
+                                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                            }
+                            catch (Exception ex)
+                            {
+                                Log.Warn($"启动目标失败（{target}）：{ex.Message}");
+                            }
+                        }
+                    }
+                    break;
+
+                case "mediaControl":
+                    if (root.TryGetProperty("action", out var actProp))
+                    {
+                        await _nativeData.ControlMediaAsync(actProp.GetString() ?? string.Empty);
+                        await Task.Delay(180);
+                        await PushLiveTelemetryAsync(forceAll: true);
+                    }
+                    break;
+
+                case "searchWeatherCity":
+                    if (root.TryGetProperty("query", out var qProp))
+                    {
+                        var q = qProp.GetString() ?? string.Empty;
+                        var cities = await _weatherService.SearchCitiesAsync(q);
+                        PostToWeb(new { type = "weatherCities", query = q, cities });
+                    }
+                    break;
+
+                case "selectWeatherCity":
+                    if (root.TryGetProperty("id", out var idProp))
+                    {
+                        var newId = idProp.GetString() ?? string.Empty;
+                        var newName = root.TryGetProperty("name", out var nProp) ? (nProp.GetString() ?? string.Empty) : string.Empty;
+                        var newAdm2 = root.TryGetProperty("adm2", out var aProp) ? (aProp.GetString() ?? string.Empty) : string.Empty;
+                        if (!string.IsNullOrWhiteSpace(newId))
+                        {
+                            _settings.WeatherLocationId = newId.Trim();
+                            if (!string.IsNullOrWhiteSpace(newName)) _settings.WeatherCityName = newName.Trim();
+                            _settings.WeatherParentCity = newAdm2.Trim();
+                            SaveSettings();
+                            _ = RefreshWeatherInBackgroundAsync(force: true);
+                        }
+                    }
+                    break;
+
+                case "refreshWeather":
+                    _ = RefreshWeatherInBackgroundAsync(force: true);
+                    break;
+
+                case "close":
+                    SlideOut();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            // 宿主不能被畸形消息拖垮，但消息处理失败通常是"某个功能点了没反应"的根因，必须留痕
+            Log.Error($"WebUI 消息处理失败（{ex.GetType().Name}）", ex);
+        }
+    }
+
+    private async Task PushInitialStateAsync()
+    {
+        _pluginManager.DiscoverAll();
+        bool startupEnabled = await _startup.IsEnabledAsync();
+        _lastOverApp = ComputeIsOverAppWindow();
+        PostToWeb(new
+        {
+            type = "init",
+            settings = _settings,
+            effectiveTheme = _theme.EffectiveTheme.ToString().ToLowerInvariant(),
+            license = _license.Current,
+            startupEnabled,
+            plugins = _pluginManager.GetDiscoveredPlugins(),
+            photos = _nativeData.ListLocalPhotoUrls(),
+            pluginsDirectory = _pluginManager.UserPluginsDirectory,
+            maxScreenColumns = WidgetGridEngine.CalculateMaxColumnsForScreen(SystemParameters.WorkArea.Width),
+            wallpaper = BuildWallpaperInfo(),
+            weather = _weatherService.GetCachedSnapshot(_settings.WeatherLocationId),
+            overApp = _lastOverApp,
+            desktopResting = IsRestingOnDesktopLayer,
+            startHidden = !_isOpen
+        });
+
+        _ = RefreshWeatherInBackgroundAsync(force: false);
+    }
+
+    /// <summary>
+    /// 伪液态玻璃所需的壁纸复刻信息：图片地址 + 屏幕尺寸 + 窗口在屏幕上的偏移（均为 DIP）
+    /// + 壁纸填充方式（WallpaperStyle：10 填充 / 6 适应 / 2 拉伸 / 0 居中 / 平铺）。
+    /// 页面按这些参数把壁纸画在窗口底下，卡片再对它做 backdrop-filter。
+    /// 偏移取「停靠后」的位置，避免滑入动画期间与 init 时序打架。
+    /// </summary>
+    private object? BuildWallpaperInfo()
+    {
+        if (_wallpaperUrl is null) return null;
+        var workArea = SystemParameters.WorkArea;
+
+        int style = 10;
+        bool tile = false;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
+            if (key is not null)
+            {
+                if (int.TryParse(key.GetValue("WallpaperStyle")?.ToString(), out var s)) style = s;
+                tile = key.GetValue("TileWallpaper")?.ToString() == "1";
+            }
+        }
+        catch
+        {
+            // 读不到就用「填充」兜底，这是 Win10/11 的默认值
+        }
+
+        return new
+        {
+            url = _wallpaperUrl,
+            screenW = SystemParameters.PrimaryScreenWidth,
+            screenH = SystemParameters.PrimaryScreenHeight,
+            x = workArea.Right - Width - EdgeMarginRight,
+            y = workArea.Top + EdgeMarginTop,
+            style,
+            tile
+        };
+    }
+
+    private void PushWallpaperInfo()
+    {
+        if (_wallpaperUrl is null) return;
+        PostToWeb(new { type = "wallpaper", wallpaper = BuildWallpaperInfo() });
+    }
+
+    private bool ComputeIsOverAppWindow()
+    {
+        if (IsRestingOnDesktopLayer)
+            return false;
+
+        var workArea = SystemParameters.WorkArea;
+        double targetLeft = workArea.Right - Width - EdgeMarginRight;
+        double targetTop = workArea.Top + EdgeMarginTop;
+        double targetHeight = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        return Win32Interop.IsAreaCoveredByVisibleAppWindow(this, targetLeft, targetTop, Width, targetHeight, minOverlapRatio: 0.15);
+    }
+
+    /// <summary>
+    /// 检测桌面上的小组件窗口区域当前是否被任何普通可见应用窗口遮挡（>= 3% 面积被盖住即视为遮挡）。
+    /// </summary>
+    public bool IsSidebarAreaOccluded()
+    {
+        var workArea = SystemParameters.WorkArea;
+        double targetLeft = workArea.Right - Width - EdgeMarginRight;
+        double targetTop = workArea.Top + EdgeMarginTop;
+        double targetHeight = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        return Win32Interop.IsAreaCoveredByVisibleAppWindow(this, targetLeft, targetTop, Width, targetHeight, minOverlapRatio: 0.03);
+    }
+
+    /// <summary>
+    /// 右边缘滑出触发条件：
+    /// 1. 必须开启了「全屏右侧滑动」；
+    /// 2. 当前尚未以顶层浮动态弹出（始终保证全局只有一个小组件窗口，绝不重复弹出）；
+    /// 3. 仅当处于「全屏模式」下才允许右滑弹出；在桌面或非全屏窗口下始终保持桌面固定，不触发右滑。
+    /// </summary>
+    public bool ShouldAllowRightEdgeTrigger()
+    {
+        if (!_settings.RightEdgeFloatEnabled) return false;
+        if (_isFloatingOverlay) return false;
+        return Win32Interop.IsForegroundInFullscreenMode();
+    }
+
+    private void SyncOverAppState(bool force = false)
+    {
+        bool overApp = ComputeIsOverAppWindow();
+        if (force || overApp != _lastOverApp)
+        {
+            _lastOverApp = overApp;
+            PostToWeb(new { type = "overApp", overApp });
+        }
+    }
+
+    private async Task PushLiveTelemetryAsync(bool forceAll = false)
+    {
+        if (!_webReady || (!_isOpen && !forceAll)) return;
+
+        SyncOverAppState();
+
+        var m = _metrics.Sample();
+        var media = await _nativeData.GetMediaAsync();
+        bool wifi = (_telemetryTickCount % 4 == 0 || forceAll) ? NativeDataService.IsWifiConnected() : true;
+        if ((_telemetryTickCount % 40 == 0 || forceAll) && _weatherService.NeedsRefresh(_settings.WeatherLocationId))
+        {
+            _ = RefreshWeatherInBackgroundAsync(force: false);
+        }
+        _telemetryTickCount++;
+
+        PostToWeb(new
+        {
+            type = "telemetry",
+            metrics = new
+            {
+                cpu = Math.Round(m.CpuPercent, 1),
+                ram = Math.Round(m.MemoryPercent, 1),
+                downBps = m.DownloadBytesPerSec,
+                upBps = m.UploadBytesPerSec,
+                battery = m.BatteryPercent,
+                isCharging = m.IsCharging,
+                hasBattery = m.HasBattery,
+                batteryRemainingSec = m.BatteryLifeRemainingSeconds
+            },
+            media,
+            wifiConnected = wifi
+        });
+    }
+
+    private async Task RefreshWeatherInBackgroundAsync(bool force)
+    {
+        var snap = await _weatherService.GetWeatherAsync(
+            _settings.WeatherLocationId,
+            _settings.WeatherCityName,
+            _settings.WeatherParentCity,
+            force);
+
+        if (snap is not null)
+        {
+            _ = Dispatcher.BeginInvoke(() => PostToWeb(new { type = "weatherUpdated", weather = snap }));
+        }
+    }
+
+    private void PostToWeb(object payload)
+    {
+        if (!_webReady || _webView.CoreWebView2 is null) return;
+        try
+        {
+            var json = JsonSerializer.Serialize(payload, JsonOptions);
+            _webView.CoreWebView2.PostWebMessageAsJson(json);
+        }
+        catch { }
+    }
+
+    private void ApplyBackdrop()
+    {
+        bool transparent = _settings.TransparentBackground && !_isEditingInWeb && !_isSettingsOpenInWeb;
+        Win32Interop.ApplyWin11Backdrop(this, _theme.EffectiveTheme, transparent);
+    }
+
+    public void InitializeDisplayOnStartup(bool startMinimized)
+    {
+        if (_settings.DesktopAlwaysVisible)
+        {
+            // 用户手动双击启动时，若桌面右侧已被资源管理器或其他窗口遮挡，先在顶层滑出让用户立即看到，失焦后再沉回桌面层
+            if (!startMinimized && IsSidebarAreaOccluded())
+            {
+                SlideInFloating();
+                return;
+            }
+            ShowOnDesktopLayer();
+            return;
+        }
+
+        if (!startMinimized)
+        {
+            SlideInFloating();
+        }
+        else
+        {
+            SyncEdgeTriggerVisibility();
+        }
+    }
+
+    public void ShowFromExternalLaunch()
+    {
+        if (_isFloatingOverlay && _isOpen)
+        {
+            Activate();
+            Win32Interop.PromoteTopmost(this);
+            return;
+        }
+
+        if (_settings.DesktopAlwaysVisible && !IsSidebarAreaOccluded())
+        {
+            ShowOnDesktopLayer();
+            return;
+        }
+
+        SlideInFloating();
+    }
+
+    public void OnRightEdgeTriggered()
+    {
+        if (!ShouldAllowRightEdgeTrigger()) return;
+        SlideInFloating();
+    }
+
+    public void ToggleOpen()
+    {
+        if (_isFloatingOverlay)
+        {
+            SlideOut();
+            return;
+        }
+
+        if (_settings.DesktopAlwaysVisible)
+        {
+            // 桌面常驻模式下：若被其他应用遮挡，点击托盘直接将同一个窗口浮到最上层；若未被遮挡则已在桌面显示
+            if (IsSidebarAreaOccluded())
+            {
+                SlideInFloating();
+            }
+            return;
+        }
+
+        if (_isOpen) SlideOut(); else SlideInFloating();
+    }
+
+    public void ToggleEditMode()
+    {
+        if (!_isOpen || (_settings.DesktopAlwaysVisible && !_isFloatingOverlay && IsSidebarAreaOccluded()))
+        {
+            SlideInFloating();
+        }
+        PostToWeb(new { type = "toggleEdit" });
+    }
+
+    public void OpenActivationModal()
+    {
+        if (!_isOpen || (_settings.DesktopAlwaysVisible && !_isFloatingOverlay && IsSidebarAreaOccluded()))
+        {
+            SlideInFloating();
+        }
+        PostToWeb(new { type = "openSettings" });
+    }
+
+    private static double GetOffscreenLeft() =>
+        SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth + 128.0;
+
+    private void CompletePendingOpenAfterFirstPaint()
+    {
+        if (_pendingSlideIn)
+        {
+            _pendingSlideIn = false;
+            _pendingDesktopShow = false;
+            PerformSlideInFloating();
+        }
+        else if (_pendingDesktopShow)
+        {
+            _pendingDesktopShow = false;
+            PerformShowOnDesktopLayer();
+        }
+        else if (!_isOpen && IsVisible)
+        {
+            Hide();
+            SyncEdgeTriggerVisibility();
+        }
+    }
+
+    private void EnsurePrewarmedOffscreen()
+    {
+        var workArea = SystemParameters.WorkArea;
+        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        Top = workArea.Top + EdgeMarginTop;
+        if (!IsVisible)
+        {
+            Left = GetOffscreenLeft();
+            Show();
+        }
+        _firstPaintFallbackTimer.Stop();
+        _firstPaintFallbackTimer.Start();
+    }
+
+    public void ShowOnDesktopLayer()
+    {
+        _hideFallbackTimer.Stop();
+        if (!_firstPaintDone)
+        {
+            _pendingDesktopShow = true;
+            EnsurePrewarmedOffscreen();
+            return;
+        }
+
+        PerformShowOnDesktopLayer();
+    }
+
+    private void PerformShowOnDesktopLayer()
+    {
+        var workArea = SystemParameters.WorkArea;
+        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        Top = workArea.Top + EdgeMarginTop;
+        Left = workArea.Right - Width - EdgeMarginRight;
+
+        _isFloatingOverlay = false;
+        _isOpen = true;
+
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        ApplyBackdrop();
+        ApplyWindowLayerState();
+
+        _telemetryTimer.Start();
+        PushWallpaperInfo();
+        SyncOverAppState(force: true);
+        PostToWeb(new { type = "restoreDesktop" });
+        _ = PushLiveTelemetryAsync(forceAll: true);
+
+        SyncEdgeTriggerVisibility();
+    }
+
+    public void SlideInFloating()
+    {
+        _hideFallbackTimer.Stop();
+
+        if (!_firstPaintDone)
+        {
+            _pendingSlideIn = true;
+            EnsurePrewarmedOffscreen();
+            return;
+        }
+
+        PerformSlideInFloating();
+    }
+
+    private void PerformSlideInFloating()
+    {
+        if (_isFloatingOverlay && _isOpen)
+        {
+            Activate();
+            Win32Interop.PromoteTopmost(this);
+            return;
+        }
+
+        _autoHideTimer.Stop();
+        _slideInCompleteTimer.Stop();
+        _hideFallbackTimer.Stop();
+
+        var workArea = SystemParameters.WorkArea;
+        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        Top = workArea.Top + EdgeMarginTop;
+
+        _isFloatingOverlay = true;
+        _isOpen = true;
+        _edgeTrigger.Hide();
+
+        // 防闪核心：窗口位于桌面底层（HWND_BOTTOM）被全屏窗口完全遮挡时，Chromium 会暂停 rAF 与 DirectComposition 提交，
+        // 导致 DWM 表面仍残留桌面常驻时的静止画面；若直接在屏幕内提至 Topmost，就会出现「桌面组件先闪现置顶 -> 消失 -> 再滑出」。
+        // 这里先把 HWND 移到屏幕外（GetOffscreenLeft），在屏幕外提至 Topmost 解除遮挡，等 WebView2 提交完空白透明的
+        // slide-hidden 表面（readyToElevate）后，再将 HWND 移回屏幕内执行平滑右滑动画，彻底零闪现。
+        Left = GetOffscreenLeft();
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        ApplyBackdrop();
+        ApplyWindowLayerState();
+        PushWallpaperInfo();
+        bool overApp = ComputeIsOverAppWindow();
+        _lastOverApp = overApp;
+        PostToWeb(new { type = "prepareElevateSlideIn", overApp });
+
+        _elevateFallbackTimer.Stop();
+        _elevateFallbackTimer.Start();
+    }
+
+    private void FinishElevateToFloatingOverlay()
+    {
+        _elevateFallbackTimer.Stop();
+        if (!_isFloatingOverlay) return;
+
+        var workArea = SystemParameters.WorkArea;
+        Height = Math.Max(420, workArea.Height - EdgeMarginTop - EdgeMarginBottom);
+        Top = workArea.Top + EdgeMarginTop;
+        Left = workArea.Right - Width - EdgeMarginRight;
+
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        ApplyBackdrop();
+        ApplyWindowLayerState();
+        Win32Interop.PromoteTopmost(this);
+
+        _telemetryTimer.Start();
+        SyncOverAppState(force: true);
+        PostToWeb(new { type = "slideIn" });
+        _ = PushLiveTelemetryAsync(forceAll: true);
+
+        _slideInCompleteTimer.Stop();
+        _slideInCompleteTimer.Start();
+
+        Activate();
+        Win32Interop.PromoteTopmost(this);
+    }
+
+    private void SinkToDesktopInPlace()
+    {
+        _autoHideTimer.Stop();
+        _slideInCompleteTimer.Stop();
+        _hideFallbackTimer.Stop();
+
+        _isFloatingOverlay = false;
+        _isOpen = true;
+        _isEditingInWeb = false;
+        _isSettingsOpenInWeb = false;
+
+        ApplyBackdrop();
+        ApplyWindowLayerState();
+        SyncOverAppState(force: true);
+        PostToWeb(new { type = "restoreDesktop" });
+        SyncEdgeTriggerVisibility();
+    }
+
+    private void HandleDesktopAlwaysVisibleChanged(bool enabled)
+    {
+        if (enabled)
+        {
+            // 若当前并未打开编辑/设置且底下无遮挡，立即沉入桌面层；否则保持当前设置界面可见，关设置后再沉入
+            if (!_isEditingInWeb && !_isSettingsOpenInWeb && !IsSidebarAreaOccluded())
+            {
+                SinkToDesktopInPlace();
+            }
+            else
+            {
+                SyncEdgeTriggerVisibility();
+            }
+        }
+        else
+        {
+            // 关闭「桌面始终显示」时，如果用户正在桌面层操作设置弹层，先保持当前窗口为浮动顶层以免设置界面突然消失
+            if (_isOpen && !_isFloatingOverlay)
+            {
+                if (_isEditingInWeb || _isSettingsOpenInWeb)
+                {
+                    _isFloatingOverlay = true;
+                    ApplyWindowLayerState();
+                    PostToWeb(new { type = "desktopResting", resting = false });
+                    SyncOverAppState(force: true);
+                }
+                else
+                {
+                    _isFloatingOverlay = true;
+                    SlideOut();
+                    return;
+                }
+            }
+            SyncEdgeTriggerVisibility();
+        }
+    }
+
+    public void SlideOut()
+    {
+        _pendingSlideIn = false;
+        _firstPaintFallbackTimer.Stop();
+        if (!_isOpen) return;
+
+        // 桌面常驻态（非临时浮动弹出）不执行收起隐藏
+        if (!_isFloatingOverlay && _settings.DesktopAlwaysVisible)
+            return;
+
+        _autoHideTimer.Stop();
+        _slideInCompleteTimer.Stop();
+
+        // 若开启了「桌面始终显示」且此刻底下已无遮挡窗口，直接原位沉回桌面层即可，无需滑出再闪回
+        if (_settings.DesktopAlwaysVisible && !IsSidebarAreaOccluded())
+        {
+            SinkToDesktopInPlace();
+            return;
+        }
+
+        _isFloatingOverlay = false;
+        _isEditingInWeb = false;
+        _isSettingsOpenInWeb = false;
+
+        if (!_settings.DesktopAlwaysVisible)
+        {
+            _isOpen = false;
+            _telemetryTimer.Stop();
+        }
+
+        ApplyBackdrop();
+        PostToWeb(new { type = "slideOut" });
+
+        _hideFallbackTimer.Stop();
+        _hideFallbackTimer.Start();
+    }
+
+    private void FinishSlideOutHide()
+    {
+        _hideFallbackTimer.Stop();
+        if (_isFloatingOverlay) return;
+
+        if (_settings.DesktopAlwaysVisible)
+        {
+            // 同一个窗口在遮挡应用上方滑出动画完成后，静默放回桌面底层（Progman + HWND_BOTTOM），
+            // 这样按 Win+D 或最小化应用时桌面上的小组件始终都在，且全局永远只有一个窗口实例。
+            _isOpen = true;
+            ApplyWindowLayerState();
+            SyncOverAppState(force: true);
+            PostToWeb(new { type = "restoreDesktop" });
+            SyncEdgeTriggerVisibility();
+            return;
+        }
+
+        if (_isOpen) return;
+
+        if (IsVisible)
+        {
+            Hide();
+        }
+        SyncEdgeTriggerVisibility();
+    }
+
+    private void SyncEdgeTriggerVisibility()
+    {
+        if (!_settings.RightEdgeFloatEnabled || _isFloatingOverlay)
+        {
+            if (_edgeTrigger.IsVisible) _edgeTrigger.Hide();
+            return;
+        }
+
+        _edgeTrigger.Reposition();
+        if (!_edgeTrigger.IsVisible) _edgeTrigger.Show();
+        _edgeTrigger.RefreshSuppressionState();
+    }
+
+    private void SetColumns(int cols)
+    {
+        var workArea = SystemParameters.WorkArea;
+        int maxCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, workArea.Width);
+        cols = Math.Clamp(cols, WidgetGridEngine.MinCols, maxCols);
+        if (_settings.Columns == cols) return;
+
+        _settings.Columns = cols;
+        double newWidth = WidgetGridEngine.CalculatePanelWidth(cols);
+
+        Width = newWidth;
+        if (_isOpen)
+        {
+            Left = workArea.Right - newWidth - EdgeMarginRight;
+            PushWallpaperInfo();
+            SyncOverAppState();
+        }
+        SaveSettings();
+    }
+
+    private void ApplyWindowLayerState()
+    {
+        if (IsRestingOnDesktopLayer)
+        {
+            Topmost = false;
+            Win32Interop.SetTopmost(this, false);
+            Win32Interop.SetDesktopOwner(this, true);
+        }
+        else
+        {
+            Win32Interop.SetDesktopOwner(this, false);
+            Topmost = true;
+            Win32Interop.SetTopmost(this, true);
+        }
+    }
+
+    private bool IsCursorInsideSidebarOrRightEdge()
+    {
+        var cursorPx = System.Windows.Forms.Control.MousePosition;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double cx = cursorPx.X / dpi.DpiScaleX;
+        double cy = cursorPx.Y / dpi.DpiScaleY;
+        double targetLeft = SystemParameters.WorkArea.Right - Width - EdgeMarginRight;
+
+        // Extend active right boundary all the way to the rightmost edge of the screen
+        return cx >= targetLeft && cy >= Top && cy <= Top + Height;
+    }
+
+    private bool CanAutoHideNow() =>
+        _isOpen
+        && _isFloatingOverlay
+        && _settings.AutoHideOnMouseLeave
+        && !_isEditingInWeb
+        && !_isSettingsOpenInWeb;
+
+    private void SaveSettings() => _storage.SaveSync("settings.json", _settings);
+}

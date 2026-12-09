@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>Pro 卡片布局预览</title>
+<link rel="stylesheet" href="../src/MinusOne/WebUI/styles.css" />
+<style>
+  body.preview{
+    margin: 0;
+    padding: 28px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 22px;
+    align-items: flex-start;
+    justify-content: center;
+    background: #e9e9ee;
+    font-family: "Segoe UI Variable", "Microsoft YaHei UI", sans-serif;
+  }
+  .pv-col{ width: 340px; }
+  .pv-tag{
+    font-size: 11px;
+    color: #6b6b76;
+    margin-bottom: 8px;
+    letter-spacing: .5px;
+  }
+  .pv-sheet{
+    padding: 20px;
+    border-radius: 24px;
+    background: #fff;
+    box-shadow: 0 18px 44px rgba(0,0,0,.14);
+  }
+  .pv-sheet.dark{ background: #2b2b31; }
+  .pv-docks{ display: flex; flex-wrap: wrap; gap: 26px; width: 100%; justify-content: center; }
+  .pv-dock{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 16px;
+    background: #f2f2f7;
+  }
+</style>
+</head>
+<body class="preview" data-theme="light">
+
+  <div class="pv-docks">
+    <div class="pv-col" style="width:auto">
+      <div class="pv-tag">免费版 · 底部操作栏（未激活可见，浅强调底）</div>
+      <div class="pv-dock">
+        <button class="ba-btn" data-act="edit"><span>编辑</span></button>
+        <button class="ba-btn" data-act="settings"><span>设置</span></button>
+        <button class="ba-btn" data-act="unlicensed"><span>未激活</span></button>
+      </div>
+    </div>
+    <div class="pv-col" style="width:auto">
+      <div class="pv-tag">已激活 · 该按钮自动隐藏</div>
+      <div class="pv-dock">
+        <button class="ba-btn" data-act="edit"><span>编辑</span></button>
+        <button class="ba-btn" data-act="settings"><span>设置</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pv-col">
+    <div class="pv-tag">未激活 · 浅色</div>
+    <div class="pv-sheet">
+      <div class="lic-card" style="background:#f6f6f9;border-color:rgba(0,0,0,.06)">
+        <div class="lic-head">
+          <div class="lic-title">解锁 Pro 专业版</div>
+          <span class="lic-badge">未激活</span>
+        </div>
+        <div class="lic-desc">微信赞赏后联系作者获取激活码，激活一次绑定本机永久有效。</div>
+        <div class="pro-input-row lic-input-row">
+          <input class="lic-input" type="text" placeholder="请通过赞赏，联系作者获取激活码" />
+          <button type="button" class="pro-btn lic-activate">激活</button>
+        </div>
+        <div class="pro-msg lic-msg"></div>
+        <div class="qr-grid">
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-pay.png" alt="收款码" /></div>
+            <div class="qr-label">赞赏</div>
+          </div>
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-group.png" alt="入群码" /></div>
+            <div class="qr-label">入群</div>
+          </div>
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-author.png" alt="作者码" /></div>
+            <div class="qr-label">作者</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="pv-col">
+    <div class="pv-tag">已激活 · 浅色</div>
+    <div class="pv-sheet">
+      <div class="lic-card" style="background:#f6f6f9;border-color:rgba(0,0,0,.06)">
+        <div class="lic-head">
+          <div class="lic-title">解锁 Pro 专业版</div>
+          <span class="lic-badge pro">已激活</span>
+        </div>
+        <div class="lic-desc">已激活，感谢支持。可扫码赞赏、加入群聊或直接联系作者。</div>
+        <div class="pro-input-row lic-input-row is-gone">
+          <input class="lic-input" type="text" placeholder="请通过赞赏，联系作者获取激活码" />
+          <button type="button" class="pro-btn lic-activate">激活</button>
+        </div>
+        <div class="pro-msg lic-msg"></div>
+        <div class="qr-grid">
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-pay.png" alt="收款码" /></div>
+            <div class="qr-label">激活</div>
+          </div>
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-group.png" alt="入群码" /></div>
+            <div class="qr-label">入群</div>
+          </div>
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-author.png" alt="作者码" /></div>
+            <div class="qr-label">作者</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="pv-col">
+    <div class="pv-tag">已激活 · 深色</div>
+    <div class="pv-sheet dark">
+      <div class="lic-card" style="background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.08)">
+        <div class="lic-head">
+          <div class="lic-title">解锁 Pro 专业版</div>
+          <span class="lic-badge pro">已激活</span>
+        </div>
+        <div class="lic-desc">已激活，感谢支持。可扫码赞赏、加入群聊或直接联系作者。</div>
+        <div class="pro-input-row lic-input-row is-gone">
+          <input class="lic-input" type="text" placeholder="请通过赞赏，联系作者获取激活码" />
+          <button type="button" class="pro-btn lic-activate">激活</button>
+        </div>
+        <div class="qr-grid">
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-pay.png" alt="收款码" /></div>
+            <div class="qr-label">激活</div>
+          </div>
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-group.png" alt="入群码" /></div>
+            <div class="qr-label">入群</div>
+          </div>
+          <div class="qr-item">
+            <div class="qr-card"><img class="qr-img" src="../src/MinusOne/WebUI/assets/qr-author.png" alt="作者码" /></div>
+            <div class="qr-label">作者</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</body>
+</html>
