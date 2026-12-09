@@ -211,7 +211,8 @@ if ($giteeToken) {
     try {
         $gtRelease = $null
         try {
-            $gtRelease = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/tags/$tag?access_token=$([Uri]::EscapeDataString($giteeToken))"
+            $allGtRels = @(Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases?per_page=30&direction=desc&access_token=$([Uri]::EscapeDataString($giteeToken))")
+            $gtRelease = $allGtRels | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
         } catch { }
 
         if ($gtRelease -and $gtRelease.id) {
