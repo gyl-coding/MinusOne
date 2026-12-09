@@ -5,7 +5,7 @@ const PAD = 22;
 const ACT_H = 40;
 const ACT_GAP = 14;
 const MIN_COLS = 2;
-const FREE_MAX_COLS = 4;
+const FREE_MAX_COLS = 3;
 const HARD_MAX_COLS = 64;
 
 const SIZE_SPANS = {
@@ -323,6 +323,13 @@ window.chrome?.webview?.addEventListener("message", ev => {
 
     case "weatherCities":
       mounted.forEach(ctrl => ctrl.onCityResults?.(msg.query || "", msg.cities || []));
+      break;
+
+    case "screenMetrics":
+      if (typeof msg.maxScreenColumns === "number" && msg.maxScreenColumns >= MIN_COLS) {
+        state.maxScreenColumns = msg.maxScreenColumns;
+        syncAppearanceAndControls();
+      }
       break;
   }
 });
@@ -1415,6 +1422,43 @@ function applyWallpaper(w) {
   });
 }
 
+let colHintTimer = null;
+
+function showColProPrompt(targetCols) {
+  const hint = document.getElementById("colProHint");
+  if (hint) {
+    hint.textContent = `${targetCols} 列需开通 Pro 专业版`;
+    hint.classList.add("show");
+    if (colHintTimer) clearTimeout(colHintTimer);
+    colHintTimer = setTimeout(() => hint.classList.remove("show"), 3200);
+  }
+  document.getElementById("settingsLicHost")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function renderColumnSegments() {
+  const segCols = document.getElementById("segCols");
+  if (!segCols) return;
+  const isPro = !!state.license?.isPro;
+  const maxScreen = Math.max(4, getScreenMaxCols());
+
+  segCols.innerHTML = "";
+  for (let c = MIN_COLS; c <= maxScreen; c++) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.cols = String(c);
+    btn.textContent = String(c);
+    const locked = !isPro && c > FREE_MAX_COLS;
+    if (c === state.settings.columns) btn.classList.add("on");
+    if (locked) {
+      btn.classList.add("locked");
+      btn.title = `${c} 列需开通 Pro 专业版`;
+    } else {
+      btn.title = `切换为 ${c} 列`;
+    }
+    segCols.appendChild(btn);
+  }
+}
+
 function syncAppearanceAndControls() {
   document.body.dataset.theme = state.effectiveTheme;
   document.body.dataset.transparent = state.settings.transparentBackground ? "1" : "0";
@@ -1437,14 +1481,19 @@ function syncAppearanceAndControls() {
   if (resizeGrip) {
     resizeGrip.title = isPro
       ? "左右拖动调整列数（按小组件整数倍扩展）"
-      : `左右拖动调整列数（未激活最多 ${FREE_MAX_COLS} 列）`;
+      : `左右拖动调整列数（非 Pro 最多 ${FREE_MAX_COLS} 列）`;
   }
   const maxCols = getMaxAllowedCols();
   if (state.settings.columns > maxCols) {
     state.settings.columns = maxCols;
     postHost({ type: "setColumns", cols: maxCols });
+    layout();
   }
 
+  renderColumnSegments();
+  if (isPro) {
+    document.getElementById("colProHint")?.classList.remove("show");
+  }
   syncLicenseCards();
 }
 
@@ -1515,9 +1564,10 @@ window.addEventListener("pointermove", e => {
   const maxCols = getMaxAllowedCols();
   const snapped = Math.max(MIN_COLS, Math.min(maxCols, rawCols));
   const hitFreeCap = !state.license?.isPro && rawCols > FREE_MAX_COLS;
-  resizeTip.textContent = hitFreeCap ? `${snapped} 列 · 激活后可继续扩展` : `${snapped} 列`;
+  resizeTip.textContent = hitFreeCap ? `${snapped} 列 · 开通 Pro 可继续扩展` : `${snapped} 列`;
   if (snapped !== state.settings.columns) {
     state.settings.columns = snapped;
+    renderColumnSegments();
     postHost({ type: "setColumns", cols: snapped });
     layout();
   }
@@ -1549,6 +1599,26 @@ document.getElementById("segTheme").addEventListener("click", e => {
   state.settings.theme = btn.dataset.themeMode;
   postHost({ type: "setTheme", mode: state.settings.theme });
   syncAppearanceAndControls();
+});
+
+document.getElementById("segCols")?.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-cols]");
+  if (!btn) return;
+  const cols = Number(btn.dataset.cols);
+  if (!Number.isFinite(cols) || cols < MIN_COLS) return;
+
+  if (!state.license?.isPro && cols > FREE_MAX_COLS) {
+    showColProPrompt(cols);
+    return;
+  }
+
+  document.getElementById("colProHint")?.classList.remove("show");
+  if (state.settings.columns !== cols) {
+    state.settings.columns = cols;
+    renderColumnSegments();
+    postHost({ type: "setColumns", cols });
+    layout();
+  }
 });
 
 document.querySelectorAll(".sw-row[data-bool]").forEach(row => {

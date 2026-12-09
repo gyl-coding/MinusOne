@@ -205,31 +205,52 @@ if ($giteeToken) {
             $gtRelease = Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/tags/$tag?access_token=$([Uri]::EscapeDataString($giteeToken))"
         } catch { }
 
-        if (-not $gtRelease) {
+        if ($gtRelease) {
+            $gtPatch = @{
+                access_token     = $giteeToken
+                tag_name         = $tag
+                name             = "MinusOne $tag"
+                body             = $ReleaseNotes
+            }
+            $gtRelease = Invoke-RestMethod -Method Patch -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)" -Body $gtPatch
+        } else {
             $gtBody = @{
                 access_token     = $giteeToken
                 tag_name         = $tag
                 name             = "MinusOne $tag"
                 body             = $ReleaseNotes
-                target_commitish = "main"
+                target_commitish = "master"
             }
             $gtRelease = Invoke-RestMethod -Method Post -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases" -Body $gtBody
         }
+
+        $existingFiles = @()
+        try {
+            $existingFiles = @(Invoke-RestMethod -Method Get -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files?access_token=$([Uri]::EscapeDataString($giteeToken))")
+        } catch { }
 
         Add-Type -AssemblyName System.Net.Http
         $http = New-Object System.Net.Http.HttpClient
         $http.Timeout = [TimeSpan]::FromMinutes(5)
         try {
             foreach ($assetPath in @($setupExe, $zipFile)) {
+                $leaf = Split-Path $assetPath -Leaf
+                foreach ($ef in $existingFiles) {
+                    if ($ef.name -eq $leaf -and $ef.id) {
+                        try {
+                            Invoke-RestMethod -Method Delete -Uri "https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files/$($ef.id)?access_token=$([Uri]::EscapeDataString($giteeToken))" | Out-Null
+                        } catch { }
+                    }
+                }
                 $form = New-Object System.Net.Http.MultipartFormDataContent
                 $form.Add((New-Object System.Net.Http.StringContent($giteeToken)), "access_token")
                 $fs = [System.IO.File]::OpenRead($assetPath)
                 try {
                     $sc = New-Object System.Net.Http.StreamContent($fs)
-                    $form.Add($sc, "file", (Split-Path $assetPath -Leaf))
+                    $form.Add($sc, "file", $leaf)
                     $resp = $http.PostAsync("https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/$($gtRelease.id)/attach_files", $form).GetAwaiter().GetResult()
                     if ($resp.IsSuccessStatusCode) {
-                        Write-Host ("    + Gitee Release 附件已上传: {0}" -f (Split-Path $assetPath -Leaf)) -ForegroundColor Green
+                        Write-Host ("    + Gitee Release 附件已上传: {0}" -f $leaf) -ForegroundColor Green
                     }
                 } finally {
                     $fs.Dispose()

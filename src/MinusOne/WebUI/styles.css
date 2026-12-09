@@ -1584,6 +1584,35 @@ body:not([data-license="pro"]) .ba-btn[data-act="unlicensed"]{
 .seg button:hover{ color: var(--text); }
 .seg button.on{ background: var(--ctl-on); color: var(--ctl-on-txt); font-weight: 620; }
 
+/* 设置页：组件列选择器（2, 3, 4 ... N，非 Pro 用户 4~N 置灰，点击提示需开通 Pro） */
+.seg-cols{
+  flex-wrap: wrap;
+}
+.seg-cols button{
+  min-width: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.seg-cols button.locked{
+  color: var(--text-3);
+  opacity: .42;
+  cursor: not-allowed;
+}
+.seg-cols button.locked:hover{
+  color: var(--text-3);
+}
+.col-pro-hint{
+  font-size: 10px;
+  font-weight: 560;
+  color: var(--accent);
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity .18s ease, transform .18s ease;
+}
+.col-pro-hint.show{
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .sw-row{
   display: flex;
   align-items: center;

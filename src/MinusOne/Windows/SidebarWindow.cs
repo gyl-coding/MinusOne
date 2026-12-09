@@ -210,6 +210,11 @@ public sealed class SidebarWindow : Window
         else if (msg == Win32Interop.WM_DWMCOMPOSITIONCHANGED || msg == Win32Interop.WM_DISPLAYCHANGE)
         {
             ApplyBackdrop();
+            if (msg == Win32Interop.WM_DISPLAYCHANGE)
+            {
+                int screenMax = WidgetGridEngine.CalculateMaxColumnsForScreen(SystemParameters.WorkArea.Width);
+                PostToWeb(new { type = "screenMetrics", maxScreenColumns = screenMax });
+            }
         }
         return IntPtr.Zero;
     }

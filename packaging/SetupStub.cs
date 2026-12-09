@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -31,6 +32,7 @@ namespace MinusOneSetup
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\MinusOne");
 
             bool silent = false;
+            string previewPng = null;
             string targetDir = defaultDir;
             foreach (string a in args)
             {
@@ -43,6 +45,33 @@ namespace MinusOneSetup
                 {
                     targetDir = a.Substring(6).Trim('"');
                 }
+                else if (a.StartsWith("--preview-ui=", StringComparison.OrdinalIgnoreCase))
+                {
+                    previewPng = a.Substring(13).Trim('"');
+                }
+            }
+
+            if (!string.IsNullOrEmpty(previewPng))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var form = new SetupForm(defaultDir))
+                {
+                    form.ShowInTaskbar = false;
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-4000, -4000);
+                    form.Show();
+                    form.Refresh();
+                    using (var bmp = new Bitmap(form.Width, form.Height))
+                    {
+                        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        string dir = Path.GetDirectoryName(previewPng);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        bmp.Save(previewPng, ImageFormat.Png);
+                    }
+                    form.Close();
+                }
+                return 0;
             }
 
             if (silent)
@@ -221,6 +250,7 @@ namespace MinusOneSetup
 
     internal sealed class SetupForm : Form
     {
+        private readonly float _dpiScale;
         private readonly TextBox _dirBox;
         private readonly CheckBox _chkDesktop;
         private readonly CheckBox _chkLaunch;
@@ -228,16 +258,28 @@ namespace MinusOneSetup
         private readonly Button _btnBrowse;
         private readonly Label _lblStatus;
 
+        private int S(int px96)
+        {
+            return (int)Math.Round(px96 * _dpiScale);
+        }
+
         public SetupForm(string defaultDir)
         {
+            using (Graphics g = CreateGraphics())
+            {
+                _dpiScale = Math.Max(1.0f, g.DpiX / 96.0f);
+            }
+
+            SuspendLayout();
+
+            AutoScaleMode = AutoScaleMode.None;
             Text = "MinusOne 灵动负一屏 v" + InstallerCore.AppVersion + " 安装向导";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(247, 248, 251);
-            Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular);
-            ClientSize = new Size(470, 275);
+            Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
 
             try
             {
@@ -245,45 +287,89 @@ namespace MinusOneSetup
             }
             catch { }
 
+            int clientW = S(496);
+            int padX = S(26);
+            int padY = S(22);
+            int innerW = clientW - padX * 2;
+
+            var root = new TableLayoutPanel
+            {
+                ColumnCount = 1,
+                RowCount = 6,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Location = new Point(0, 0),
+                Width = clientW,
+                MinimumSize = new Size(clientW, 0),
+                MaximumSize = new Size(clientW, 0),
+                Padding = new Padding(padX, padY, padX, padY),
+                BackColor = Color.Transparent
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int i = 0; i < 6; i++)
+            {
+                root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            }
+
             var lblTitle = new Label
             {
                 Text = "MinusOne 灵动负一屏",
-                Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold),
+                Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold, GraphicsUnit.Point),
                 ForeColor = Color.FromArgb(24, 26, 32),
                 AutoSize = true,
-                Location = new Point(24, 20)
+                Margin = new Padding(0, 0, 0, S(6))
             };
 
             var lblSub = new Label
             {
-                Text = "轻量级毛玻璃桌面小组件负一屏 · 免管理员权限 · 配置保存在安装目录 Data\\",
-                Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular),
-                ForeColor = Color.FromArgb(108, 114, 128),
+                Text = "轻量级毛玻璃桌面小组件负一屏 · 免管理员权限 · 配置与数据保存在安装目录",
+                Font = new Font("Microsoft YaHei UI", 8.8F, FontStyle.Regular, GraphicsUnit.Point),
+                ForeColor = Color.FromArgb(104, 110, 124),
                 AutoSize = true,
-                Location = new Point(26, 52)
+                MaximumSize = new Size(innerW, 0),
+                Margin = new Padding(0, 0, 0, S(16))
             };
 
             var lblDir = new Label
             {
                 Text = "安装位置：",
+                Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point),
+                ForeColor = Color.FromArgb(42, 45, 54),
                 AutoSize = true,
-                ForeColor = Color.FromArgb(45, 48, 56),
-                Location = new Point(26, 88)
+                Margin = new Padding(0, 0, 0, S(6))
             };
+
+            var dirRow = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Width = innerW,
+                MinimumSize = new Size(innerW, 0),
+                Margin = new Padding(0, 0, 0, S(14))
+            };
+            dirRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            dirRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            dirRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             _dirBox = new TextBox
             {
                 Text = defaultDir,
-                Location = new Point(26, 112),
-                Size = new Size(336, 27)
+                Dock = DockStyle.Fill,
+                Anchor = AnchorStyles.Left | AnchorStyles.Right,
+                Margin = new Padding(0, S(2), S(10), S(2))
             };
 
+            int browseH = Math.Max(S(30), _dirBox.PreferredHeight + S(4));
             _btnBrowse = new Button
             {
                 Text = "浏览...",
-                Location = new Point(370, 110),
-                Size = new Size(74, 28),
-                FlatStyle = FlatStyle.System
+                AutoSize = false,
+                Size = new Size(S(82), browseH),
+                Margin = new Padding(0),
+                FlatStyle = FlatStyle.System,
+                Cursor = Cursors.Hand
             };
             _btnBrowse.Click += (_, __) =>
             {
@@ -298,48 +384,97 @@ namespace MinusOneSetup
                     }
                 }
             };
+            dirRow.Controls.Add(_dirBox, 0, 0);
+            dirRow.Controls.Add(_btnBrowse, 1, 0);
+
+            var chkFlow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Width = innerW,
+                MaximumSize = new Size(innerW, 0),
+                Margin = new Padding(0, 0, 0, S(16))
+            };
 
             _chkDesktop = new CheckBox
             {
                 Text = "创建桌面快捷方式",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(26, 152)
+                Margin = new Padding(0, 0, S(26), S(4))
             };
 
             _chkLaunch = new CheckBox
             {
-                Text = "安装完成后立即启动 MinusOne",
+                Text = "安装完成后立即启动",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(200, 152)
+                Margin = new Padding(0, 0, 0, S(4))
             };
+            chkFlow.Controls.Add(_chkDesktop);
+            chkFlow.Controls.Add(_chkLaunch);
+
+            var footRow = new TableLayoutPanel
+            {
+                ColumnCount = 2,
+                RowCount = 1,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Width = innerW,
+                MinimumSize = new Size(innerW, 0),
+                Margin = new Padding(0, S(4), 0, 0)
+            };
+            footRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            footRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            int btnW = S(132);
+            int btnH = S(38);
 
             _lblStatus = new Label
             {
-                Text = "点击「立即安装」即可一键完成部署（升级安装会自动保留原有配置与激活状态）。",
-                Font = new Font("Microsoft YaHei UI", 8.5F),
-                ForeColor = Color.FromArgb(95, 102, 118),
-                AutoSize = false,
-                Location = new Point(26, 186),
-                Size = new Size(418, 22)
+                Text = "点击「立即安装」即可一键完成部署（升级安装自动保留原有配置）。",
+                Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
+                ForeColor = Color.FromArgb(98, 105, 120),
+                AutoSize = true,
+                MaximumSize = new Size(innerW - btnW - S(14), 0),
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 0, S(12), 0)
             };
 
             _btnInstall = new Button
             {
                 Text = "立即安装",
-                Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold),
+                Font = new Font("Microsoft YaHei UI", 10F, FontStyle.Bold, GraphicsUnit.Point),
                 BackColor = Color.FromArgb(10, 132, 255),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Location = new Point(316, 218),
-                Size = new Size(128, 36),
+                AutoSize = false,
+                Size = new Size(btnW, btnH),
+                Anchor = AnchorStyles.Right,
+                Margin = new Padding(0),
                 Cursor = Cursors.Hand
             };
             _btnInstall.FlatAppearance.BorderSize = 0;
             _btnInstall.Click += async (_, __) => await RunInstallAsync();
 
-            Controls.AddRange(new Control[] { lblTitle, lblSub, lblDir, _dirBox, _btnBrowse, _chkDesktop, _chkLaunch, _lblStatus, _btnInstall });
+            footRow.Controls.Add(_lblStatus, 0, 0);
+            footRow.Controls.Add(_btnInstall, 1, 0);
+
+            root.Controls.Add(lblTitle, 0, 0);
+            root.Controls.Add(lblSub, 0, 1);
+            root.Controls.Add(lblDir, 0, 2);
+            root.Controls.Add(dirRow, 0, 3);
+            root.Controls.Add(chkFlow, 0, 4);
+            root.Controls.Add(footRow, 0, 5);
+
+            Controls.Add(root);
+            ResumeLayout(true);
+            PerformLayout();
+
+            ClientSize = new Size(clientW, root.PreferredSize.Height);
         }
 
         private async Task RunInstallAsync()

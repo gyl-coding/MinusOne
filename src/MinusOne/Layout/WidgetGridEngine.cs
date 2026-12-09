@@ -31,7 +31,7 @@ public static class WidgetGridEngine
     public const double HalfRowUnit = (Unit - Gap) / 2.0; // 66.0 DIP
     public const double Pad = 22.0;
     public const int MinCols = 2;
-    public const int FreeMaxCols = 4;
+    public const int FreeMaxCols = 3;
     public const int MaxCols = 64; // 安全上界；实际最大列数由屏幕工作区宽度按组件整数倍动态计算
 
     public static int CalculateMaxColumnsForScreen(double availableWorkAreaWidthDip)
