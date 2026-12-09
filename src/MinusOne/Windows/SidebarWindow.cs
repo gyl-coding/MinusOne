@@ -506,8 +506,18 @@ public sealed class SidebarWindow : Window
                                 break;
                             case "widgetTransparent":
                                 _settings.WidgetTransparent = val;
+                                _settings.WidgetTransparency = val ? Math.Max(1, _settings.WidgetTransparency == 0 ? 50 : _settings.WidgetTransparency) : 0;
                                 break;
                         }
+                        SaveSettings();
+                    }
+                    break;
+
+                case "setWidgetTransparency":
+                    if (root.TryGetProperty("value", out var wtProp) && wtProp.TryGetInt32(out int wtVal))
+                    {
+                        _settings.WidgetTransparency = Math.Clamp(wtVal, 0, 100);
+                        _settings.WidgetTransparent = _settings.WidgetTransparency > 0;
                         SaveSettings();
                     }
                     break;

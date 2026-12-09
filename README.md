@@ -1,48 +1,151 @@
-# MinusOne · 灵动负一屏
+<div align="center">
+  <img src="docs/assets/logo.svg" width="92" height="92" alt="MinusOne">
 
-面向 Windows 10 / 11 的轻量级毛玻璃桌面小组件负一屏应用。免管理员权限、零内核驱动、零全局钩子，常驻桌面低占用，全屏办公/娱乐时鼠标移至屏幕右边缘即可丝滑唤出。
+  <h1>MinusOne · 灵动负一屏</h1>
 
----
+  <p>Windows 桌面最右边的一块玻璃：时钟、天气、系统占用、正在播放、待办，一屏都在。<br>
+  鼠标扫到屏幕右边缘就滑出来，移开就自己收起。</p>
 
-## 一键下载安装（Windows x64）
+  <p>
+    <a href="https://gitee.com/gyl_coding/minus-one/releases">下载安装</a>
+    ·
+    <a href="https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe">免登录直连 .exe</a>
+    ·
+    <a href="https://github.com/gyl-coding/MinusOne/releases/latest">GitHub Releases</a>
+    ·
+    <a href="https://github.com/gyl-coding/MinusOne/issues">反馈问题</a>
+    ·
+    <a href="#用户交流群">用户交流群</a>
+    ·
+    <a href="AGENT.md">开发文档</a>
+  </p>
 
-- **国内用户 / 小白一键安装（Gitee 发行版 & 免登录直连）**：
-  - [前往 Gitee 发行版（Releases）下载 `.exe` 安装版或 `.zip` 便携版](https://gitee.com/gyl_coding/minus-one/releases)
-  - [免登录直连下载 `MinusOne-Setup-win-x64.exe`](https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe)（双击即可自动完成安装、创建快捷方式并启动）
-  - Gitee 仓库主页：<https://gitee.com/gyl_coding/minus-one>
-- **国际用户 / 开发者（GitHub Releases）**：
-  - [前往 GitHub Releases 下载 `.exe` 安装版或 `.zip` 绿色便携版](https://github.com/gyl-coding/MinusOne/releases/latest)
-  - GitHub 仓库主页：<https://github.com/gyl-coding/MinusOne>
+  <p>
+    <img alt="Version" src="https://img.shields.io/github/v/release/gyl-coding/MinusOne?label=version">
+    <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4">
+    <img alt=".NET" src="https://img.shields.io/badge/.NET-8-512BD4">
+    <img alt="WebView2" src="https://img.shields.io/badge/UI-WebView2%20glass-2E7DF6">
+    <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-blue">
+    <img alt="Gitee" src="https://img.shields.io/badge/mirror-Gitee-C71D23">
+  </p>
 
-> 运行环境：Windows 10 (19041+) / Windows 11 x64。若电脑尚未安装 Microsoft .NET 8 桌面运行库，安装程序会自动提示并一键代为下载安装。
+  <a href="docs/assets/hero.webp">
+    <img src="docs/assets/hero.webp" width="820" alt="MinusOne 在 Windows 桌面右侧：时钟、天气、系统占用、正在播放、电量、回忆相册与快捷开关小组件">
+  </a>
 
----
+  <p>如果它帮你少按了几次 <code>Win + D</code>，欢迎点个 ⭐ <b>Star</b>。</p>
+</div>
 
-## 核心特性
+## 这是什么
 
-- **双模式同窗灵动切换**：
-  - **桌面始终显示**：嵌入桌面图标层（`Win + D` 显示桌面不隐藏），非全屏时稳固常驻桌面；
-  - **全屏右侧滑动**：使用全屏/最大化应用时，鼠标轻触屏幕最右侧边缘即可丝滑滑出，移开自动收起；
-  - **游戏模式**：自动识别真实全屏游戏并静默免打扰，普通全屏软件（浏览器、IDE、播放器）正常唤出。
-- **精细毛玻璃与深浅色自适应**：支持跟随系统深色/浅色主题、透明底板与小组件毛玻璃卡片，在纯白背景应用上方自动切换高对比度珍珠白材质。
-- **丰富内置组件与按需 Web 插件**：
-  - 内置：**时钟**、**天气**（支持点击城市名实时搜城、逐时预报、5 日温度区间条）、**系统占用**（CPU / 内存 / 实时上下行网速）、**日历**、**电量**、**专注计时**、**随手记**；
-  - 插件（未放置零后台内存/CPU 占用）：**快捷启动**、**回忆相册**、**快捷开关**、**提醒事项**、**正在播放**（联动 Windows 系统媒体控制）。
-- **四档尺寸与自由列宽扩展**：每个组件均支持 **细 / 小 / 中 / 大** 四种规格；支持在设置页或编辑模式左侧拉条按小组件整数倍调整列宽（非 Pro 支持 2~3 列，激活 Pro 后可根据屏幕尺寸自由扩展至 4~N 列）。
-- **纯净便携存储**：配置、便签与插件默认全部保存在 `<安装目录>\Data\` 与 `<安装目录>\Plugins\`，不向系统盘散落垃圾文件。
+MinusOne 是一条常驻在 Windows 桌面右侧的负一屏。它不抢窗口、不开一堆小面板，收起时你几乎感觉不到它在；要用的时候鼠标撞一下屏幕右边缘，玻璃面板就滑出来，移开自动缩回去。
 
----
+免管理员权限、零内核驱动、零全局键鼠钩子，所有小组件跑在同一个容器里，收起后不再刷新——所以它敢一直开着。
 
-## 本地构建与打包
+<details>
+<summary><b>为什么做它</b></summary>
 
-需要安装 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)：
+桌面上真正缺的不是又一个窗口，而是一块「抬眼就能看到」的地方：几点了、今天几号、CPU 和网速怎么样、这首歌叫什么、接下来要做什么。
+
+Windows 的桌面小组件要联网、要微软账号、还会自己弹出来；第三方工具动辄常驻几百兆。于是做了一个足够轻、数据全在本地、只在你想看的时候出现的东西——放在屏幕最右侧，用完就消失。
+
+</details>
+
+## 它有三个身份
+
+同一个面板，按你当前在干什么自动切换。
+
+| 场景 | 行为 |
+| --- | --- |
+| 平时用电脑 | 嵌在桌面图标层，`Win + D` 显示桌面也不会被盖住，眼睛扫一眼就够 |
+| 全屏 / 最大化的软件 | 鼠标移到屏幕最右边缘滑出，移开自动收起，`Alt + Tab` 都不用按 |
+| 全屏游戏 | 自动识别真实全屏游戏，静默不打扰；浏览器、IDE、播放器这类普通全屏照常唤出 |
+
+也可以在设置里把它固定住：**浮动**（跟着鼠标）、**固定**（贴边不动）、**置顶**（盖在所有窗口上）。
+
+## 一屏放得下的日常
+
+七个内置组件，加上五个按需加载的插件，都能放在同一块面板上。
+
+**内置**：时钟 · 天气 · 系统占用 · 日历 · 电量 · 专注计时 · 随手记
+
+**插件**：快捷启动 · 回忆 · 提醒事项 · 快捷开关 · 正在播放
+
+天气可以点城市名当场搜城，带逐时预报和未来五天的温度区间条；系统占用只读普通权限的 Win32 接口，就能画出 CPU、内存和实时上下行网速；电量环形显示余量，顺手给出还能用多久；专注计时是标准番茄钟，左键开始暂停、右键重置。
+
+<p align="center">
+  <img src="docs/assets/d-weather.webp" width="252" alt="天气组件：城市、当前温度、最高最低温">
+  <img src="docs/assets/d-sys.webp" width="252" alt="系统占用组件：CPU 与内存环形、实时网速">
+  <img src="docs/assets/d-music.webp" width="252" alt="正在播放组件：封面、进度、上一首下一首">
+</p>
+
+## 深色、浅色，还有透明
+
+跟随系统，或者自己在深色 / 浅色之间切。组件用不透明实色加半透明描边，背后是系统原生的 Acrylic 与 DWM 投影；开了「透明背景」，底板会完全消失，只剩卡片贴在壁纸上。
+
+<p align="center">
+  <img src="docs/assets/panel-dark.webp" width="330" alt="深色模式下的 MinusOne 面板">
+  <img src="docs/assets/panel-light.webp" width="330" alt="浅色模式下的 MinusOne 面板">
+</p>
+
+## 每个组件都能自己定尺寸
+
+四档规格：**细**（横向胶囊）、**小**、**中**、**大**。编辑模式下拖右下角就能换档，拖面板左边缘可以按整列吸附着改宽度。
+
+免费版最多 3 列，激活 Pro 后可以一直拉到这块屏幕能放下的最大列数。Pro 只加这一个上限，组件和插件都不做功能阉割。
+
+<p align="center"><img src="docs/assets/settings.webp" width="330" alt="MinusOne 设置面板：主题模式、透明背景、列参考线、面板固定方式、自动隐藏、游戏模式、开机自启"></p>
+
+## 不装就不占资源
+
+插件是纯 Web 插件（`plugin.json` + 一个 `widget.js`），不编译 DLL。没放到面板上的插件只读一次清单，**不加载、不执行**；面板收起时所有组件收到 `OnDeactivated()`，定时器和轮询全部停掉。
+
+所以放着不动，它就是一张图。
+
+## 下载安装
+
+1. 国内直连：[Gitee 发行版](https://gitee.com/gyl_coding/minus-one/releases)，或直接点 [MinusOne-Setup-win-x64.exe](https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe)（双击装好，自动建快捷方式并启动）。
+2. 国际 / 开发者：[GitHub Releases](https://github.com/gyl-coding/MinusOne/releases/latest)，提供安装版 `.exe` 与绿色便携版 `.zip`。
+3. 装好后面板就在屏幕右侧，鼠标扫到右边缘即可唤出。托盘图标左键单击开合面板，右键菜单里有编辑模式、设置与 Pro 激活、日志文件。
+4. 内置更新检查（1 小时 / 12 小时 / 1 天可选）：发现新版本会静默下载，点一下装好重启即可。
+
+开机自启默认是关的，想要的话在设置里自己勾。运行环境需要 Windows 10 (19041+) 或 Windows 11 x64；没装 .NET 8 桌面运行时的话，安装程序会提示并帮你下载。
+
+<details>
+<summary><b>装不上 / 打不开怎么办</b></summary>
+
+- **提示缺少 .NET 运行时**：装一次 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) 即可，安装器里也有代理下载按钮。
+- **点了没反应**：MinusOne 是单实例的，先看托盘有没有图标；托盘菜单里「打开日志文件」会直接定位到 `MinusOne.log`，最近的启动、插件加载、授权结果都在里面。
+- **面板不弹出**：全屏游戏会自动静默，可以先把「游戏模式」关掉试试；另外检查设置里的固定方式是不是被改成了「固定」。
+- **想彻底删掉**：卸载后数据还留在安装目录的 `Data\`、`Plugins\` 下，手动把整个目录删掉就干净了。
+
+</details>
+
+## 数据都在本地
+
+配置、便签、授权文件全部放在安装目录的 `Data\`，插件放在 `Plugins\`，不往系统盘散落。Pro 激活码是离线的 ECDSA 签名令牌，只在本机用 DPAPI 加密保存并绑定机器指纹，拷到别的电脑上解不开——也因此不需要联网验证。
+
+## 用户交流群
+
+用起来遇到问题、想提功能，欢迎到 [GitHub Issues](https://github.com/gyl-coding/MinusOne/issues) 或 [Gitee Issues](https://gitee.com/gyl_coding/minus-one/issues) 留言。微信群二维码还在整理，弄好会放在这里。
+
+<details>
+<summary><b>参与开发</b></summary>
+
+架构红线、插件开发规范、网格布局常量、构建打包与双仓发布流程，都写在 [AGENT.md](AGENT.md) 里。
 
 ```powershell
-# 调试运行
+# 调试运行（需要 .NET 8 SDK）
 dotnet run --project .\src\MinusOne\MinusOne.csproj
 
-# 一键发布打包（输出 dist\MinusOne\、绿色包 .zip 与独立一键安装程序 .exe）
+# 一键打包：dist\ 下的绿色包与一键安装程序
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\pack.ps1
 ```
 
-插件开发与完整架构规范请参见 [AGENT.md](AGENT.md)。
+新增组件一律按 Web 插件写：在 `plugins\<Name>Plugin\` 放 `plugin.json` 和 `widget.js`，导出 `mount(el, ctx)` 即可，不需要 `.csproj`。
+
+</details>
+
+## 许可
+
+[AGPL-3.0](LICENSE)。可以自由使用、修改、分发；如果你把它改成了网络服务，也需要开源你的改动。

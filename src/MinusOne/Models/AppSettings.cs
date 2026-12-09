@@ -44,8 +44,10 @@ public sealed class AppSettings
     // 默认与设计稿一致：无面板底板，卡片直接浮在桌面上（关闭则显示奶白玻璃底板）
     public bool TransparentBackground { get; set; } = true;
     public bool AutoHideOnMouseLeave { get; set; } = true;
-    /// <summary>小组件背景透明：卡片底色改为透明，直接透出桌面（与窗口底板透明是两件事）。</summary>
+    /// <summary>小组件背景透明（兼容旧布尔字段）：WidgetTransparency &gt; 0 时为 true。</summary>
     public bool WidgetTransparent { get; set; }
+    /// <summary>小组件透明背景百分比（0~100）：0 表示关闭透明（实色卡片），1~100 越大越透明。</summary>
+    public int WidgetTransparency { get; set; } = 0;
     /// <summary>天气小组件当前选中的城市 Location ID（默认上海 101020100）。</summary>
     public string WeatherLocationId { get; set; } = "101020100";
     public string WeatherCityName { get; set; } = "上海";
@@ -56,7 +58,7 @@ public sealed class AppSettings
 
     public static AppSettings CreateDefault() => new()
     {
-        ConfigVersion = 3,
+        ConfigVersion = 4,
         Columns = 3,
         Theme = ThemeMode.System,
         PinMode = PinMode.DesktopLayer,
@@ -67,6 +69,7 @@ public sealed class AppSettings
         TransparentBackground = true,
         AutoHideOnMouseLeave = true,
         WidgetTransparent = false,
+        WidgetTransparency = 0,
         UpdateCheckIntervalHours = 1,
         // Composition mirrors design/index.html (11 cards, 3-column layout)
         Widgets = new List<WidgetInstance>

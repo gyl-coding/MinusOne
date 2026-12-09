@@ -119,6 +119,19 @@ public partial class App : Application
             _storage.SaveSync("settings.json", _settings);
         }
 
+        // v4 迁移：旧版「小组件背景透明」开关迁移为 0~100「小组件透明背景」连续滑块（0 为关闭）
+        if (_settings.ConfigVersion < 4)
+        {
+            if (_settings.WidgetTransparency == 0 && _settings.WidgetTransparent)
+            {
+                _settings.WidgetTransparency = 50;
+            }
+            _settings.WidgetTransparency = Math.Clamp(_settings.WidgetTransparency, 0, 100);
+            _settings.WidgetTransparent = _settings.WidgetTransparency > 0;
+            _settings.ConfigVersion = 4;
+            _storage.SaveSync("settings.json", _settings);
+        }
+
         await _license.LoadAsync();
         int maxAllowedCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, SystemParameters.WorkArea.Width);
         _settings.Columns = Math.Clamp(_settings.Columns, WidgetGridEngine.MinCols, maxAllowedCols);

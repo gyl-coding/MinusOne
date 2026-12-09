@@ -132,13 +132,7 @@ body[data-widget-transparent="1"][data-over-app="1"][data-theme="light"]{
 
 /* 卡片内嵌壁纸模糊层（::before，仅直接位于桌面壁纸上方 data-over-app != "1" 时启用）：
    直接放进每个 .widget 内部，天然受卡片自身 border-radius (22px / Slim 26px) + overflow:hidden 裁剪，
-   滚动、拖拽、缩放时永远跟随卡片本体同步移动。 */
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget{
-  --widget-bg: #121217;
-}
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .widget{
-  --widget-bg: #ffffff;
-}
+   滚动、拖拽、缩放时永远跟随卡片本体同步移动，模糊强度随「小组件透明背景」滑块 0~100% 平滑过渡。 */
 body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget::before{
   --bleed: 48px;
   content: "";
@@ -153,12 +147,12 @@ body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][d
     calc(var(--wall-x, 0px) - var(--wx, 0px) + var(--bleed))
     calc(var(--wall-y, 0px) - var(--wy, 0px) + var(--scroll-y, 0px) + var(--bleed));
   filter: blur(26px) saturate(1.75) brightness(.92);
-  opacity: .54;
+  opacity: var(--wall-blur-op, .46);
 }
 body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .widget::before{
   /* 浅色模式下提亮并降低暗色壁纸混入比例，保证即使桌面是夜景深色壁纸，浅色卡片也保持通透干净的珍珠白而非灰黑 */
   filter: blur(28px) saturate(1.35) brightness(1.36);
-  opacity: .24;
+  opacity: var(--wall-blur-op, .22);
 }
 /* 非透明底板模式：底板是实色，加重玻璃着色保证对比度 */
 body[data-transparent="0"][data-widget-transparent="1"]{ --glass-bg: rgba(18,18,23,.72); }
@@ -1574,16 +1568,98 @@ body:not([data-license="pro"]) .ba-btn[data-act="unlicensed"]{
 
 .ctl-row{ margin-bottom: 13px; }
 .ctl-row:last-child{ margin-bottom: 0; }
+.ctl-row.ctl-after-sw{ margin-top: 9px; }
 .ctl-label{
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  gap: 8px;
   font-size: 10.5px;
   color: var(--text-3);
   letter-spacing: .3px;
   margin-bottom: 7px;
 }
-.ctl-label b{ color: var(--text); font-weight: 620; font-variant-numeric: tabular-nums; }
+.ctl-lbl-wrap{
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.ctl-label b{ color: var(--text); font-weight: 620; font-variant-numeric: tabular-nums; flex: none; }
+
+/* 设置页：滑动条（组件列 / 小组件透明背景） */
+.rng-wrap{
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.rng{
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+  margin: 0;
+}
+.rng::-webkit-slider-runnable-track{
+  height: 6px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent) 0%, var(--accent) var(--pct, 0%), var(--ctl-track) var(--pct, 0%), var(--ctl-track) 100%);
+}
+.rng.has-lock::-webkit-slider-runnable-track{
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent) var(--pct, 0%),
+    var(--ctl-track) var(--pct, 0%),
+    var(--ctl-track) var(--free-pct, 100%),
+    rgba(128,128,140,.10) var(--free-pct, 100%),
+    rgba(128,128,140,.10) 100%
+  );
+}
+.rng::-webkit-slider-thumb{
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: .5px solid rgba(0,0,0,.10);
+  box-shadow: 0 1.5px 4px rgba(0,0,0,.30);
+  transition: transform .14s var(--ease);
+}
+.rng::-webkit-slider-thumb:hover{
+  transform: scale(1.08);
+}
+.rng:active::-webkit-slider-thumb{
+  transform: scale(1.12);
+}
+.rng-marks{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+.rng-marks span{
+  font-size: 9.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  transition: color .14s ease, opacity .14s ease;
+}
+.rng-marks span:hover{ color: var(--text); }
+.rng-marks span.on{
+  color: var(--accent);
+  font-weight: 650;
+}
+.rng-marks span.locked{
+  opacity: .38;
+  cursor: not-allowed;
+}
 
 .seg{
   display: flex;
@@ -1608,22 +1684,7 @@ body:not([data-license="pro"]) .ba-btn[data-act="unlicensed"]{
 .seg button:hover{ color: var(--text); }
 .seg button.on{ background: var(--ctl-on); color: var(--ctl-on-txt); font-weight: 620; }
 
-/* 设置页：组件列选择器（2, 3, 4 ... N，非 Pro 用户 4~N 置灰，点击提示需开通 Pro） */
-.seg-cols{
-  flex-wrap: wrap;
-}
-.seg-cols button{
-  min-width: 28px;
-  font-variant-numeric: tabular-nums;
-}
-.seg-cols button.locked{
-  color: var(--text-3);
-  opacity: .42;
-  cursor: not-allowed;
-}
-.seg-cols button.locked:hover{
-  color: var(--text-3);
-}
+/* 设置页：组件列滑动条 Pro 提示文案 */
 .col-pro-hint{
   font-size: 10px;
   font-weight: 560;

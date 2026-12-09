@@ -37,6 +37,7 @@ const state = {
     autoHideOnMouseLeave: true,
     gameModeEnabled: true,
     widgetTransparent: false,
+    widgetTransparency: 0,
     weatherLocationId: "101020100",
     weatherCityName: "上海",
     weatherParentCity: "上海",
@@ -1523,27 +1524,89 @@ function showColProPrompt(targetCols) {
   document.getElementById("settingsLicHost")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
-function renderColumnSegments() {
-  const segCols = document.getElementById("segCols");
-  if (!segCols) return;
+function resolveWidgetTransparencyPct() {
+  if (typeof state.settings.widgetTransparency === "number" && Number.isFinite(state.settings.widgetTransparency)) {
+    return Math.max(0, Math.min(100, Math.round(state.settings.widgetTransparency)));
+  }
+  return state.settings.widgetTransparent ? 50 : 0;
+}
+
+function applyWidgetTransparency(rawPct) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(rawPct) || 0)));
+  const body = document.body;
+  const lbl = document.getElementById("lblWidgetTransVal");
+  const rng = document.getElementById("rngWidgetTrans");
+
+  if (lbl) lbl.textContent = pct === 0 ? "关" : `${pct}%`;
+  if (rng) {
+    if (Number(rng.value) !== pct) rng.value = String(pct);
+    rng.style.setProperty("--pct", `${pct}%`);
+  }
+
+  if (pct <= 0) {
+    body.dataset.widgetTransparent = "0";
+    body.style.removeProperty("--glass-bg");
+    body.style.removeProperty("--glass-sheen");
+    body.style.removeProperty("--wall-blur-op");
+    return;
+  }
+
+  body.dataset.widgetTransparent = "1";
+  const t = pct / 100;
+  const bgAlpha = +(1 - t).toFixed(3);
+  const isLight = state.effectiveTheme === "light";
+  const glassBg = isLight
+    ? `rgba(255, 255, 255, ${bgAlpha})`
+    : `rgba(30, 31, 37, ${bgAlpha})`;
+  const sheenScale = Math.sin(t * Math.PI) * 0.88 + t * 0.12;
+  const glassSheen = isLight
+    ? `linear-gradient(135deg, rgba(255,255,255,${+(0.58 * sheenScale).toFixed(3)}) 0%, rgba(255,255,255,${+(0.20 * sheenScale).toFixed(3)}) 30%, rgba(255,255,255,${+(0.08 * sheenScale).toFixed(3)}) 55%, rgba(255,255,255,${+(0.28 * sheenScale).toFixed(3)}) 100%)`
+    : `linear-gradient(135deg, rgba(255,255,255,${+(0.20 * sheenScale).toFixed(3)}) 0%, rgba(255,255,255,${+(0.05 * sheenScale).toFixed(3)}) 24%, rgba(255,255,255,0) 46%, rgba(255,255,255,0) 62%, rgba(255,255,255,${+(0.07 * sheenScale).toFixed(3)}) 86%, rgba(255,255,255,${+(0.14 * sheenScale).toFixed(3)}) 100%)`;
+  const blurOp = +(Math.sin(t * Math.PI) * (isLight ? 0.22 : 0.46)).toFixed(3);
+
+  body.style.setProperty("--glass-bg", glassBg);
+  body.style.setProperty("--glass-sheen", glassSheen);
+  body.style.setProperty("--wall-blur-op", String(blurOp));
+}
+
+function syncColumnSlider() {
+  const rngCols = document.getElementById("rngCols");
+  const lblVal = document.getElementById("lblColsVal");
+  const marksEl = document.getElementById("colsMarks");
   const isPro = !!state.license?.isPro;
   const maxScreen = Math.max(4, getScreenMaxCols());
+  const curCols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings.columns) || 3));
 
-  segCols.innerHTML = "";
-  for (let c = MIN_COLS; c <= maxScreen; c++) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.dataset.cols = String(c);
-    btn.textContent = String(c);
-    const locked = !isPro && c > FREE_MAX_COLS;
-    if (c === state.settings.columns) btn.classList.add("on");
-    if (locked) {
-      btn.classList.add("locked");
-      btn.title = `${c} 列需开通 Pro 专业版`;
-    } else {
-      btn.title = `切换为 ${c} 列`;
+  if (lblVal) lblVal.textContent = `${curCols} 列`;
+
+  if (rngCols) {
+    rngCols.min = String(MIN_COLS);
+    rngCols.max = String(maxScreen);
+    rngCols.value = String(curCols);
+    const span = Math.max(1, maxScreen - MIN_COLS);
+    const pct = ((curCols - MIN_COLS) / span) * 100;
+    const freePct = ((Math.min(FREE_MAX_COLS, maxScreen) - MIN_COLS) / span) * 100;
+    rngCols.style.setProperty("--pct", `${pct.toFixed(1)}%`);
+    rngCols.style.setProperty("--free-pct", `${freePct.toFixed(1)}%`);
+    rngCols.classList.toggle("has-lock", !isPro && maxScreen > FREE_MAX_COLS);
+  }
+
+  if (marksEl) {
+    marksEl.innerHTML = "";
+    for (let c = MIN_COLS; c <= maxScreen; c++) {
+      const sp = document.createElement("span");
+      sp.dataset.cols = String(c);
+      sp.textContent = String(c);
+      const locked = !isPro && c > FREE_MAX_COLS;
+      if (c === curCols) sp.classList.add("on");
+      if (locked) {
+        sp.classList.add("locked");
+        sp.title = `${c} 列需开通 Pro 专业版`;
+      } else {
+        sp.title = `切换为 ${c} 列`;
+      }
+      marksEl.appendChild(sp);
     }
-    segCols.appendChild(btn);
   }
 }
 
@@ -1632,18 +1695,20 @@ function syncUpdateControls() {
 function syncAppearanceAndControls() {
   document.body.dataset.theme = state.effectiveTheme;
   document.body.dataset.transparent = state.settings.transparentBackground ? "1" : "0";
-  document.body.dataset.widgetTransparent = state.settings.widgetTransparent ? "1" : "0";
+  const wtPct = resolveWidgetTransparencyPct();
+  state.settings.widgetTransparency = wtPct;
+  state.settings.widgetTransparent = wtPct > 0;
+  applyWidgetTransparency(wtPct);
 
   document.querySelectorAll("#segTheme button").forEach(b =>
     b.classList.toggle("on", b.dataset.themeMode.toLowerCase() === String(state.settings.theme).toLowerCase()));
 
   document.getElementById("swDesktopAlways")?.classList.toggle("on", !!state.settings.desktopAlwaysVisible);
   document.getElementById("swRightFloat")?.classList.toggle("on", !!state.settings.rightEdgeFloatEnabled);
-  document.getElementById("swTransparent").classList.toggle("on", !!state.settings.transparentBackground);
-  document.getElementById("swWidgetTransparent").classList.toggle("on", !!state.settings.widgetTransparent);
-  document.getElementById("swAutoHide").classList.toggle("on", !!state.settings.autoHideOnMouseLeave);
-  document.getElementById("swGameMode").classList.toggle("on", !!state.settings.gameModeEnabled);
-  document.getElementById("swStartup").classList.toggle("on", !!state.startupEnabled);
+  document.getElementById("swTransparent")?.classList.toggle("on", !!state.settings.transparentBackground);
+  document.getElementById("swAutoHide")?.classList.toggle("on", !!state.settings.autoHideOnMouseLeave);
+  document.getElementById("swGameMode")?.classList.toggle("on", !!state.settings.gameModeEnabled);
+  document.getElementById("swStartup")?.classList.toggle("on", !!state.startupEnabled);
 
   const isPro = !!state.license?.isPro;
   // 未激活入口只在免费版出现；CSS 依赖 body[data-license] 控制显隐
@@ -1660,7 +1725,7 @@ function syncAppearanceAndControls() {
     layout();
   }
 
-  renderColumnSegments();
+  syncColumnSlider();
   if (isPro) {
     document.getElementById("colProHint")?.classList.remove("show");
   }
@@ -1738,7 +1803,7 @@ window.addEventListener("pointermove", e => {
   resizeTip.textContent = hitFreeCap ? `${snapped} 列 · 开通 Pro 可继续扩展` : `${snapped} 列`;
   if (snapped !== state.settings.columns) {
     state.settings.columns = snapped;
-    renderColumnSegments();
+    syncColumnSlider();
     postHost({ type: "setColumns", cols: snapped });
     layout();
   }
@@ -1772,24 +1837,49 @@ document.getElementById("segTheme").addEventListener("click", e => {
   syncAppearanceAndControls();
 });
 
-document.getElementById("segCols")?.addEventListener("click", e => {
-  const btn = e.target.closest("button[data-cols]");
-  if (!btn) return;
-  const cols = Number(btn.dataset.cols);
+function trySelectColumns(cols) {
   if (!Number.isFinite(cols) || cols < MIN_COLS) return;
-
   if (!state.license?.isPro && cols > FREE_MAX_COLS) {
+    syncColumnSlider();
     showColProPrompt(cols);
     return;
   }
-
   document.getElementById("colProHint")?.classList.remove("show");
   if (state.settings.columns !== cols) {
     state.settings.columns = cols;
-    renderColumnSegments();
     postHost({ type: "setColumns", cols });
     layout();
   }
+  syncColumnSlider();
+}
+
+document.getElementById("rngCols")?.addEventListener("input", e => {
+  trySelectColumns(Number(e.currentTarget.value));
+});
+
+document.getElementById("colsMarks")?.addEventListener("click", e => {
+  const sp = e.target.closest("span[data-cols]");
+  if (!sp) return;
+  trySelectColumns(Number(sp.dataset.cols));
+});
+
+let wtPostTimer = null;
+document.getElementById("rngWidgetTrans")?.addEventListener("input", e => {
+  const val = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value) || 0)));
+  state.settings.widgetTransparency = val;
+  state.settings.widgetTransparent = val > 0;
+  applyWidgetTransparency(val);
+  if (wtPostTimer) clearTimeout(wtPostTimer);
+  wtPostTimer = setTimeout(() => {
+    wtPostTimer = null;
+    postHost({ type: "setWidgetTransparency", value: val });
+  }, 60);
+});
+
+document.getElementById("rngWidgetTrans")?.addEventListener("change", e => {
+  if (wtPostTimer) { clearTimeout(wtPostTimer); wtPostTimer = null; }
+  const val = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value) || 0)));
+  postHost({ type: "setWidgetTransparency", value: val });
 });
 
 document.querySelectorAll(".sw-row[data-bool]").forEach(row => {

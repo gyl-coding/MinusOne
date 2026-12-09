@@ -73,10 +73,16 @@
           </div>
           <div class="ctl-row" id="rowCols">
             <div class="ctl-label">
-              <span>组件列</span>
-              <span class="col-pro-hint" id="colProHint"></span>
+              <span class="ctl-lbl-wrap">
+                <span>组件列</span>
+                <span class="col-pro-hint" id="colProHint"></span>
+              </span>
+              <b id="lblColsVal">3 列</b>
             </div>
-            <div class="seg seg-cols" id="segCols"></div>
+            <div class="rng-wrap">
+              <input type="range" class="rng" id="rngCols" min="2" max="8" step="1" value="3" />
+              <div class="rng-marks" id="colsMarks"></div>
+            </div>
           </div>
           <div class="sw-row" data-bool="transparentBackground">
             <div>
@@ -85,12 +91,14 @@
             </div>
             <div class="sw" id="swTransparent"></div>
           </div>
-          <div class="sw-row" data-bool="widgetTransparent">
-            <div>
-              <div class="sw-title">小组件背景透明</div>
-              <div class="sw-sub">组件背景改为透明，直接透出桌面</div>
+          <div class="ctl-row ctl-after-sw" id="rowWidgetTrans">
+            <div class="ctl-label">
+              <span>小组件透明背景</span>
+              <b id="lblWidgetTransVal">关</b>
             </div>
-            <div class="sw" id="swWidgetTransparent"></div>
+            <div class="rng-wrap">
+              <input type="range" class="rng" id="rngWidgetTrans" min="0" max="100" step="1" value="0" />
+            </div>
           </div>
         </section>
 

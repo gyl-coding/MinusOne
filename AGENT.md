@@ -111,7 +111,7 @@
   - 最小单元 `Unit = 148`，半行单元 `HalfRowUnit = 66`
   - 组件间距 `Gap = 16`
   - 面板内边距 `Pad = 22`（与 `design/index.html` 的 `--pad` 一致）
-  - 支持列数：最小 `2` 列；**非 Pro 用户仅 `2, 3` 列可选（`4~N` 列置灰，点击提示需开通 Pro）**，**激活 Pro 后支持 `2~N` 列自由选择或按小组件整数倍向左拖动扩展**（`N` 根据当前屏幕分辨率与缩放尺寸自动计算最大可显示列数）
+  - 支持列数：最小 `2` 列（设置页「组件列」采用滑动条调节）；**非 Pro 用户仅 `2, 3` 列可选（滑向或点击 `4~N` 列自动回弹至 `3` 列并提示需开通 Pro）**，**激活 Pro 后支持 `2~N` 列自由滑动选择或按小组件整数倍向左拖动扩展**（`N` 根据当前屏幕分辨率与缩放尺寸自动计算最大可显示列数）
   - 宽度公式：`Width = Cols × 148 + (Cols - 1) × 16 + 2 × 22`（2列356 / 3列520 / 4列684 / 5列848 / ...）
 - **组件尺寸**：`Slim`（横向胶囊 `148×66`，两个胶囊垂直堆叠 = 1 个 `Small`）、`Small (148×148)`、`Medium (312×148)`、`Large (312×312)`。
 - **材质与主题（不透明实色 + 系统 Acrylic 外壳）**：
@@ -119,7 +119,7 @@
   - 面板底板（窗口背景）：非透明模式为不透明实色（深 `#15161a` / 浅 `#f2f3f7`）+ 系统 Acrylic + DWM 投影；透明模式底板完全不存在。
   - 深色 / 浅色 / 跟随系统三模式通过 `IThemeService` 切换；设置中支持「透明背景」与「游戏模式」（全屏游戏时不弹出，普通全屏应用正常弹出）。
   - **「透明背景」边界（不得回退）**：只影响**窗口底板**（面板填充透明、描边 0、DWM backdrop 关闭、边框色 none），即"组件之间"以及"组件与面板边框之间"的缝隙直接透出桌面；**严禁**改变卡片自身背景，卡片在两种模式下必须完全一致。**默认开启**（与 `design/index.html` 一致：无底板、卡片直接浮在桌面）。底板只在**编辑态 / 设置弹层**时由 `.panel.plate` 浮出（浅色底板 + 投影），日常态不绘制。窗口与组件背景是两件事，不要混为一谈。
-  - **伪液态玻璃（设置 →「小组件背景透明」，默认关闭）**：开启后卡片改为毛玻璃，实现方式是**在页面内复刻一层壁纸**，不是 `backdrop-filter`：
+  - **伪液态玻璃（设置 →「小组件透明背景」，`0~100%` 滑动调节，`0` 即关闭，默认 `0`）**：开启（`> 0%`）后卡片按百分比平滑过渡为毛玻璃至全透，实现方式是**在页面内复刻一层壁纸**，不是 `backdrop-filter`：
     1. `Win32Interop.GetWallpaperPath()`（`SPI_GETDESKWALLPAPER`）取壁纸路径，`SetVirtualHostNameToFolderMapping("wallpaper.minusone.local", 壁纸目录)` 挂给页面；
     2. `SidebarWindow.BuildWallpaperInfo()` 下发 `{ url, screenW, screenH, x, y, style, tile }`（`x/y` 为停靠后的窗口屏幕坐标，`style` 读注册表 `WallpaperStyle`：10 填充 / 6 适应 / 2 拉伸 / 0 居中）；
     3. `app.js` 按 `cover` 语义算出实际铺图尺寸与居中偏移，写入 `--wall-*`；`.glass-layer`（`inset: -80px` 给模糊留余量）用 `filter: blur(26px) saturate(1.75) brightness(.92)` 整层模糊一次，再用 `mask` 只保留卡片矩形 → 缝隙仍是真透明（浮动/置顶时不会盖住后面的窗口）；
@@ -296,3 +296,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.
 - **本地运行与用户隐私数据**：`Data\`、`settings.json`、`license.json`、`weather-cache.json`、`MinusOne.log*`。
 - **个人收款码与微信二维码原图**：`src/MinusOne/WebUI/assets/*.png`、`*.jpg`（仅允许本地 `pack.ps1` 打入编译产物，禁止提交到源码分支）。
 - **本地开发工具与会话缓存**：`.workbuddy\`（含浏览器缓存与会话记忆）、`.idea\`、`.vs\`、`dist\`、`bin\`、`obj\`。
+
+---
+
+## 9. README 与截图资源维护
+
+### 9.1 内容分工（强制）
+- **`README.md` 只写面向用户的内容**：这是什么、能干什么、怎么装、怎么用、去哪里反馈。不要在里面写构建命令、目录结构、架构红线、发布流程。
+- **一切开发性内容写在本文件**：架构与合规红线（§2）、插件与布局规范（§3~§5）、目录结构（§6）、构建打包（§7）、双仓发布（§8）。README 里只保留一个指向本文件的链接。
+
+### 9.2 截图资源
+- 图片统一放 `docs\assets\`，格式 **WebP（quality 88~92）**，宽度按展示宽度的 2 倍导出（Retina），单张控制在 100KB 以内。
+- 图片由 `design\index.html` **离屏渲染**生成（与运行态视觉一致，2x devicePixelRatio），不使用手工截图，避免 DPI 缩放出糊、壁纸和桌面图标不一致。
+- 渲染脚本：`tools\readme-assets\shoot.mjs`（Playwright + 本机 Chrome 截取各状态）→ `tools\readme-assets\build.py`（PIL 裁剪、缩放、转 WebP）。
+  ```powershell
+  cd tools\readme-assets
+  npm i playwright-core
+  node shoot.mjs          # 输出到 .workbuddy\tmp-assets\
+  python build.py         # 输出到 docs\assets\
+  ```
+- 截图里**不要出现设计稿自用的示例文案**（如「输出 WinUI 3 原型」「右侧面板 = 网格容器」），裁切时避开 `提醒事项` 与 `备忘录` 两块；也不要把调试浮层（边缘提示、设计参数面板）带进图。
+- 改动较大导致界面变化时，重新跑一遍上面两步覆盖 `docs\assets\` 同名文件即可，README 不需要改动。
