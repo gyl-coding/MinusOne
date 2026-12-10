@@ -1,9 +1,10 @@
 ﻿<#
-    MinusOne 一键打包脚本（输出全部落在 dist\）
+    MinusOne 一键打包脚本（Tauri / Rust 原生版，输出全部落在 dist\）
 
-      dist\MinusOne\                        可运行目录（主程序 + Plugins\ + 卸载-MinusOne.bat）
-      dist\安装-MinusOne.bat                安装器
-      dist\MinusOne-v<版本>-win-x64.zip     分发包（不含 Data\）
+      dist\MinusOne\                          可运行目录（单文件 MinusOne.exe + Plugins\ + 卸载-MinusOne.bat）
+      dist\安装-MinusOne.bat                  脚本版安装器
+      dist\MinusOne-v<版本>-win-x64.zip       绿色便携分发包（不含 Data\）
+      dist\MinusOne-Setup-v<版本>-win-x64.exe 独立单文件图形化一键安装程序（免 .NET 8 运行库）
 
     用法：
       powershell -NoProfile -ExecutionPolicy Bypass -File packaging\pack.ps1
@@ -18,29 +19,59 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ProgressPreference = "SilentlyContinue"   # Compress-Archive 的进度条会把输出刷乱
+$ProgressPreference = "SilentlyContinue"
 
 $root = Split-Path -Parent $PSScriptRoot
+$tauriDir = Join-Path $root "src-tauri"
+$cargoToml = Join-Path $tauriDir "Cargo.toml"
 $dist = Join-Path $root "dist"
 $appOut = Join-Path $dist "MinusOne"
-
-$dotnet = Join-Path $env:LOCALAPPDATA "Microsoft\dotnet\dotnet.exe"
-if (-not (Test-Path $dotnet)) { $dotnet = "dotnet" }
 
 function Write-Step([string]$msg) {
     Write-Host ""
     Write-Host "==> $msg" -ForegroundColor Cyan
 }
 
-# ---------- 版本号取自 csproj ----------
-$csprojPath = Join-Path $root "src\MinusOne\MinusOne.csproj"
-$version = ([regex]'<Version>([^<]+)</Version>').Match((Get-Content $csprojPath -Raw)).Groups[1].Value
-if (-not $version) { $version = "0.0.0" }
+# ---------- 自动注入本机 Cargo 与便携式 MSVC 环境（若当前终端未预加载） ----------
+$cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+if ((Test-Path $cargoBin) -and ($env:PATH -notlike "*$cargoBin*")) {
+    $env:PATH = "$cargoBin;$env:PATH"
+}
+
+$clFound = Get-Command cl.exe -ErrorAction SilentlyContinue
+if (-not $clFound) {
+    $msvcRoot = Join-Path $env:USERPROFILE ".msvc"
+    if (Test-Path (Join-Path $msvcRoot "VC\Tools\MSVC")) {
+        $vcVer = (Get-ChildItem (Join-Path $msvcRoot "VC\Tools\MSVC") | Select-Object -First 1).Name
+        $sdkVer = (Get-ChildItem (Join-Path $msvcRoot "Windows Kits\10\bin") -Directory | Where-Object { $_.Name -match '^10\.' } | Select-Object -First 1).Name
+        $vcBin = Join-Path $msvcRoot "VC\Tools\MSVC\$vcVer\bin\Hostx64\x64"
+        $sdkBin = Join-Path $msvcRoot "Windows Kits\10\bin\$sdkVer\x64"
+        $sdkUcrt = Join-Path $msvcRoot "Windows Kits\10\bin\$sdkVer\x64\ucrt"
+        $env:PATH = "$vcBin;$sdkBin;$sdkUcrt;$env:PATH"
+        $env:INCLUDE = "$msvcRoot\VC\Tools\MSVC\$vcVer\include;$msvcRoot\Windows Kits\10\Include\$sdkVer\ucrt;$msvcRoot\Windows Kits\10\Include\$sdkVer\shared;$msvcRoot\Windows Kits\10\Include\$sdkVer\um;$msvcRoot\Windows Kits\10\Include\$sdkVer\winrt;$msvcRoot\Windows Kits\10\Include\$sdkVer\cppwinrt"
+        $env:LIB = "$msvcRoot\VC\Tools\MSVC\$vcVer\lib\x64;$msvcRoot\Windows Kits\10\Lib\$sdkVer\ucrt\x64;$msvcRoot\Windows Kits\10\Lib\$sdkVer\um\x64"
+    }
+}
+
+# ---------- 版本号取自 src-tauri\Cargo.toml ----------
+$tomlText = Get-Content $cargoToml -Raw -Encoding UTF8
+$version = ([regex]'(?m)^version\s*=\s*"([^"]+)"').Match($tomlText).Groups[1].Value
+if (-not $version) { throw "无法从 src-tauri\Cargo.toml 解析版本号" }
+
+# 同步 tauri.conf.json 版本号保持一致
+$tauriConf = Join-Path $tauriDir "tauri.conf.json"
+if (Test-Path $tauriConf) {
+    $confText = Get-Content $tauriConf -Raw -Encoding UTF8
+    $updatedConf = [regex]::Replace($confText, '"version"\s*:\s*"[^"]+"', "`"version`": `"$version`"", 1)
+    if ($updatedConf -ne $confText) {
+        [System.IO.File]::WriteAllText($tauriConf, $updatedConf, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
 
 Write-Host ""
-Write-Host "MinusOne $version  ->  $dist" -ForegroundColor White
+Write-Host "MinusOne v$version (Tauri / Rust)  ->  $dist" -ForegroundColor White
 
-# ---------- 停掉正在运行的实例（文件占用会让 publish 失败） ----------
+# ---------- 停掉正在运行的实例 ----------
 $running = Get-Process -Name MinusOne -ErrorAction SilentlyContinue
 if ($running) {
     Write-Host "    停止正在运行的 MinusOne ..." -ForegroundColor Yellow
@@ -57,14 +88,28 @@ if (Test-Path $dataDir) {
     Write-Host "    已备份 Data\（打包后还原）" -ForegroundColor DarkGray
 }
 
-# ---------- 发布主程序 ----------
+# ---------- 编译 Tauri (Rust) 原生主程序 ----------
 if (-not $SkipBuild) {
-    $scArg = if ($SelfContained) { "true" } else { "false" }
-    $modeLabel = if ($SelfContained) { "Self-Contained 自包含" } else { "Framework-Dependent 轻量版" }
-    Write-Step "发布主程序（$Configuration / $Runtime / $modeLabel）"
+    $isRelease = $Configuration -notmatch '^Debug$'
+    $profileName = if ($isRelease) { "release" } else { "debug" }
+    Write-Step "编译 Tauri (Rust) 原生主程序 ($profileName / $Runtime / 免运行库单文件)"
+
+    Push-Location $tauriDir
+    try {
+        $cargoArgs = @("build", "--bin", "MinusOne")
+        if ($isRelease) { $cargoArgs += "--release" }
+        & cargo @cargoArgs
+        if ($LASTEXITCODE -ne 0) { throw "Cargo 编译失败（退出码 $LASTEXITCODE）" }
+    } finally {
+        Pop-Location
+    }
+
+    $builtExe = Join-Path $tauriDir ("target\{0}\MinusOne.exe" -f $profileName)
+    if (-not (Test-Path $builtExe)) { throw "未找到编译产物：$builtExe" }
+
     if (Test-Path $appOut) { Remove-Item $appOut -Recurse -Force }
-    & $dotnet publish $csprojPath -c $Configuration -r $Runtime --self-contained $scArg -o $appOut --nologo -v q
-    if ($LASTEXITCODE -ne 0) { throw "主程序发布失败（退出码 $LASTEXITCODE）" }
+    New-Item -ItemType Directory -Force -Path $appOut | Out-Null
+    Copy-Item $builtExe (Join-Path $appOut "MinusOne.exe") -Force
 }
 
 $exe = Join-Path $appOut "MinusOne.exe"
@@ -93,35 +138,26 @@ if (-not $SkipBuild) {
             return
         }
 
-        # 目录名沿用宿主约定：MusicPlugin -> Music
         $slot = $_.Name -replace "Plugin$", ""
         $target = Join-Path $pluginsRoot $slot
         New-Item -ItemType Directory -Force -Path $target | Out-Null
         Copy-Item $json $target -Force
         Copy-Item $entryFile $target -Force
 
-        # 复制插件内附带的其他静态资源（css / svg / png 等）
         Get-ChildItem $dir -File | Where-Object { $_.Extension -in @(".css", ".svg", ".png", ".jpg", ".webp", ".js") -and $_.Name -ne $webEntry } | ForEach-Object {
             Copy-Item $_.FullName $target -Force
         }
 
-        Write-Host ("    + {0,-10} {1}" -f $slot, $manifest.name) -ForegroundColor Green
+        Write-Host ("    + {0,-12} {1}" -f $slot, $manifest.name) -ForegroundColor Green
         $built++
     }
 
     if ($built -eq 0) { Write-Host "    警告：没有打到任何插件" -ForegroundColor Yellow }
 }
 
-# ---------- 安装 / 卸载脚本 ----------
-Write-Step "清理调试符号"
-$pdbs = @(Get-ChildItem $appOut -Recurse -Filter *.pdb -ErrorAction SilentlyContinue)
-foreach ($pdb in $pdbs) { Remove-Item -LiteralPath $pdb.FullName -Force -ErrorAction SilentlyContinue }
-Write-Host ("    移除 {0} 个 .pdb" -f $pdbs.Count) -ForegroundColor DarkGray
-
-# 运行时日志属于本机数据，不进分发包
+# ---------- 清理本地日志 ----------
 $logs = @(Get-ChildItem $appOut -Filter "MinusOne.log*" -ErrorAction SilentlyContinue)
 foreach ($log in $logs) { Remove-Item -LiteralPath $log.FullName -Force -ErrorAction SilentlyContinue }
-if ($logs.Count -gt 0) { Write-Host ("    移除 {0} 个日志文件" -f $logs.Count) -ForegroundColor DarkGray }
 
 Write-Step "写入安装与卸载脚本"
 $installSrc = Join-Path $PSScriptRoot "安装-MinusOne.bat"
@@ -152,8 +188,8 @@ if (-not $NoZip) {
 
     $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     $stubCs = Join-Path $PSScriptRoot "SetupStub.cs"
-    $icoPath = Join-Path $root "src\MinusOne\Assets\MinusOne.ico"
-    $manifestPath = Join-Path $root "src\MinusOne\app.manifest"
+    $icoPath = Join-Path $tauriDir "icons\MinusOne.ico"
+    $manifestPath = Join-Path $tauriDir "app.manifest"
     $setupExe = Join-Path $dist ("MinusOne-Setup-v{0}-{1}.exe" -f $version, $Runtime)
 
     foreach ($oldExe in @(Get-ChildItem $dist -Filter "MinusOne-Setup-v*-$Runtime.exe" -ErrorAction SilentlyContinue)) {
@@ -203,11 +239,12 @@ if ($dataBackup) {
 
 # ---------- 结果 ----------
 Write-Step "完成"
-Write-Host ("    主程序   {0}" -f $exe)
+$exeMb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+Write-Host ("    主程序   {0} ({1} MB)" -f $exe, $exeMb)
 $pluginCount = @(Get-ChildItem (Join-Path $appOut "Plugins") -Directory -ErrorAction SilentlyContinue).Count
 Write-Host ("    插件     {0} 个" -f $pluginCount)
 Get-ChildItem $dist | Sort-Object Name | ForEach-Object {
     $kind = if ($_.PSIsContainer) { "<DIR>" } else { "{0,7:N1}M" -f ($_.Length / 1MB) }
-    Write-Host ("    {0,-32} {1}" -f $_.Name, $kind) -ForegroundColor DarkGray
+    Write-Host ("    {0,-34} {1}" -f $_.Name, $kind) -ForegroundColor DarkGray
 }
 Write-Host ""

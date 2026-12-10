@@ -1,0 +1,613 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const UNIT: f64 = 148.0;
+pub const HALF_ROW_UNIT: f64 = 66.0;
+pub const GAP: f64 = 16.0;
+pub const PAD: f64 = 22.0;
+pub const MIN_COLS: i32 = 2;
+pub const FREE_MAX_COLS: i32 = 3;
+pub const MAX_COLS: i32 = 64;
+
+pub const EDGE_MARGIN_RIGHT: f64 = 12.0;
+pub const EDGE_MARGIN_TOP: f64 = 20.0;
+pub const EDGE_MARGIN_BOTTOM: f64 = 12.0;
+
+pub fn calculate_panel_width(cols: i32) -> f64 {
+    let c = cols.clamp(MIN_COLS, MAX_COLS) as f64;
+    c * UNIT + (c - 1.0) * GAP + PAD * 2.0
+}
+
+pub fn calculate_max_columns_for_screen(work_area_width_dip: f64) -> i32 {
+    let usable = work_area_width_dip - EDGE_MARGIN_RIGHT * 2.0 - PAD * 2.0 + GAP;
+    let raw = (usable / (UNIT + GAP)).floor() as i32;
+    raw.clamp(MIN_COLS, MAX_COLS)
+}
+
+pub fn get_max_allowed_columns(is_pro: bool, work_area_width_dip: f64) -> i32 {
+    let screen_max = calculate_max_columns_for_screen(work_area_width_dip);
+    if is_pro {
+        screen_max
+    } else {
+        screen_max.min(FREE_MAX_COLS).max(MIN_COLS)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[serde(alias = "dark", alias = "DARK")]
+    Dark,
+    #[serde(alias = "light", alias = "LIGHT")]
+    Light,
+    #[serde(alias = "system", alias = "SYSTEM")]
+    System,
+}
+
+impl Default for ThemeMode {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+impl ThemeMode {
+    pub fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub fn as_pascal_str(&self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveTheme {
+    Dark,
+    Light,
+}
+
+impl EffectiveTheme {
+    pub fn as_lower_str(&self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PinMode {
+    #[serde(alias = "floating")]
+    Floating,
+    #[serde(alias = "desktopLayer", alias = "desktoplayer")]
+    DesktopLayer,
+    #[serde(alias = "alwaysOnTop", alias = "alwaysontop")]
+    AlwaysOnTop,
+}
+
+impl Default for PinMode {
+    fn default() -> Self {
+        Self::DesktopLayer
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WidgetSize {
+    #[serde(alias = "slim", alias = "SLIM")]
+    Slim,
+    #[serde(alias = "small", alias = "SMALL")]
+    Small,
+    #[serde(alias = "medium", alias = "MEDIUM")]
+    Medium,
+    #[serde(alias = "large", alias = "LARGE")]
+    Large,
+}
+
+impl Default for WidgetSize {
+    fn default() -> Self {
+        Self::Small
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetInstance {
+    pub id: String,
+    pub type_id: String,
+    #[serde(default)]
+    pub size: WidgetSize,
+    #[serde(default)]
+    pub order: i32,
+    #[serde(default)]
+    pub config: HashMap<String, String>,
+}
+
+impl WidgetInstance {
+    pub fn new(id: &str, type_id: &str, size: WidgetSize, order: i32) -> Self {
+        Self {
+            id: id.to_string(),
+            type_id: type_id.to_string(),
+            size,
+            order,
+            config: HashMap::new(),
+        }
+    }
+}
+
+fn default_columns() -> i32 {
+    3
+}
+fn default_true() -> bool {
+    true
+}
+fn default_hover_delay() -> i32 {
+    120
+}
+fn default_weather_loc() -> String {
+    "101020100".to_string()
+}
+fn default_weather_city() -> String {
+    "上海".to_string()
+}
+fn default_update_hours() -> i32 {
+    1
+}
+fn default_notify_pos() -> String {
+    "TopRight".to_string()
+}
+fn default_notify_dur() -> i32 {
+    5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    #[serde(default)]
+    pub config_version: i32,
+    #[serde(default = "default_columns")]
+    pub columns: i32,
+    #[serde(default)]
+    pub theme: ThemeMode,
+    #[serde(default)]
+    pub pin_mode: PinMode,
+    #[serde(default = "default_true")]
+    pub desktop_always_visible: bool,
+    #[serde(default = "default_true")]
+    pub right_edge_float_enabled: bool,
+    #[serde(default = "default_hover_delay")]
+    pub hover_trigger_delay_ms: i32,
+    #[serde(default = "default_true")]
+    pub game_mode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub transparent_background: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_on_mouse_leave: bool,
+    #[serde(default)]
+    pub widget_transparent: bool,
+    #[serde(default)]
+    pub widget_transparency: i32,
+    #[serde(default = "default_weather_loc")]
+    pub weather_location_id: String,
+    #[serde(default = "default_weather_city")]
+    pub weather_city_name: String,
+    #[serde(default = "default_weather_city")]
+    pub weather_parent_city: String,
+    #[serde(default = "default_update_hours")]
+    pub update_check_interval_hours: i32,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    #[serde(default = "default_notify_pos")]
+    pub notification_position: String,
+    #[serde(default = "default_notify_dur")]
+    pub notification_duration_seconds: i32,
+    #[serde(default = "default_true")]
+    pub notification_show_details: bool,
+    #[serde(default)]
+    pub widgets: Vec<WidgetInstance>,
+}
+
+impl AppSettings {
+    pub fn default_widgets() -> Vec<WidgetInstance> {
+        vec![
+            WidgetInstance::new("w-clock", "clock", WidgetSize::Small, 0),
+            WidgetInstance::new("w-weather", "weather", WidgetSize::Medium, 1),
+            WidgetInstance::new("w-sysmon", "sysmon", WidgetSize::Medium, 2),
+            WidgetInstance::new("w-calendar", "calendar", WidgetSize::Small, 3),
+            WidgetInstance::new("w-music", "plugin.music", WidgetSize::Medium, 4),
+            WidgetInstance::new("w-battery", "battery", WidgetSize::Small, 5),
+            WidgetInstance::new("w-photos", "plugin.photos", WidgetSize::Large, 6),
+            WidgetInstance::new("w-focus", "focus", WidgetSize::Small, 7),
+            WidgetInstance::new("w-shortcuts", "plugin.shortcuts", WidgetSize::Small, 8),
+            WidgetInstance::new("w-reminders", "plugin.reminders", WidgetSize::Medium, 9),
+            WidgetInstance::new("w-notes", "notes", WidgetSize::Medium, 10),
+        ]
+    }
+
+    pub fn create_default() -> Self {
+        Self {
+            config_version: 5,
+            columns: 3,
+            theme: ThemeMode::System,
+            pin_mode: PinMode::DesktopLayer,
+            desktop_always_visible: true,
+            right_edge_float_enabled: true,
+            hover_trigger_delay_ms: 120,
+            game_mode_enabled: true,
+            transparent_background: true,
+            auto_hide_on_mouse_leave: true,
+            widget_transparent: false,
+            widget_transparency: 0,
+            weather_location_id: default_weather_loc(),
+            weather_city_name: default_weather_city(),
+            weather_parent_city: default_weather_city(),
+            update_check_interval_hours: 1,
+            notifications_enabled: true,
+            notification_position: default_notify_pos(),
+            notification_duration_seconds: 5,
+            notification_show_details: true,
+            widgets: Self::default_widgets(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseStatus {
+    pub is_pro: bool,
+    pub activation_code: Option<String>,
+    pub plan_name: String,
+    pub activated_at: Option<String>,
+    pub serial: Option<String>,
+    pub redeem_deadline: Option<String>,
+    pub effective_from: Option<String>,
+    pub term_days: u16,
+    pub has_themes: bool,
+    pub has_all_columns: bool,
+    pub has_all_plugins: bool,
+    pub message: Option<String>,
+}
+
+impl LicenseStatus {
+    pub fn free(message: Option<String>) -> Self {
+        Self {
+            is_pro: false,
+            activation_code: None,
+            plan_name: "免费版".to_string(),
+            activated_at: None,
+            serial: None,
+            redeem_deadline: None,
+            effective_from: None,
+            term_days: 0,
+            has_themes: false,
+            has_all_columns: false,
+            has_all_plugins: false,
+            message,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebPluginDescriptor {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub author: String,
+    pub default_size: WidgetSize,
+    pub is_pro_only: bool,
+    pub slot_name: String,
+    pub entry_url: String,
+    pub is_user_plugin: bool,
+    pub created_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemSwitchesState {
+    pub is_muted: bool,
+    pub volume_percent: i32,
+    pub keep_awake: bool,
+    pub bluetooth_on: bool,
+    pub bluetooth_available: bool,
+    pub wifi_on: bool,
+    pub wifi_available: bool,
+    pub system_dark_mode: bool,
+    pub hibernate_available: bool,
+    pub last_action_message: Option<String>,
+}
+
+impl Default for SystemSwitchesState {
+    fn default() -> Self {
+        Self {
+            is_muted: false,
+            volume_percent: 60,
+            keep_awake: false,
+            bluetooth_on: true,
+            bluetooth_available: true,
+            wifi_on: true,
+            wifi_available: true,
+            system_dark_mode: true,
+            hibernate_available: true,
+            last_action_message: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothBatteryItem {
+    pub id: String,
+    pub name: String,
+    pub battery_percent: i32,
+    pub kind: String,
+    pub detail: String,
+    pub is_pending: bool,
+    pub left_percent: Option<i32>,
+    pub right_percent: Option<i32>,
+    pub case_percent: Option<i32>,
+    pub left_charging: bool,
+    pub right_charging: bool,
+    pub case_charging: bool,
+    pub brand: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardRecordItem {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    pub preview: String,
+    pub thumb_data_url: Option<String>,
+    pub cache_file: Option<String>,
+    pub files: Option<Vec<String>>,
+    pub pinned: bool,
+    pub time_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDropPeer {
+    pub fingerprint: String,
+    pub alias: String,
+    pub ip: String,
+    pub port: u16,
+    pub protocol: String,
+    pub device_model: String,
+    pub last_seen_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDropReceivedItem {
+    pub id: String,
+    pub file_name: String,
+    pub full_path: String,
+    pub size_bytes: u64,
+    pub sender_name: String,
+    pub received_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDropSnapshot {
+    pub is_running: bool,
+    pub alias: String,
+    pub lan_ip: String,
+    pub port: u16,
+    pub share_url: String,
+    pub receive_directory: String,
+    pub peers: Vec<FileDropPeer>,
+    pub recent_files: Vec<FileDropReceivedItem>,
+    pub last_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WallpaperInfo {
+    pub url: String,
+    pub screen_w: f64,
+    pub screen_h: f64,
+    pub x: f64,
+    pub y: f64,
+    pub style: i32,
+    pub tile: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherCurrent {
+    pub temp: i32,
+    pub icon: String,
+    pub text: String,
+    pub pop: i32,
+    pub humidity: i32,
+    pub wind_dir: String,
+    pub wind_scale: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherHourly {
+    pub fx_time: String,
+    pub temp: i32,
+    pub icon: String,
+    pub text: String,
+    pub pop: i32,
+    pub humidity: i32,
+    pub wind_dir: String,
+    pub wind_scale: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherDaily {
+    pub fx_date: String,
+    pub temp_max: i32,
+    pub temp_min: i32,
+    pub icon_day: String,
+    pub text_day: String,
+    pub icon_night: String,
+    pub text_night: String,
+    pub wind_dir_day: String,
+    pub wind_scale_day: String,
+    pub humidity: i32,
+    pub uv_index: i32,
+    pub sunrise: String,
+    pub sunset: String,
+    pub precip: f64,
+    pub vis: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherSnapshot {
+    pub location_id: String,
+    pub city_name: String,
+    pub adm2: String,
+    pub update_time: String,
+    pub fetched_unix_ms: i64,
+    pub current: WeatherCurrent,
+    pub hourly: Vec<WeatherHourly>,
+    pub daily: Vec<WeatherDaily>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherCityItem {
+    pub id: String,
+    pub name: String,
+    pub adm2: String,
+    pub adm1: String,
+    pub country: String,
+    pub lat: String,
+    pub lon: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStateSnapshot {
+    pub is_supported: bool,
+    pub current_version: String,
+    pub status: String,
+    pub has_update: bool,
+    pub latest_version: Option<String>,
+    pub source_repo: Option<String>,
+    pub progress_percent: i32,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub message: String,
+    pub last_checked_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageItem {
+    pub name: String,
+    pub used_gb: f64,
+    pub total_gb: f64,
+    pub percent: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricsSnapshot {
+    pub cpu: f64,
+    pub ram: f64,
+    pub ram_used_gb: f64,
+    pub ram_total_gb: f64,
+    pub gpu: f64,
+    pub disks: Vec<DiskUsageItem>,
+    pub down_bps: f64,
+    pub up_bps: f64,
+    pub disk_read_bps: f64,
+    pub disk_write_bps: f64,
+    pub thermal_temp_c: Option<i32>,
+    pub battery: i32,
+    pub is_charging: bool,
+    pub has_battery: bool,
+    pub battery_remaining_sec: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSessionItem {
+    pub app_id: String,
+    pub app_name: String,
+    pub title: String,
+    pub artist: String,
+    pub is_playing: bool,
+    pub is_selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSnapshot {
+    pub has_session: bool,
+    pub app_id: String,
+    pub app_name: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub is_playing: bool,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    pub progress_ratio: f64,
+    pub position_text: String,
+    pub duration_text: String,
+    pub cover_data_url: Option<String>,
+    pub sessions: Vec<MediaSessionItem>,
+}
+
+impl Default for MediaSnapshot {
+    fn default() -> Self {
+        Self {
+            has_session: false,
+            app_id: String::new(),
+            app_name: "系统媒体".to_string(),
+            title: "未在播放".to_string(),
+            artist: "打开音乐播放器即可联动".to_string(),
+            album: String::new(),
+            is_playing: false,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            progress_ratio: 0.0,
+            position_text: "0:00".to_string(),
+            duration_text: "0:00".to_string(),
+            cover_data_url: None,
+            sessions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    pub time_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedAppShortcut {
+    pub name: String,
+    pub target: String,
+    pub icon_data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarIcsEvent {
+    pub date: String,
+    pub summary: String,
+    pub badge: String,
+}

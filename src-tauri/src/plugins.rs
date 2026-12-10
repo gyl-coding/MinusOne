@@ -1,0 +1,282 @@
+use crate::models::{WebPluginDescriptor, WidgetSize};
+use crate::storage::StorageService;
+use chrono::DateTime;
+use parking_lot::RwLock;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginManifest {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    default_size: Option<WidgetSize>,
+    #[serde(default)]
+    is_pro_only: bool,
+    #[serde(default)]
+    web_entry: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+}
+
+pub struct WidgetPluginManager {
+    builtin_dir: PathBuf,
+    user_dir: PathBuf,
+    dev_repo_plugins_dir: Option<PathBuf>,
+    discovered: RwLock<Vec<WebPluginDescriptor>>,
+}
+
+impl WidgetPluginManager {
+    pub fn new(storage: &StorageService) -> Self {
+        let builtin_dir = storage.exe_directory().join("Plugins");
+        let user_dir = if storage.is_portable() {
+            builtin_dir.clone()
+        } else {
+            storage.data_directory().join("Plugins")
+        };
+
+        let _ = fs::create_dir_all(&builtin_dir);
+        let _ = fs::create_dir_all(&user_dir);
+
+        // 本地 cargo run 调试回退：若 target/debug/Plugins 为空且上层仓库存在 plugins/ 源码目录则支持直接扫描
+        let dev_repo_plugins_dir = find_dev_repo_plugins_dir(storage.exe_directory());
+
+        let mgr = Self {
+            builtin_dir,
+            user_dir,
+            dev_repo_plugins_dir,
+            discovered: RwLock::new(Vec::new()),
+        };
+        mgr.discover_all();
+        mgr
+    }
+
+    pub fn builtin_plugins_directory(&self) -> &Path {
+        &self.builtin_dir
+    }
+
+    pub fn user_plugins_directory(&self) -> &Path {
+        &self.user_dir
+    }
+
+    pub fn active_builtin_root(&self) -> PathBuf {
+        if has_any_plugin_json(&self.builtin_dir) {
+            return self.builtin_dir.clone();
+        }
+        if let Some(dev) = &self.dev_repo_plugins_dir {
+            if has_any_plugin_json(dev) {
+                return dev.clone();
+            }
+        }
+        self.builtin_dir.clone()
+    }
+
+    pub fn discover_all(&self) -> Vec<WebPluginDescriptor> {
+        let mut map: HashMap<String, WebPluginDescriptor> = HashMap::new();
+
+        let builtin_root = self.active_builtin_root();
+        scan_directory(
+            &builtin_root,
+            "http://m1asset.localhost/plugins/",
+            false,
+            &mut map,
+        );
+
+        if !same_path(&self.user_dir, &self.builtin_dir) {
+            scan_directory(
+                &self.user_dir,
+                "http://m1asset.localhost/userplugins/",
+                true,
+                &mut map,
+            );
+        }
+
+        if map.is_empty() {
+            crate::log::warn(format!(
+                "未发现任何可用插件（目录：{}）",
+                builtin_root.display()
+            ));
+        }
+
+        let mut list: Vec<WebPluginDescriptor> = map.into_values().collect();
+        list.sort_by(|a, b| {
+            a.created_unix_ms
+                .cmp(&b.created_unix_ms)
+                .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+        });
+        *self.discovered.write() = list.clone();
+        list
+    }
+
+    pub fn get_discovered_plugins(&self) -> Vec<WebPluginDescriptor> {
+        self.discovered.read().clone()
+    }
+}
+
+fn known_plugin_dev_timestamp(id: &str) -> Option<i64> {
+    // 精确对应原 WidgetPluginManager.cs 中 2026-12-07 +08:00 的固化时间戳
+    match id.to_ascii_lowercase().as_str() {
+        "plugin.quicklinks" => Some(1765099207000),
+        "plugin.photos" => Some(1765101694000),
+        "plugin.shortcuts" => Some(1765101725000),
+        "plugin.reminders" => Some(1765101771000),
+        "plugin.music" => Some(1765101799000),
+        _ => None,
+    }
+}
+
+fn scan_directory(
+    root_dir: &Path,
+    base_url: &str,
+    is_user_plugin: bool,
+    out: &mut HashMap<String, WebPluginDescriptor>,
+) {
+    if !root_dir.exists() {
+        return;
+    }
+    let mut manifests = Vec::new();
+    collect_manifests(root_dir, &mut manifests);
+
+    for manifest_file in manifests {
+        let Ok(json) = fs::read_to_string(&manifest_file) else {
+            continue;
+        };
+        let manifest: PluginManifest = match serde_json::from_str(&json) {
+            Ok(m) => m,
+            Err(e) => {
+                crate::log::warn(format!(
+                    "插件清单解析失败，已跳过：{} | {}",
+                    manifest_file.display(),
+                    e
+                ));
+                continue;
+            }
+        };
+        if manifest.id.trim().is_empty() {
+            crate::log::warn(format!(
+                "插件清单缺少 id，已跳过：{}",
+                manifest_file.display()
+            ));
+            continue;
+        }
+
+        let Some(plugin_dir) = manifest_file.parent() else {
+            continue;
+        };
+        let web_entry = manifest
+            .web_entry
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("widget.js");
+
+        let entry_path = plugin_dir.join(web_entry);
+        if !entry_path.exists() {
+            crate::log::warn(format!(
+                "插件入口缺失，已跳过：{} -> {}",
+                manifest.id,
+                entry_path.display()
+            ));
+            continue;
+        }
+
+        let rel_dir = plugin_dir
+            .strip_prefix(root_dir)
+            .unwrap_or(plugin_dir)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string();
+
+        let entry_url = format!("{base_url}{rel_dir}/{}", web_entry.replace('\\', "/"));
+
+        let created_unix_ms = manifest
+            .created_at
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.timestamp_millis())
+            .or_else(|| known_plugin_dev_timestamp(&manifest.id))
+            .unwrap_or_else(|| {
+                fs::metadata(&manifest_file)
+                    .ok()
+                    .and_then(|m| m.created().or_else(|_| m.modified()).ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(1765200000000)
+            });
+
+        out.insert(
+            manifest.id.to_ascii_lowercase(),
+            WebPluginDescriptor {
+                id: manifest.id,
+                name: manifest.name,
+                description: manifest.description,
+                version: manifest.version,
+                author: manifest.author,
+                default_size: manifest.default_size.unwrap_or(WidgetSize::Small),
+                is_pro_only: manifest.is_pro_only,
+                slot_name: rel_dir,
+                entry_url,
+                is_user_plugin,
+                created_unix_ms,
+            },
+        );
+    }
+}
+
+fn collect_manifests(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_manifests(&path, out);
+        } else if path
+            .file_name()
+            .map(|n| n.eq_ignore_ascii_case("plugin.json"))
+            .unwrap_or(false)
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn has_any_plugin_json(dir: &Path) -> bool {
+    let mut found = Vec::new();
+    collect_manifests(dir, &mut found);
+    !found.is_empty()
+}
+
+fn find_dev_repo_plugins_dir(start: &Path) -> Option<PathBuf> {
+    let mut cur = Some(start);
+    for _ in 0..5 {
+        let d = cur?;
+        let candidate = d.join("plugins");
+        if candidate.is_dir() && has_any_plugin_json(&candidate) {
+            return Some(candidate);
+        }
+        cur = d.parent();
+    }
+    None
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca.to_string_lossy()
+        .trim_end_matches('\\')
+        .eq_ignore_ascii_case(cb.to_string_lossy().trim_end_matches('\\'))
+}

@@ -55,9 +55,9 @@ function Get-GitCredential([string]$hostName) {
 }
 
 # ---------- 1. 读取版本号并校验版本递增与更新说明 ----------
-$csprojPath = Join-Path $root "src\MinusOne\MinusOne.csproj"
-$version = ([regex]'<Version>([^<]+)</Version>').Match((Get-Content $csprojPath -Raw)).Groups[1].Value
-if (-not $version) { throw "无法从 MinusOne.csproj 解析版本号" }
+$cargoTomlPath = Join-Path $root "src-tauri\Cargo.toml"
+$version = ([regex]'(?m)^version\s*=\s*"([^"]+)"').Match((Get-Content $cargoTomlPath -Raw)).Groups[1].Value
+if (-not $version) { throw "无法从 src-tauri\Cargo.toml 解析版本号" }
 $tag = "v$version"
 
 if ($NotesFile -and (Test-Path $NotesFile)) {
@@ -85,7 +85,7 @@ Write-Step "检查远端版本标签防覆盖门禁 ($tag)"
 $ghExistingTag = git ls-remote --tags github "refs/tags/$tag"
 $gtExistingTag = git ls-remote --tags gitee  "refs/tags/$tag"
 if ($ghExistingTag -or $gtExistingTag) {
-    throw "发版被中止：远端仓库已存在标签 $tag！按 AGENT.md §8.1 规范，严禁同版本覆盖发版，请先在 src\MinusOne\MinusOne.csproj 中升级一个小版本号后再发布。"
+    throw "发版被中止：远端仓库已存在标签 $tag！按 AGENT.md §8.1 规范，严禁同版本覆盖发版，请先在 src-tauri\Cargo.toml 中升级一个小版本号后再发布。"
 }
 Write-Host "    通过防覆盖校验：$tag 为全新版本" -ForegroundColor Green
 
@@ -98,7 +98,7 @@ $forbiddenPatterns = @(
     '(^|/)\.workbuddy(/|$)', '(^|/)\.idea(/|$)',
     '(^|/)Data(/|$)', '(^|/)settings\.json$', '(^|/)license\.json$', '(^|/)weather-cache\.json$',
     'MinusOne\.log',
-    'src/MinusOne/WebUI/assets/(?!qr-(author|group)\.png$).*\.(png|jpg|jpeg)$'
+    '(src/MinusOne/WebUI|webui)/assets/(?!qr-(author|group)\.png$).*\.(png|jpg|jpeg)$'
 )
 $violations = New-Object System.Collections.Generic.List[string]
 foreach ($file in $tracked) {

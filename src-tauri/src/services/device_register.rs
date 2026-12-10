@@ -1,0 +1,315 @@
+use crate::storage::StorageService;
+use chrono::{DateTime, Datelike, Local, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::fs;
+use std::time::Duration;
+use windows::core::PCWSTR;
+use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_WOW64_64KEY, REG_VALUE_TYPE,
+};
+use windows::Win32::System::SystemInformation::{
+    GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
+
+const FILE_NAME: &str = "device-register.json";
+const ENDPOINT: &str = "https://xindong.cloud/timetable/api/device/register";
+const DISPLAY_DEVICE_MIRRORING_DRIVER: u32 = 0x00000008;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DeviceRegisterState {
+    #[serde(default)]
+    first_install_time: String,
+    #[serde(default)]
+    device_id: String,
+    #[serde(default)]
+    registered: bool,
+    #[serde(default)]
+    remote_id: Option<String>,
+    #[serde(default)]
+    last_attempt_utc_ms: i64,
+    #[serde(default)]
+    last_result: Option<String>,
+}
+
+pub fn spawn_device_register_if_needed(storage: StorageService) {
+    tauri::async_runtime::spawn(async move {
+        let mut st: DeviceRegisterState = storage.load_json(FILE_NAME).unwrap_or_default();
+        if st.registered {
+            return;
+        }
+
+        let mut dirty = false;
+        if st.first_install_time.trim().is_empty() {
+            st.first_install_time = resolve_first_install_time(&storage);
+            dirty = true;
+        }
+        if st.device_id.trim().is_empty() {
+            st.device_id = compute_hardware_device_id();
+            dirty = true;
+        }
+        if dirty {
+            storage.save_json(FILE_NAME, &st);
+        }
+
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let client = reqwest::Client::builder()
+            .user_agent(format!("MinusOne/{}", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_default();
+
+        loop {
+            let now_ms = Utc::now().timestamp_millis();
+            if st.last_attempt_utc_ms > 0 && (now_ms - st.last_attempt_utc_ms) < 24 * 3600 * 1000 {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                continue;
+            }
+
+            st.last_attempt_utc_ms = now_ms;
+            let dev_id: String = st.device_id.chars().take(128).collect();
+            let payload = json!({
+                "deviceId": dev_id,
+                "firstInstallTime": st.first_install_time,
+                "activated": 1,
+                "osVersion": read_os_version(),
+                "appVersion": env!("CARGO_PKG_VERSION")
+            });
+
+            if let Ok(resp) = client.post(ENDPOINT).json(&payload).send().await {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if body.get("code").and_then(Value::as_i64) == Some(200)
+                        && body.get("data").is_some()
+                    {
+                        let data = &body["data"];
+                        st.registered = true;
+                        st.remote_id = data
+                            .get("id")
+                            .map(|v| match v {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            });
+                        let created = data
+                            .get("created")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        st.last_result = Some(
+                            if created {
+                                "created"
+                            } else {
+                                "already_exists"
+                            }
+                            .to_string(),
+                        );
+                        storage.save_json(FILE_NAME, &st);
+                        return;
+                    }
+                }
+            }
+
+            st.last_result = Some("retry_scheduled".to_string());
+            storage.save_json(FILE_NAME, &st);
+            tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+        }
+    });
+}
+
+fn resolve_first_install_time(storage: &StorageService) -> String {
+    let settings_path = storage.data_directory().join("settings.json");
+    if let Ok(meta) = fs::metadata(settings_path) {
+        if let Ok(created) = meta.created() {
+            let dt: DateTime<Local> = created.into();
+            if dt.year() >= 2020 && dt <= Local::now() {
+                return dt.format("%Y-%m-%d %H:%M:%S").to_string();
+            }
+        }
+    }
+    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+fn compute_hardware_device_id() -> String {
+    let cpu_sub = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
+    let mut cpu_parts = Vec::new();
+    for key in ["ProcessorNameString", "Identifier", "VendorIdentifier"] {
+        if let Some(v) = read_hklm_str(cpu_sub, key) {
+            if !v.trim().is_empty() {
+                cpu_parts.push(v.trim().to_string());
+            }
+        }
+    }
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    cpu_parts.push(format!("Cores:{cores}"));
+    let cpu = cpu_parts.join(";");
+
+    let mut gpu_set = BTreeSet::new();
+    unsafe {
+        let mut idx = 0u32;
+        loop {
+            let mut dd = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            if !EnumDisplayDevicesW(PCWSTR::null(), idx, &mut dd, 0).as_bool() {
+                break;
+            }
+            idx += 1;
+            if (dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0 {
+                continue;
+            }
+            let name = utf16_z(&dd.DeviceString);
+            let id = utf16_z(&dd.DeviceID);
+            if !name.is_empty() || !id.is_empty() {
+                gpu_set.insert(format!("{name}|{id}"));
+            }
+        }
+    }
+    let gpu = if gpu_set.is_empty() {
+        "UnknownGPU".to_string()
+    } else {
+        gpu_set.into_iter().collect::<Vec<_>>().join(";")
+    };
+
+    let mem = unsafe {
+        let mut kb: u64 = 0;
+        if GetPhysicallyInstalledSystemMemory(&mut kb).is_ok() && kb > 0 {
+            format!("PhysKB:{kb}")
+        } else {
+            let mut ms = MEMORYSTATUSEX {
+                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+                ..Default::default()
+            };
+            if GlobalMemoryStatusEx(&mut ms).is_ok() && ms.ullTotalPhys > 0 {
+                format!("TotalBytes:{}", ms.ullTotalPhys)
+            } else {
+                "UnknownMEM".to_string()
+            }
+        }
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(format!("CPU={cpu}|GPU={gpu}|MEM={mem}").as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for &b in &digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", b);
+    }
+    format!("CPU-GPU-MEM-SHA256-{hex}")
+}
+
+fn read_os_version() -> String {
+    let sub = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+    let mut prod = read_hklm_str(sub, "ProductName").unwrap_or_else(|| "Windows".to_string());
+    let build_str = read_hklm_str(sub, "CurrentBuildNumber")
+        .or_else(|| read_hklm_str(sub, "CurrentBuild"))
+        .unwrap_or_else(|| "19045".to_string());
+    let build_num: u32 = build_str.parse().unwrap_or(19045);
+    if build_num >= 22000 && prod.contains("Windows 10") {
+        prod = prod.replace("Windows 10", "Windows 11");
+    }
+    let disp = read_hklm_str(sub, "DisplayVersion")
+        .or_else(|| read_hklm_str(sub, "ReleaseId"))
+        .unwrap_or_default();
+    let ubr = read_hklm_dword(sub, "UBR");
+
+    let build_full = match ubr {
+        Some(u) => format!("{build_str}.{u}"),
+        None => build_str,
+    };
+    if disp.is_empty() {
+        format!("{prod} (Build {build_full})")
+    } else {
+        format!("{prod} {disp} (Build {build_full})")
+    }
+}
+
+fn utf16_z(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_string()
+}
+
+fn read_hklm_str(subkey: &str, name: &str) -> Option<String> {
+    unsafe {
+        let mut sk: Vec<u16> = subkey.encode_utf16().collect();
+        sk.push(0);
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sk.as_ptr()),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let mut vn: Vec<u16> = name.encode_utf16().collect();
+        vn.push(0);
+        let mut buf = [0u16; 256];
+        let mut bytes = (buf.len() * 2) as u32;
+        let mut ty = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(vn.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut bytes),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if !ok || bytes < 2 {
+            return None;
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        Some(utf16_z(&buf[..len]))
+    }
+}
+
+fn read_hklm_dword(subkey: &str, name: &str) -> Option<u32> {
+    unsafe {
+        let mut sk: Vec<u16> = subkey.encode_utf16().collect();
+        sk.push(0);
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(sk.as_ptr()),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let mut vn: Vec<u16> = name.encode_utf16().collect();
+        vn.push(0);
+        let mut val: u32 = 0;
+        let mut bytes = std::mem::size_of::<u32>() as u32;
+        let mut ty = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(vn.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(&mut val as *mut _ as *mut u8),
+            Some(&mut bytes),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok {
+            Some(val)
+        } else {
+            None
+        }
+    }
+}

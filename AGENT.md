@@ -4,7 +4,7 @@
 **MinusOne（灵动负一屏）** 是一款面向 Windows 11 的轻量级毛玻璃桌面小组件侧边栏应用：
 - 鼠标移至屏幕右侧边缘自动滑出，也可固定在桌面底层（`Win+D` 不隐藏）或置顶固定。
 - 面板宽度按最小组件边长的整数倍吸附（1~5 列），组件支持小 (`1×1`)、中 (`2×1`)、大 (`2×2`) 三种规格。
-- 技术栈：**C# / .NET 8 原生桌面壳 + 单实例透明 WebView2（HTML/CSS iOS 液体毛玻璃渲染层）+ Win11 原生 DWM Acrylic + MSIX 商店兼容架构**。
+- 技术栈：**Rust / Tauri v2 原生桌面壳 + 单实例透明 WebView2（HTML/CSS iOS 液体毛玻璃渲染层）+ 原生 Win32 分层窗口（边缘触发条与通知横幅）+ MSIX 商店兼容架构**（零 `.NET` 运行库依赖，用户开箱即用）。
 - 视觉参考稿：[design/preview.png](design/preview.png) 与 [design/index.html](design/index.html)。
 
 ---
@@ -37,7 +37,7 @@
 - **序列号吊销**：`LicenseKeys.RevokedSerials` 按版本更新下发，用于回收泄露或退款的码。
 - **已知边界（勿误解为 bug）**：开源 + 纯离线 + 码可分享，意味着①任何人可删掉客户端校验行并重编译，②码本身可转发。签名只保证"无法凭空伪造有效码"，不保证"无法破解"。真要防分享需联网激活，属后续可选增强。
 - **暂不做闭源二进制分发**：插件体系已统一为 Web 插件，把 Pro 组件改成 DLL 需要重建程序集宿主链路、放弃现有 Web 视觉体系、并冻结 SDK 契约，成本远高于收益。当前商业保护定位为"防君子不防小人"：正版用户不折腾，盗版用户有摩擦即可。因此**本期不为闭源目的恢复 DLL 通道**；若后续确有需要，按上述代价重新评估。
-- **签发**：`packaging\sign-license.ps1 -Sn <8位HEX> [-NotBefore 日期] [-Exp 日期] [-Out 文件]`（`-Exp` 省略即一年）；首次使用先 `dotnet run --project tools\LicenseSigner -- genkey` 并离线备份私钥。
+- **签发**：`packaging\sign-license.ps1 -Sn <8位HEX> [-NotBefore 日期] [-Exp 日期] [-Out 文件]`（`-Exp` 省略即一年）；首次使用先 `cargo run --manifest-path src-tauri\Cargo.toml --bin license-signer -- genkey` 并离线备份私钥。
 
 ### 2.4 版权与品牌红线
 - **禁止打包苹果版权资源**：严禁将 `SF Pro`、`PingFang` 等字体文件或苹果官方图标打包进项目。
@@ -262,7 +262,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
   # 形态矩阵：--forceSize=slim|small|medium|large   --only=clock,weather（逗号分隔）  --probe（导出布局盒模型到同名 .txt）
   ```
   该开关只在带 `--render=` 时生效，离屏渲染面板为 PNG 后进程立即退出，不影响正常启动。`--render --theme=light` 会铺浅色壁纸，用来判断浅色主题半透明卡片是否发死白。`--height` 小于内容高度时，落在视口外的卡片会被 `ApplyViewportClipping()` 整体隐藏（只显示能完整显示的卡），这不代表组件溢出。
-- **微信二维码资源（`WebUI/assets/`）**：`qr-pay.png` / `qr-group.png` / `qr-author.png`，尺寸 600×600、四周留白静区。
+- **微信二维码资源（`webui/assets/`）**：`qr-pay.png` / `qr-group.png` / `qr-author.png`，尺寸 600×600、四周留白静区。
   这三个文件**已被 `.gitignore` 排除**（含个人微信与收款码，仓库公开即泄露），只在本地存在并随 `pack.ps1` 进入 `dist`；
   新克隆仓库需自行补图，缺图时界面回落到占位卡片，不会报错。
 
@@ -293,43 +293,48 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 ```text
 ~windows-minus-one\
 ├── AGENT.md                              # 本规范文档
-├── MinusOne.sln                          # 解决方案
+├── README.md                             # 面向用户的产品与安装说明
 ├── design\                               # 视觉设计稿（preview.png / index.html）
+├── webui\                                # 完整保留的 WebUI 渲染层（index.html / styles.css / app.js / builtins.js / assets）
 ├── packaging\
 │   ├── Package.appxmanifest.template     # MSIX 商店打包清单模板
-│   ├── pack.ps1                          # 一键打包
+│   ├── SetupStub.cs                      # 免运行库图形化一键安装向导
+│   ├── pack.ps1                          # 一键编译与打包
+│   ├── publish-release.ps1               # 双仓代码与发行版同步发布
 │   └── sign-license.ps1                  # 激活码签发（私钥不入库）
-├── tools\
-│   └── LicenseSigner\                    # 离线签发工具（不随客户端发布）
-├── plugins\                              # 新增独立小组件插件源码目录（按需加载）
-│   ├── QuickLinksPlugin\                 # 示例插件：快捷启动（含 plugin.json）
-│   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话，真实数据）
-│   ├── PhotosPlugin\                     # 回忆（读取「图片\MinusOne」，空目录用渐变占位）
-│   ├── RemindersPlugin\                  # 提醒事项（可勾选清单，状态存 config）
-│   └── ShortcutsPlugin\                  # 快捷开关（系统设置深链，Wi-Fi 状态真实高亮）
-└── src\
-    ├── MinusOne.Licensing\               # 授权令牌编解码 + ECDSA P-256 验签（客户端与签发工具共用）
-    ├── MinusOne.Sdk\                     # 插件契约 SDK（IWidgetPlugin, IWidgetContent, PluginManifest, WidgetSize）
-    └── MinusOne\
-        ├── MinusOne.csproj               # net8.0-windows10.0.19041.0 (WPF + WinForms NotifyIcon)
-        ├── app.manifest                  # asInvoker 免提权声明
-        ├── App.xaml / App.xaml.cs        # 单实例互斥、服务初始化、系统托盘
-        ├── Models\                       # AppSettings, WidgetInstance, LicenseStatus
-        ├── Plugins\                      # WidgetPluginManager (plugin.json 发现 + 可回收 AssemblyLoadContext)
-        ├── Services\                     # StorageService, StartupService, LicenseService, ThemeService, SystemMetricsService
-        ├── Native\                       # Win32Interop (DWM Acrylic / ToolWindow / DesktopLayer Pin)
-        ├── Layout\                       # WidgetGridEngine (2D 占用网格 + 列宽吸附)
-        ├── Themes\                       # DarkTheme.xaml / LightTheme.xaml
-        ├── Widgets\                      # WidgetCatalog, WidgetCard, RingGauge 及内置组件
-        └── Windows\                      # EdgeTriggerWindow, SidebarWindow, ActivationDialog
+├── plugins\                              # 独立 Web 小组件插件源码目录（按需加载，零 DLL）
+│   ├── ClipboardPlugin\                  # 剪贴板历史
+│   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）
+│   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话 + 同步歌词）
+│   ├── PhotosPlugin\                     # 回忆相册（缩略图缓存）
+│   ├── QuickLinksPlugin\                 # 快捷启动
+│   ├── RemindersPlugin\                  # 提醒事项
+│   └── ShortcutsPlugin\                  # 快捷开关（系统音量/Wi-Fi/蓝牙/防休眠/内存清理等）
+└── src-tauri\                            # Rust + Tauri v2 原生桌面宿主
+    ├── Cargo.toml                        # MinusOne 主程序 + license-signer 离线签发工具
+    ├── tauri.conf.json                   # Tauri 配置（frontendDist = "../webui"）
+    ├── build.rs                          # asInvoker 免提权 + PerMonitorV2 清单嵌入
+    ├── icons\MinusOne.ico                # 应用图标
+    └── src\
+        ├── main.rs                       # 单实例互斥与唤醒入口
+        ├── lib.rs                        # Tauri 初始化、系统托盘、m1asset 资源协议
+        ├── bin\license_signer.rs         # 纯 Rust 离线激活码签发工具
+        ├── models.rs                     # 配置模型（v1~v5 自动迁移）与全量桥接数据结构
+        ├── log.rs                        # 3MB 环形截断日志 MinusOne.log
+        ├── storage.rs                    # 双模式 Data\ 存储与原子写入
+        ├── licensing.rs                  # Base32 + ECDSA P-256 + Win32 DPAPI 离线授权（100% 兼容旧版 license.json）
+        ├── plugins.rs                    # plugin.json 零开销清单发现
+        ├── win32.rs                      # DWM 透明无框合成、Progman 桌面嵌入、遮挡/全屏/游戏模式检测
+        ├── edge_trigger.rs               # 原生 Win32 分层右侧贴边触发条（零全局钩子、零额外 WebView2）
+        ├── notification.rs               # 原生 Win32 分层毛玻璃横幅通知栈
+        ├── sidebar.rs                    # 侧边栏状态机（防闪烁预唤醒抬升）与 49 类 WebUI 消息路由
+        └── services\                     # 系统遥测、快捷控制、SMTC 媒体、蓝牙/罗技电量、剪贴板、局域网快传、天气、自动更新等
 ```
 
 ---
 
 ## 7. 本地构建、自动打包与运行
-> **强制开发约定（每次改代码必做）**：**每次修改任何运行代码（主程序、SDK、WebUI、插件或安装器）后，必须执行 `packaging\pack.ps1` 重新生成 `dist\` 下的全部内容**（包括 `dist\MinusOne\`、`dist\安装-MinusOne.bat`、`dist\MinusOne-v<版本>-win-x64.zip` 以及独立一键安装程序 `dist\MinusOne-Setup-v<版本>-win-x64.exe`），严禁只改代码不更新 `dist\` 产物。若**没有修改代码、仅修改说明文档**（如 `AGENT.md`、`README.md`、`docs\` 等），则无需重新打包，详见 §8.1 第 4 条。
-
-本机 `.NET 8 SDK` 安装在用户目录 `%LOCALAPPDATA%\Microsoft\dotnet`（已加入用户 `PATH`）。
+> **强制开发约定（每次改代码必做）**：**每次修改任何运行代码（Rust 宿主、WebUI、插件或安装器）后，必须执行 `packaging\pack.ps1` 重新生成 `dist\` 下的全部内容**（包括 `dist\MinusOne\`、`dist\安装-MinusOne.bat`、`dist\MinusOne-v<版本>-win-x64.zip` 以及独立一键安装程序 `dist\MinusOne-Setup-v<版本>-win-x64.exe`），严禁只改代码不更新 `dist\` 产物。若**没有修改代码、仅修改说明文档**（如 `AGENT.md`、`README.md`、`docs\` 等），则无需重新打包，详见 §8.1 第 4 条。
 
 ### 一键打包（唯一推荐入口）
 
@@ -338,27 +343,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\pack.ps1
 # 可选：-NoZip 不出压缩包与安装器 / -SkipBuild 只重新组装已有产物
 ```
 
-脚本按顺序完成：读取 `MinusOne.csproj` 的 `<Version>` → 停止运行中的实例 → 备份并稍后还原 `dist\MinusOne\Data\`（本地数据不入包）→ `dotnet publish` 主程序 → 部署 `plugins\*` Web 插件到 `dist\MinusOne\Plugins\<槽位>\` → 删除 `.pdb` 与日志 → 写入安装/卸载脚本 → 生成绿色分发包 `.zip` 与独立一键安装程序 `MinusOne-Setup-v<版本>-win-x64.exe`（基于 `packaging\SetupStub.cs` 内嵌压缩包编译，带图标与免提权清单，小白双击即可安装）。
+脚本按顺序完成：读取 `src-tauri\Cargo.toml` 的 `version`（并同步 `tauri.conf.json`）→ 停止运行中的实例 → 备份并稍后还原 `dist\MinusOne\Data\`（本地数据不入包）→ `cargo build --release --bin MinusOne` 编译免运行库单文件原生程序 → 部署 `plugins\*` Web 插件到 `dist\MinusOne\Plugins\<槽位>\` → 清理日志 → 写入安装/卸载脚本 → 生成绿色分发包 `.zip` 与独立一键安装程序 `MinusOne-Setup-v<版本>-win-x64.exe`（基于 `packaging\SetupStub.cs` 内嵌压缩包编译，免下载 `.NET 8` 运行库、免管理员提权，小白双击秒装）。
 
 ### 产物布局（全部在 `dist\`）
 
 ```
 dist\
-├── MinusOne\                              # 可直接运行的目录（框架依赖，需 .NET 8 桌面运行时）
-│   ├── MinusOne.exe
-│   ├── Plugins\Music|Photos|QuickLinks|Reminders|Shortcuts\
+├── MinusOne\                              # 可直接运行的免运行库原生目录
+│   ├── MinusOne.exe                       # 单文件原生 Tauri/Rust 主程序（内嵌 WebUI）
+│   ├── Plugins\Clipboard|FileDrop|Music|Photos|QuickLinks|Reminders|Shortcuts\
 │   ├── 卸载-MinusOne.bat
 │   └── Data\                              # 运行时生成，本地数据，不进 zip / exe
 ├── 安装-MinusOne.bat                       # 脚本版安装器（源文件在 packaging\，版本号由脚本注入）
-├── MinusOne-v<版本>-win-x64.zip            # 绿色便携分发包（不含 Data\ 与 .pdb）
-└── MinusOne-Setup-v<版本>-win-x64.exe      # 独立单文件图形化一键安装程序（供小白直接下载双击安装）
+├── MinusOne-v<版本>-win-x64.zip            # 绿色便携分发包（不含 Data\）
+└── MinusOne-Setup-v<版本>-win-x64.exe      # 独立单文件图形化一键安装程序（供小白直接下载双击秒装）
 ```
 
 ### 日常调试命令
 
 ```powershell
-dotnet build .\MinusOne.sln -c Debug
-dotnet run --project .\src\MinusOne\MinusOne.csproj
+cargo check --manifest-path .\src-tauri\Cargo.toml --bins
+cargo run --manifest-path .\src-tauri\Cargo.toml --bin MinusOne
 ```
 
 ### 发布前自检
@@ -381,7 +386,7 @@ dotnet run --project .\src\MinusOne\MinusOne.csproj
 **每次发布新版本或对外同步到 GitHub 与 Gitee 时，必须严格遵守以下四条规则：**
 
 1. **每次发版必须更新版本号，严禁同版本覆盖**：
-   - 发版前必须先递增 `src/MinusOne/MinusOne.csproj` 中的 `<Version>` 版本号（通常 Patch 号 +1，例如 `0.2.3` → `0.2.4`；大功能迭代可递增 Minor 号）。
+   - 发版前必须先递增 `src-tauri/Cargo.toml` 中的 `version` 版本号（通常 Patch 号 +1，例如 `0.3.0` → `0.3.1`；大功能迭代可递增 Minor 号，`pack.ps1` 会自动同步至 `tauri.conf.json`）。
    - **严禁复用已发布过的版本号强推覆盖旧 Tag 或旧 Release**（一是为了保留清晰可追溯的历史版本归档，二是为了让老版本客户端的内置自动更新功能能通过版本号比对立即检测到新版本）。`publish-release.ps1` 会自动检查远端 Tag，若检测到同版本号已存在将直接拒绝覆盖。
 2. **每次发版必须说明详细的升级内容**：
    - 发版前必须结合上一个 Tag 之后的实际改动，通过 `-ReleaseNotes`（或 `-NotesFile`）编写**详细、具体的升级内容说明**，按 **新增功能 / 体验优化 / 问题修复** 清晰分条列出（说明具体改了什么功能、解决了什么问题、给用户带来什么变化），同步展示在 GitHub Releases 与 Gitee 发行版页面中。
@@ -390,7 +395,7 @@ dotnet run --project .\src\MinusOne\MinusOne.csproj
    - 同时将源码与新版本标签 `v<版本>` 推送到 GitHub 与 Gitee，并将最新编译的 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip` 同步上传至两个仓库的发行版：
 
 ```powershell
-# 1) 先在 src/MinusOne/MinusOne.csproj 升级一个小版本号（如 0.2.0 -> 0.2.1）
+# 1) 先在 src-tauri/Cargo.toml 升级一个小版本号（如 0.3.0 -> 0.3.1）
 # 2) 一键执行：隐私审计 -> 版本防覆盖检查 -> pack.ps1 打包 -> 双仓推送代码与新 Tag -> 双仓发布 EXE 发行版与更新说明
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.ps1 -ReleaseNotes "### 更新内容`n- 新增 ...`n- 优化 ...`n- 修复 ..."
 ```
@@ -413,7 +418,7 @@ git push gitee HEAD:master
 上传代码前必须确保以下文件被 `.gitignore` 与 `publish-release.ps1` 安全门禁严格排除，**绝对禁止提交或推送到任何远端仓库**：
 - **授权签名私钥与令牌**：`%USERPROFILE%\.minusone\private.pem`、任何 `*.pem`、`*.key`、`*.pfx`、`*.p12`、`*.snk`、`*.lic`、`*.token`、`.env*`。
 - **本地运行与用户隐私数据**：`Data\`、`settings.json`、`license.json`、`weather-cache.json`、`MinusOne.log*`。
-- **个人收款码与微信二维码原图**：`src/MinusOne/WebUI/assets/*.png`、`*.jpg`（三张码的公开范围见 §9.3：入群码与作者码入库，赞赏码排除；改动前需作者本人确认）。
+- **个人收款码与微信二维码原图**：`webui/assets/*.png`、`*.jpg`（三张码的公开范围见 §9.3：入群码与作者码入库，赞赏码排除；改动前需作者本人确认）。
 - **本地开发工具与会话缓存**：`.workbuddy\`（含浏览器缓存与会话记忆）、`.idea\`、`.vs\`、`dist\`、`bin\`、`obj\`。
 
 ---
@@ -439,7 +444,7 @@ git push gitee HEAD:master
 - 改动较大导致界面变化时，重新跑一遍上面两步覆盖 `docs\assets\` 同名文件即可，README 不需要改动。
 
 ### 9.3 二维码
-- 三张码都在 `src\MinusOne\WebUI\assets\`：`qr-pay.png`（赞赏）、`qr-group.png`（入群）、`qr-author.png`（作者微信），600×600、带白色静区。
+- 三张码都在 `webui\assets\`：`qr-pay.png`（赞赏）、`qr-group.png`（入群）、`qr-author.png`（作者微信），600×600、带白色静区。
 - **公开策略**：`qr-group.png` 与 `qr-author.png` 随源码提交，README 直接引用这两张（不再在 `docs\assets\` 存副本，一份码一个来源）；
   `qr-pay.png` 仍在 `.gitignore` 里排除，只随 `pack.ps1` 进 `dist`，不进源码分支。
 - 调整公开范围时必须**同时**改 `.gitignore` 与 README 的 `<img>`，只改一边会出现「仓库里没图 → 破图」或「码已泄露还以为没公开」。

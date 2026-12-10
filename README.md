@@ -23,7 +23,7 @@
   <p>
     <img alt="Version" src="https://img.shields.io/github/v/release/gyl-coding/MinusOne?label=version">
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4">
-    <img alt=".NET" src="https://img.shields.io/badge/.NET-8-512BD4">
+    <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2.0%20(Rust)-FFC131">
     <img alt="WebView2" src="https://img.shields.io/badge/UI-WebView2%20glass-2E7DF6">
     <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-blue">
     <img alt="Gitee" src="https://img.shields.io/badge/mirror-Gitee-C71D23">
@@ -111,12 +111,12 @@ Windows 的桌面小组件要联网、要微软账号、还会自己弹出来；
 3. 装好后面板就在屏幕右侧，鼠标扫到右边缘即可唤出。托盘图标左键单击开合面板，右键菜单里有编辑模式、设置与 Pro 激活、日志文件。
 4. 内置更新检查（1 小时 / 12 小时 / 1 天可选）：发现新版本会静默下载，点一下装好重启即可。
 
-开机自启默认是关的，想要的话在设置里自己勾。运行环境需要 Windows 10 (19041+) 或 Windows 11 x64；没装 .NET 8 桌面运行时的话，安装程序会提示并帮你下载。
+开机自启默认是关的，想要的话在设置里自己勾。运行环境需要 Windows 10 (19041+) 或 Windows 11 x64；基于原生 Tauri (Rust) 构建，免安装 .NET 运行库，下载即可直接运行。
 
 <details>
 <summary><b>装不上 / 打不开怎么办</b></summary>
 
-- **提示缺少 .NET 运行时**：装一次 [.NET 8 桌面运行时](https://dotnet.microsoft.com/download/dotnet/8.0) 即可，安装器里也有代理下载按钮。
+- **精简版系统缺少 WebView2**：Windows 10 / 11 默认自带 Microsoft Edge WebView2；若使用极端精简版系统缺失该组件，一键安装程序会自动补充（约 1.7 MB）。
 - **点了没反应**：MinusOne 是单实例的，先看托盘有没有图标；托盘菜单里「打开日志文件」会直接定位到 `MinusOne.log`，最近的启动、插件加载、授权结果都在里面。
 - **面板不弹出**：全屏游戏会自动静默，可以先把「游戏模式」关掉试试；另外检查设置里的固定方式是不是被改成了「固定」。
 - **想彻底删掉**：卸载后数据还留在安装目录的 `Data\`、`Plugins\` 下，手动把整个目录删掉就干净了。
@@ -134,11 +134,11 @@ Windows 的桌面小组件要联网、要微软账号、还会自己弹出来；
 <table align="center">
   <tr>
     <td align="center">
-      <img src="src/MinusOne/WebUI/assets/qr-group.png" width="240" alt="MinusOne 微信用户交流群二维码"><br>
+      <img src="webui/assets/qr-group.png" width="240" alt="MinusOne 微信用户交流群二维码"><br>
       <b>用户交流群</b>
     </td>
     <td align="center">
-      <img src="src/MinusOne/WebUI/assets/qr-author.png" width="240" alt="作者微信二维码"><br>
+      <img src="webui/assets/qr-author.png" width="240" alt="作者微信二维码"><br>
       <b>作者微信</b>
     </td>
   </tr>
@@ -154,10 +154,10 @@ Windows 的桌面小组件要联网、要微软账号、还会自己弹出来；
 架构红线、插件开发规范、网格布局常量、构建打包与双仓发布流程，都写在 [AGENT.md](AGENT.md) 里。
 
 ```powershell
-# 调试运行（需要 .NET 8 SDK）
-dotnet run --project .\src\MinusOne\MinusOne.csproj
+# 调试运行（需要 Rust 工具链）
+cargo run --manifest-path .\src-tauri\Cargo.toml --bin MinusOne
 
-# 一键打包：dist\ 下的绿色包与一键安装程序
+# 一键打包：dist\ 下的绿色包与免运行库一键安装程序
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\pack.ps1
 ```
 

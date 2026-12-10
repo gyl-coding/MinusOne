@@ -1,0 +1,493 @@
+use crate::win32::{
+    get_cursor_pos_px, primary_screen_metrics, promote_topmost, set_click_through,
+};
+use parking_lot::Mutex;
+use std::ffi::c_void;
+use std::ptr::null_mut;
+use std::sync::Arc;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, KillTimer, LoadCursorW, RegisterClassExW,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, IDC_HAND, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+const TIMER_HOVER: usize = 1;
+const TIMER_GUARD: usize = 2;
+
+struct EdgeState {
+    hwnd: isize,
+    delay_ms: u32,
+    visible: bool,
+    hovered: bool,
+    tracking_leave: bool,
+    cursor_at_edge_active: bool,
+    hover_timer_active: bool,
+    suppressed: bool,
+    win_x: i32,
+    win_y: i32,
+    win_w: i32,
+    win_h: i32,
+    should_suppress: Box<dyn Fn() -> bool + Send + Sync>,
+    on_triggered: Box<dyn Fn() + Send + Sync>,
+}
+
+#[derive(Clone)]
+pub struct EdgeTriggerWindow {
+    inner: Arc<Mutex<EdgeState>>,
+}
+
+impl EdgeTriggerWindow {
+    pub fn create(
+        delay_ms: i32,
+        should_suppress: impl Fn() -> bool + Send + Sync + 'static,
+        on_triggered: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let clamped_delay = delay_ms.clamp(40, 1000) as u32;
+        let state = Arc::new(Mutex::new(EdgeState {
+            hwnd: 0,
+            delay_ms: clamped_delay,
+            visible: false,
+            hovered: false,
+            tracking_leave: false,
+            cursor_at_edge_active: false,
+            hover_timer_active: false,
+            suppressed: false,
+            win_x: 0,
+            win_y: 0,
+            win_w: 8,
+            win_h: 400,
+            should_suppress: Box::new(should_suppress),
+            on_triggered: Box::new(on_triggered),
+        }));
+
+        unsafe {
+            let hinst = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+            let class_name: Vec<u16> = "MinusOneEdgeTriggerWnd\0".encode_utf16().collect();
+            let hand_cursor = LoadCursorW(None, IDC_HAND).unwrap_or_default();
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(edge_wnd_proc),
+                hInstance: hinst.into(),
+                hCursor: hand_cursor,
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&wc);
+
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                8,
+                400,
+                HWND::default(),
+                None,
+                hinst,
+                None,
+            )
+            .unwrap_or_default();
+
+            if !hwnd.0.is_null() {
+                let raw_arc = Arc::into_raw(state.clone());
+                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_arc as isize);
+                state.lock().hwnd = hwnd.0 as isize;
+            }
+        }
+
+        let et = Self { inner: state };
+        et.reposition();
+        et
+    }
+
+    pub fn show(&self) {
+        let hwnd = {
+            let mut st = self.inner.lock();
+            if st.hwnd == 0 {
+                return;
+            }
+            st.visible = true;
+            HWND(st.hwnd as *mut c_void)
+        };
+        self.reposition();
+        self.refresh_suppression_state();
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetTimer(hwnd, TIMER_GUARD, 180, None);
+        }
+    }
+
+    pub fn hide(&self) {
+        let hwnd = {
+            let mut st = self.inner.lock();
+            if st.hwnd == 0 {
+                return;
+            }
+            st.visible = false;
+            st.hovered = false;
+            st.cursor_at_edge_active = false;
+            st.hover_timer_active = false;
+            HWND(st.hwnd as *mut c_void)
+        };
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_HOVER);
+            let _ = KillTimer(hwnd, TIMER_GUARD);
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+
+    pub fn reposition(&self) {
+        let m = primary_screen_metrics();
+        let top_safe_dip = 46.0;
+        let width_dip = 8.0;
+        let screen_right_dip = m.work_right_dip.max(m.screen_w_dip);
+        let top_dip = m.work_top_dip + top_safe_dip;
+        let height_dip = (m.work_height_dip() - top_safe_dip).max(120.0);
+        let left_dip = screen_right_dip - width_dip;
+
+        let x_px = (left_dip * m.scale_x).round() as i32;
+        let y_px = (top_dip * m.scale_y).round() as i32;
+        let w_px = ((width_dip * m.scale_x).round() as i32).max(6);
+        let h_px = ((height_dip * m.scale_y).round() as i32).max(120);
+
+        let (hwnd, suppressed, hovered) = {
+            let mut st = self.inner.lock();
+            st.win_x = x_px;
+            st.win_y = y_px;
+            st.win_w = w_px;
+            st.win_h = h_px;
+            (HWND(st.hwnd as *mut c_void), st.suppressed, st.hovered)
+        };
+
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+                );
+            }
+            paint_pill_layered(hwnd, x_px, y_px, w_px, h_px, m.scale_x, hovered, suppressed);
+        }
+    }
+
+    pub fn refresh_suppression_state(&self) {
+        let (hwnd, visible, suppress, delay_ms) = {
+            let st = self.inner.lock();
+            if st.hwnd == 0 || !st.visible {
+                return;
+            }
+            let sup = (st.should_suppress)();
+            (HWND(st.hwnd as *mut c_void), st.visible, sup, st.delay_ms)
+        };
+        if !visible {
+            return;
+        }
+
+        let m = primary_screen_metrics();
+        if suppress {
+            let (x, y, w, h, changed) = {
+                let mut st = self.inner.lock();
+                if st.hover_timer_active {
+                    unsafe {
+                        let _ = KillTimer(hwnd, TIMER_HOVER);
+                    }
+                    st.hover_timer_active = false;
+                }
+                st.cursor_at_edge_active = false;
+                st.hovered = false;
+                let ch = !st.suppressed;
+                st.suppressed = true;
+                (st.win_x, st.win_y, st.win_w, st.win_h, ch)
+            };
+            set_click_through(hwnd, true);
+            if changed {
+                paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, true);
+            }
+            return;
+        }
+
+        set_click_through(hwnd, false);
+        promote_topmost(hwnd);
+
+        let (cx, cy) = get_cursor_pos_px();
+        let min_y = m.work_top_px + (46.0 * m.scale_y).round() as i32;
+        let max_y = m.work_bottom_px;
+        let at_right_edge =
+            cx >= m.screen_right_px - 4 && cx <= m.screen_right_px && cy >= min_y && cy <= max_y;
+
+        let mut repaint: Option<(i32, i32, i32, i32, bool)> = None;
+        {
+            let mut st = self.inner.lock();
+            if st.suppressed {
+                st.suppressed = false;
+                repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.hovered));
+            }
+            if at_right_edge {
+                if !st.cursor_at_edge_active && !st.hover_timer_active {
+                    st.cursor_at_edge_active = true;
+                    st.hovered = true;
+                    st.hover_timer_active = true;
+                    unsafe {
+                        let _ = SetTimer(hwnd, TIMER_HOVER, delay_ms, None);
+                    }
+                    repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, true));
+                }
+            } else if st.cursor_at_edge_active && cx < m.screen_right_px - 14 {
+                st.cursor_at_edge_active = false;
+                st.hovered = false;
+                if st.hover_timer_active {
+                    unsafe {
+                        let _ = KillTimer(hwnd, TIMER_HOVER);
+                    }
+                    st.hover_timer_active = false;
+                }
+                repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, false));
+            }
+        }
+
+        if let Some((x, y, w, h, hov)) = repaint {
+            paint_pill_layered(hwnd, x, y, w, h, m.scale_x, hov, false);
+        }
+    }
+}
+
+unsafe extern "system" fn edge_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Mutex<EdgeState>;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state_mutex = &*ptr;
+
+    match msg {
+        WM_SETCURSOR => {
+            if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
+                windows::Win32::UI::WindowsAndMessaging::SetCursor(cur);
+                return LRESULT(1);
+            }
+        }
+        WM_MOUSEMOVE => {
+            let mut repaint = None;
+            {
+                let mut st = state_mutex.lock();
+                if !(st.should_suppress)() {
+                    if !st.tracking_leave {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+                        st.tracking_leave = true;
+                    }
+                    if !st.hovered || !st.hover_timer_active {
+                        st.hovered = true;
+                        st.hover_timer_active = true;
+                        let _ = SetTimer(hwnd, TIMER_HOVER, st.delay_ms, None);
+                        repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h));
+                    }
+                }
+            }
+            if let Some((x, y, w, h)) = repaint {
+                let m = primary_screen_metrics();
+                paint_pill_layered(hwnd, x, y, w, h, m.scale_x, true, false);
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            let mut repaint = None;
+            {
+                let mut st = state_mutex.lock();
+                st.tracking_leave = false;
+                st.cursor_at_edge_active = false;
+                if st.hover_timer_active {
+                    let _ = KillTimer(hwnd, TIMER_HOVER);
+                    st.hover_timer_active = false;
+                }
+                if st.hovered {
+                    st.hovered = false;
+                    repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.suppressed));
+                }
+            }
+            if let Some((x, y, w, h, sup)) = repaint {
+                let m = primary_screen_metrics();
+                paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, sup);
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let cb_ok = {
+                let mut st = state_mutex.lock();
+                if st.hover_timer_active {
+                    let _ = KillTimer(hwnd, TIMER_HOVER);
+                    st.hover_timer_active = false;
+                }
+                !(st.should_suppress)()
+            };
+            if cb_ok {
+                (state_mutex.lock().on_triggered)();
+            }
+            return LRESULT(0);
+        }
+        WM_TIMER => {
+            let id = wparam.0;
+            if id == TIMER_HOVER {
+                let fire = {
+                    let mut st = state_mutex.lock();
+                    let _ = KillTimer(hwnd, TIMER_HOVER);
+                    st.hover_timer_active = false;
+                    st.cursor_at_edge_active = false;
+                    !(st.should_suppress)()
+                };
+                if fire {
+                    (state_mutex.lock().on_triggered)();
+                }
+            } else if id == TIMER_GUARD {
+                let arc_clone = {
+                    Arc::increment_strong_count(ptr);
+                    Arc::from_raw(ptr)
+                };
+                let wrapper = EdgeTriggerWindow { inner: arc_clone };
+                wrapper.refresh_suppression_state();
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn paint_pill_layered(
+    hwnd: HWND,
+    win_x: i32,
+    win_y: i32,
+    w: i32,
+    h: i32,
+    scale: f64,
+    hovered: bool,
+    suppressed: bool,
+) {
+    if hwnd.0.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+
+    unsafe {
+        let mem_dc = CreateCompatibleDC(HDC::default());
+        if mem_dc.is_invalid() {
+            return;
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits_ptr: *mut c_void = null_mut();
+        let Ok(hbmp) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
+        else {
+            let _ = DeleteDC(mem_dc);
+            return;
+        };
+        if hbmp.is_invalid() || bits_ptr.is_null() {
+            let _ = DeleteDC(mem_dc);
+            return;
+        }
+
+        let old = SelectObject(mem_dc, hbmp);
+        let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (w * h) as usize);
+
+        if suppressed {
+            pixels.fill(0x00000000);
+        } else {
+            // 1/255 alpha so window receives hit-testing across full height
+            pixels.fill(0x01000000);
+
+            let pill_w = (7.0 * scale).max(3.0);
+            let pill_h = (if hovered { 96.0 } else { 76.0 }) * scale;
+            let margin_r = 1.5 * scale;
+            let radius = (4.0 * scale).min(pill_w * 0.5);
+            let alpha_max: f64 = if hovered { 140.0 } else { 77.0 };
+
+            let cx = (w as f64) - margin_r - pill_w * 0.5;
+            let cy = (h as f64) * 0.5;
+            let half_w = pill_w * 0.5;
+            let half_h = pill_h * 0.5;
+
+            let y0 = ((cy - half_h - 2.0).floor() as i32).max(0);
+            let y1 = ((cy + half_h + 2.0).ceil() as i32).min(h);
+            for py in y0..y1 {
+                for px in 0..w {
+                    let dx = ((px as f64 + 0.5) - cx).abs() - (half_w - radius).max(0.0);
+                    let dy = ((py as f64 + 0.5) - cy).abs() - (half_h - radius).max(0.0);
+                    let dist = (dx.max(0.0).hypot(dy.max(0.0)) + dx.min(0.0).max(dy.min(0.0)))
+                        - radius;
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let a = (alpha_max * cov).round().clamp(1.0, 255.0) as u32;
+                        // Premultiplied ARGB white: R=G=B=a
+                        pixels[(py * w + px) as usize] = (a << 24) | (a << 16) | (a << 8) | a;
+                    }
+                }
+            }
+        }
+
+        let dst_pt = POINT { x: win_x, y: win_y };
+        let sz = SIZE { cx: w, cy: h };
+        let src_pt = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            HDC::default(),
+            Some(&dst_pt),
+            Some(&sz),
+            mem_dc,
+            Some(&src_pt),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+
+        let _ = SelectObject(mem_dc, old);
+        let _ = DeleteObject(hbmp);
+        let _ = DeleteDC(mem_dc);
+    }
+}

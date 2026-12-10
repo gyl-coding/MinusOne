@@ -1,7 +1,12 @@
 # ---------- 构建产物 ----------
 [Bb]in/
 [Oo]bj/
+!src-tauri/src/bin/
+!src-tauri/src/bin/**
 dist/
+target/
+src-tauri/target/
+src-tauri/gen/
 .vs/
 .idea/
 .workbuddy/
@@ -42,6 +47,7 @@ MinusOne.log*
 
 # ---------- WebUI 真实二维码（收款码，不入公开源码分支） ----------
 src/MinusOne/WebUI/assets/qr-pay.png
+webui/assets/qr-pay.png
 
 # ---------- 离屏渲染自检产物 ----------
 design/render.png
