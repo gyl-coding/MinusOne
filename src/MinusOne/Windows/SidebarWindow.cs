@@ -50,6 +50,8 @@ public sealed class SidebarWindow : Window
     private readonly NotificationService _notificationService;
     private readonly BluetoothBatteryService _btBatteryService;
     private readonly SystemControlService _systemControl;
+    private readonly ClipboardHistoryService _clipboardService;
+    private readonly FileDropService _fileDropService;
     private readonly WidgetPluginManager _pluginManager;
     private readonly EdgeTriggerWindow _edgeTrigger;
 
@@ -110,17 +112,42 @@ public sealed class SidebarWindow : Window
         _notificationService = new NotificationService(settings, theme);
         _btBatteryService = new BluetoothBatteryService();
         _systemControl = new SystemControlService();
+        _clipboardService = new ClipboardHistoryService(storage);
+        _fileDropService = new FileDropService();
         _pluginManager = pluginManager;
         _edgeTrigger = edgeTrigger;
 
-        // Restore custom photos directory from PhotosPlugin independent config if present
-        if (_storage.LoadScopedConfig(true, "plugin.photos") is { } phCfg &&
-            phCfg.ValueKind == JsonValueKind.Object &&
-            phCfg.TryGetProperty("folder", out var folderProp) &&
-            folderProp.ValueKind == JsonValueKind.String)
+        // 恢复局域网快传的自定义接收目录配置
+        var fdCfg = _storage.LoadScopedConfig(true, "plugin.filedrop");
+        if (fdCfg is { ValueKind: JsonValueKind.Object } fdObj &&
+            fdObj.TryGetProperty("receiveDir", out var rdirProp) &&
+            rdirProp.GetString() is { Length: > 0 } savedReceiveDir)
         {
-            _nativeData.SetCustomPhotosDirectory(folderProp.GetString());
+            _fileDropService.SetReceiveDirectory(savedReceiveDir);
         }
+
+        _fileDropService.StateChanged += snap =>
+        {
+            _ = Dispatcher.BeginInvoke(() => PostToWeb(new { type = "fileDropUpdated", fileDrop = snap }));
+        };
+        _fileDropService.FileReceived += item =>
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+                _notificationService.Show("局域网快传收到文件", $"{item.FileName}（来自 {item.SenderName}）", "filedrop"));
+        };
+
+        _btBatteryService.BatteriesChanged += devices =>
+        {
+            _ = Dispatcher.BeginInvoke(() => PostToWeb(new { type = "bluetoothBatteriesUpdated", devices }));
+        };
+
+        _clipboardService.HistoryChanged += items =>
+        {
+            _ = Dispatcher.BeginInvoke(() => PostToWeb(new { type = "clipboardUpdated", items }));
+        };
+
+        // Restore referenced photo files from PhotosPlugin independent config (only file path references are stored)
+        SyncReferencedPhotosFromConfig(_storage.LoadScopedConfig(true, "plugin.photos"));
 
         _settings.UpdateCheckIntervalHours = UpdateService.NormalizeIntervalHours(_settings.UpdateCheckIntervalHours);
 
@@ -266,7 +293,8 @@ public sealed class SidebarWindow : Window
     {
         Win32Interop.HideFromAltTab(this);
 
-        var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var source = HwndSource.FromHwnd(hwnd);
         if (source?.CompositionTarget is not null)
         {
             // 非分层窗口默认把 alpha=0 的区域合成成黑色。置为 Transparent 之后，
@@ -278,6 +306,7 @@ public sealed class SidebarWindow : Window
         ApplyWindowLayerState();
 
         source?.AddHook(WndProcHook);
+        _clipboardService.AttachToWindow(hwnd);
     }
 
     private bool IsRestingOnDesktopLayer => _settings.DesktopAlwaysVisible && !_isFloatingOverlay;
@@ -298,6 +327,10 @@ public sealed class SidebarWindow : Window
                 int screenMax = WidgetGridEngine.CalculateMaxColumnsForScreen(SystemParameters.WorkArea.Width);
                 PostToWeb(new { type = "screenMetrics", maxScreenColumns = screenMax });
             }
+        }
+        else if (msg == ClipboardHistoryService.WM_CLIPBOARDUPDATE)
+        {
+            _ = Dispatcher.BeginInvoke(() => _clipboardService.OnClipboardUpdated());
         }
         return IntPtr.Zero;
     }
@@ -337,7 +370,9 @@ public sealed class SidebarWindow : Window
                 core.SetVirtualHostNameToFolderMapping("userplugins.minusone.local", _pluginManager.UserPluginsDirectory, CoreWebView2HostResourceAccessKind.Allow);
             }
 
-            RemapPhotosVirtualHost(core);
+            // Serve lightweight cached thumbnails for referenced user photos natively via virtual host mapping
+            var photosCacheDir = _storage.GetPluginCacheDirectory("plugin.photos");
+            core.SetVirtualHostNameToFolderMapping("photos.minusone.local", photosCacheDir, CoreWebView2HostResourceAccessKind.Allow);
 
             // 伪液态玻璃：把壁纸所在的目录挂到虚拟主机，页面里用同一张图复刻桌面，
             // 卡片才能用 backdrop-filter 模糊到"真实的壁纸"（DWM 层取不到）。
@@ -588,6 +623,10 @@ public sealed class SidebarWindow : Window
                         if (!string.IsNullOrWhiteSpace(pid))
                         {
                             _storage.SaveScopedConfig(isPlugin: true, pid, pcfgProp);
+                            if (string.Equals(pid, "plugin.photos", StringComparison.OrdinalIgnoreCase))
+                            {
+                                SyncReferencedPhotosFromConfig(pcfgProp);
+                            }
                         }
                     }
                     break;
@@ -628,6 +667,22 @@ public sealed class SidebarWindow : Window
                     if (root.TryGetProperty("action", out var swActProp))
                     {
                         string swAct = swActProp.GetString() ?? string.Empty;
+                        if (string.Equals(swAct, "dnd", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _settings.NotificationsEnabled = !_settings.NotificationsEnabled;
+                            SaveSettings();
+                            var swSnap = await _systemControl.GetStateAsync();
+                            PostToWeb(new
+                            {
+                                type = "systemSwitchesUpdated",
+                                switches = swSnap,
+                                ok = true,
+                                message = string.Empty,
+                                action = swAct,
+                                notificationsEnabled = _settings.NotificationsEnabled
+                            });
+                            break;
+                        }
                         var (ok, msg, swState) = await _systemControl.ExecuteAsync(swAct);
                         PostToWeb(new { type = "systemSwitchesUpdated", switches = swState, ok, message = msg, action = swAct });
                         if (swAct == "cleanMemory" && !string.IsNullOrWhiteSpace(msg))
@@ -668,27 +723,141 @@ public sealed class SidebarWindow : Window
                     }
                     break;
 
-                case "pickPhotosFolder":
+                case "pickPhotoFiles":
                     {
-                        string? folder = null;
+                        bool append = root.TryGetProperty("append", out var apProp) && apProp.ValueKind == JsonValueKind.True;
+                        int slot = root.TryGetProperty("slot", out var slotProp) && slotProp.TryGetInt32(out var sIdx) ? sIdx : -1;
+                        IReadOnlyList<string>? pickedFiles = null;
                         _isModalDialogOpen = true;
                         try
                         {
-                            folder = _nativeData.PickFolder("选择「回忆」相册组件要展示的本地图片文件夹", _nativeData.ActivePhotosDirectory);
+                            pickedFiles = _nativeData.PickPhotoFiles(multiselect: slot < 0);
                         }
                         finally
                         {
                             _isModalDialogOpen = false;
                             if (_isOpen && _isFloatingOverlay) Activate();
                         }
-                        if (!string.IsNullOrWhiteSpace(folder))
+                        if (pickedFiles is { Count: > 0 })
                         {
-                            _nativeData.SetCustomPhotosDirectory(folder);
-                            if (_webView.CoreWebView2 is not null)
+                            List<string> merged;
+                            if (slot >= 0 && slot < 24)
                             {
-                                RemapPhotosVirtualHost(_webView.CoreWebView2);
+                                merged = _nativeData.GetReferencedPhotoFiles().ToList();
+                                while (merged.Count <= slot) merged.Add(string.Empty);
+                                merged[slot] = pickedFiles[0];
                             }
-                            PostToWeb(new { type = "photosFolderPicked", folder, photos = _nativeData.ListLocalPhotoUrls() });
+                            else
+                            {
+                                merged = append
+                                    ? _nativeData.GetReferencedPhotoFiles().Concat(pickedFiles).Distinct(StringComparer.OrdinalIgnoreCase).Take(24).ToList()
+                                    : pickedFiles.Take(24).ToList();
+                            }
+                            _nativeData.SetReferencedPhotoFiles(merged);
+                            PostToWeb(new
+                            {
+                                type = "photoFilesPicked",
+                                files = merged,
+                                photos = _nativeData.ListLocalPhotoUrls(_storage.GetPluginCacheDirectory("plugin.photos")),
+                                slot
+                            });
+                        }
+                    }
+                    break;
+
+                case "copyClipboardItem":
+                    if (root.TryGetProperty("id", out var cbIdProp))
+                    {
+                        string cbId = cbIdProp.GetString() ?? string.Empty;
+                        bool ok = _clipboardService.CopyItemToSystemClipboard(cbId);
+                        PostToWeb(new { type = "clipboardCopied", id = cbId, ok });
+                    }
+                    break;
+
+                case "pinClipboardItem":
+                    if (root.TryGetProperty("id", out var pinIdProp))
+                    {
+                        _clipboardService.TogglePin(pinIdProp.GetString() ?? string.Empty);
+                    }
+                    break;
+
+                case "deleteClipboardItem":
+                    if (root.TryGetProperty("id", out var delIdProp))
+                    {
+                        _clipboardService.DeleteItem(delIdProp.GetString() ?? string.Empty);
+                    }
+                    break;
+
+                case "clearClipboardHistory":
+                    _clipboardService.ClearUnpinned();
+                    break;
+
+                case "fileDropToggle":
+                    {
+                        bool enable = root.TryGetProperty("enable", out var fdEnableProp) && fdEnableProp.ValueKind == JsonValueKind.True;
+                        if (enable) _fileDropService.Start();
+                        else _fileDropService.Stop();
+                    }
+                    break;
+
+                case "fileDropRefresh":
+                    _fileDropService.AnnounceNow();
+                    PostToWeb(new { type = "fileDropUpdated", fileDrop = _fileDropService.GetSnapshot() });
+                    break;
+
+                case "fileDropPickDir":
+                    {
+                        string? pickedDir = null;
+                        _isModalDialogOpen = true;
+                        try
+                        {
+                            pickedDir = _fileDropService.PickReceiveDirectory();
+                        }
+                        finally
+                        {
+                            _isModalDialogOpen = false;
+                            if (_isOpen && _isFloatingOverlay) Activate();
+                        }
+                        if (!string.IsNullOrWhiteSpace(pickedDir))
+                        {
+                            var cfgEl = JsonSerializer.SerializeToElement(new { receiveDir = pickedDir });
+                            _storage.SaveScopedConfig(true, "plugin.filedrop", cfgEl);
+                            PostToWeb(new { type = "fileDropUpdated", fileDrop = _fileDropService.GetSnapshot() });
+                        }
+                    }
+                    break;
+
+                case "fileDropOpenDir":
+                    try
+                    {
+                        string dir = _fileDropService.ReceiveDirectory;
+                        Directory.CreateDirectory(dir);
+                        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"打开快传接收目录失败：{ex.Message}");
+                    }
+                    break;
+
+                case "fileDropSendToPeer":
+                    if (root.TryGetProperty("fingerprint", out var fpProp))
+                    {
+                        string peerFp = fpProp.GetString() ?? string.Empty;
+                        IReadOnlyList<string>? filesToSend = null;
+                        _isModalDialogOpen = true;
+                        try
+                        {
+                            filesToSend = _fileDropService.PickFilesToSend();
+                        }
+                        finally
+                        {
+                            _isModalDialogOpen = false;
+                            if (_isOpen && _isFloatingOverlay) Activate();
+                        }
+                        if (filesToSend is { Count: > 0 } && !string.IsNullOrWhiteSpace(peerFp))
+                        {
+                            _ = Task.Run(() => _fileDropService.SendFilesToPeerAsync(peerFp, filesToSend));
                         }
                     }
                     break;
@@ -760,8 +929,20 @@ public sealed class SidebarWindow : Window
                 case "mediaControl":
                     if (root.TryGetProperty("action", out var actProp))
                     {
+                        string actStr = actProp.GetString() ?? string.Empty;
+                        if (string.Equals(actStr, "setVolume", StringComparison.OrdinalIgnoreCase) &&
+                            root.TryGetProperty("volume", out var volProp) &&
+                            volProp.TryGetInt32(out int volPct))
+                        {
+                            _systemControl.SetMasterVolumePercent(volPct);
+                            var swVol = await _systemControl.GetStateAsync();
+                            PostToWeb(new { type = "systemSwitchesUpdated", switches = swVol, ok = true, message = string.Empty, action = "setVolume" });
+                            break;
+                        }
+
                         string? appId = root.TryGetProperty("appId", out var aidProp) ? aidProp.GetString() : null;
-                        await _nativeData.ControlMediaAsync(actProp.GetString() ?? string.Empty, appId);
+                        double? seekSec = root.TryGetProperty("seekSec", out var skProp) && skProp.TryGetDouble(out double sVal) ? sVal : null;
+                        await _nativeData.ControlMediaAsync(actStr, appId, seekSec);
                         await Task.Delay(180);
                         await PushLiveTelemetryAsync(forceAll: true);
                     }
@@ -862,8 +1043,10 @@ public sealed class SidebarWindow : Window
             widgetConfigs = _storage.LoadAllScopedConfigs(isPlugin: false),
             switches,
             bluetoothBatteries = _btBatteryService.Current,
-            photos = _nativeData.ListLocalPhotoUrls(),
-            photosFolder = _nativeData.ActivePhotosDirectory,
+            clipboardItems = _clipboardService.Items,
+            fileDrop = _fileDropService.GetSnapshot(),
+            photos = _nativeData.ListLocalPhotoUrls(_storage.GetPluginCacheDirectory("plugin.photos")),
+            photoFiles = _nativeData.GetReferencedPhotoFiles(),
             pluginsDirectory = _pluginManager.UserPluginsDirectory,
             maxScreenColumns = WidgetGridEngine.CalculateMaxColumnsForScreen(SystemParameters.WorkArea.Width),
             wallpaper = BuildWallpaperInfo(),
@@ -957,7 +1140,8 @@ public sealed class SidebarWindow : Window
     {
         if (!_settings.RightEdgeFloatEnabled) return false;
         if (_isFloatingOverlay) return false;
-        return Win32Interop.IsForegroundInFullscreenMode();
+        if (!_settings.DesktopAlwaysVisible) return true;
+        return IsSidebarAreaOccluded() || Win32Interop.IsForegroundInFullscreenMode();
     }
 
     private void SyncOverAppState(bool force = false)
@@ -1005,6 +1189,9 @@ public sealed class SidebarWindow : Window
                 disks = m.Disks,
                 downBps = m.DownloadBytesPerSec,
                 upBps = m.UploadBytesPerSec,
+                diskReadBps = m.DiskReadBytesPerSec,
+                diskWriteBps = m.DiskWriteBytesPerSec,
+                thermalTempC = m.ThermalTempC,
                 battery = m.BatteryPercent,
                 isCharging = m.IsCharging,
                 hasBattery = m.HasBattery,
@@ -1691,6 +1878,7 @@ public sealed class SidebarWindow : Window
         string clipboardTemplate = BuildTemplateWithLogs(recentLogLines, truncatedForUrl: false);
         try
         {
+            _clipboardService.SuppressNextCapture(600);
             System.Windows.Clipboard.SetDataObject(clipboardTemplate, true);
         }
         catch (Exception ex)
@@ -1780,19 +1968,59 @@ public sealed class SidebarWindow : Window
         return input;
     }
 
-    private void RemapPhotosVirtualHost(CoreWebView2 core)
+    private void SyncReferencedPhotosFromConfig(JsonElement? phCfg)
+    {
+        if (phCfg is { ValueKind: JsonValueKind.Object } obj &&
+            obj.TryGetProperty("files", out var filesEl) &&
+            filesEl.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<string>();
+            foreach (var item in filesEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    list.Add(item.GetString() ?? string.Empty);
+                }
+            }
+            _nativeData.SetReferencedPhotoFiles(list);
+        }
+        else
+        {
+            _nativeData.SetReferencedPhotoFiles(null);
+        }
+    }
+
+    private void OnWebViewResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
         try
         {
-            var dir = _nativeData.ActivePhotosDirectory;
-            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            const string prefix = "https://app.minusone.local/photos-ref/";
+            string uri = e.Request.Uri ?? string.Empty;
+            if (!uri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || _webView.CoreWebView2 is null)
+                return;
+
+            string token = uri[prefix.Length..].Split('?', '#')[0].Trim('/');
+            if (_nativeData.TryReadRegisteredPhotoBytes(token, out var bytes, out var mime))
             {
-                core.SetVirtualHostNameToFolderMapping("photos.minusone.local", dir, CoreWebView2HostResourceAccessKind.Allow);
+                var ms = new MemoryStream(bytes, writable: false);
+                e.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                    ms,
+                    200,
+                    "OK",
+                    $"Content-Type: {mime}\r\nCache-Control: public, max-age=3600\r\nAccess-Control-Allow-Origin: *");
+            }
+            else
+            {
+                e.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                    Stream.Null,
+                    404,
+                    "Not Found",
+                    "Content-Type: text/plain");
             }
         }
         catch (Exception ex)
         {
-            Log.Warn($"挂载回忆相册目录失败：{ex.Message}");
+            Log.Warn($"读取相册引用图片失败：{ex.Message}");
         }
     }
 
@@ -1900,6 +2128,9 @@ public sealed class SidebarWindow : Window
         _backgroundAlarmTimer.Stop();
         _updateScheduleTimer.Stop();
         _telemetryTimer.Stop();
+        _clipboardService.Detach();
+        _fileDropService.Dispose();
+        _btBatteryService.Dispose();
         _systemControl.Dispose();
     }
 

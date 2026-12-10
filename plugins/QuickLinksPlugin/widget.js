@@ -50,7 +50,7 @@ export function mount(el, ctx) {
   const root = document.createElement("div");
   root.className = "ql-wrap";
   root.innerHTML = `
-    <button type="button" class="w-mini-gear ql-gear" title="自定义快捷启动项">
+    <button type="button" class="w-mini-gear ql-gear">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
     <div class="ql-grid"></div>
@@ -95,7 +95,7 @@ export function mount(el, ctx) {
     const visibleItems = cfg.items.slice(0, cap);
 
     grid.innerHTML = visibleItems.map((item, idx) => `
-      <button type="button" class="ql-tile" data-idx="${idx}" style="--ql-c:${esc(item.color || "#0a84ff")}" title="打开 ${esc(item.name)}">
+      <button type="button" class="ql-tile" data-idx="${idx}" style="--ql-c:${esc(item.color || "#0a84ff")}"${sz === "Slim" ? ` title="${esc(item.name)}"` : ""}>
         ${renderIcon(item)}
         <span>${esc(item.name)}</span>
       </button>`).join("");
@@ -103,7 +103,7 @@ export function mount(el, ctx) {
     // In Medium/Large, if user has fewer items than capacity, offer a subtle '+' tile
     if ((sz === "Medium" || sz === "Large") && visibleItems.length < cap) {
       grid.innerHTML += `
-        <button type="button" class="ql-tile ql-add-tile" title="添加应用或工具">
+        <button type="button" class="ql-tile ql-add-tile">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           <span>添加</span>
         </button>`;
@@ -112,10 +112,10 @@ export function mount(el, ctx) {
     if (managing) {
       mgrList.innerHTML = cfg.items.map((item, i) => `
         <div class="ql-m-item">
-          <span class="ql-m-name" title="${esc(item.target)}">${esc(item.name)}</span>
+          <span class="ql-m-name">${esc(item.name)}</span>
           <div class="ql-m-ops">
-            ${i > 0 ? `<button type="button" data-up="${i}" title="前移">↑</button>` : ""}
-            <button type="button" data-del="${i}" title="移除">×</button>
+            ${i > 0 ? `<button type="button" data-up="${i}">↑</button>` : ""}
+            <button type="button" data-del="${i}">×</button>
           </div>
         </div>`).join("");
 

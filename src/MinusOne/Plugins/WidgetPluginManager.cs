@@ -73,7 +73,10 @@ public sealed class WidgetPluginManager : IDisposable
             ScanDirectory(UserPluginsDirectory, "https://userplugins.minusone.local/", isUserPlugin: true);
         }
 
-        Log.Info($"插件发现完成：{_discovered.Count} 个（内置 {BuiltInPluginsDirectory}）");
+        if (_discovered.Count == 0)
+        {
+            Log.Warn($"未发现任何可用插件（目录：{BuiltInPluginsDirectory}）");
+        }
     }
 
     // 现有内置随包插件按真实开发完成时间先后固化顺序（先开发的排最前），后续新增插件按文件创建时间排在其后

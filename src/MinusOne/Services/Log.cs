@@ -43,8 +43,6 @@ public static class Log
         if (!first) return;
 
         Info($"==== 启动 MinusOne {typeof(Log).Assembly.GetName().Version}（PID {Environment.ProcessId}）====");
-        Info($"安装目录 {AppContext.BaseDirectory}");
-        Info($"日志文件 {FilePath}");
     }
 
     public static void Info(string message) => Write("INFO ", message, null);

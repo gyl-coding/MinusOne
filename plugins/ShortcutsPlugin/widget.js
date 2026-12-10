@@ -10,6 +10,15 @@ const ALL_SWITCHES = [
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>'
   },
   {
+    id: "dnd",
+    name: "免通知模式",
+    short: "免通知",
+    isToggle: true,
+    isOn: sw => sw.notificationsEnabled === false,
+    sub: sw => (sw.notificationsEnabled === false ? "已免打扰" : "正常提醒"),
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><path d="M18 8a6 6 0 0 0-9.33-5"/><path d="M2 2l20 20"/></svg>'
+  },
+  {
     id: "keepAwake",
     name: "防休眠常亮",
     short: "防休眠",
@@ -52,7 +61,7 @@ const ALL_SWITCHES = [
     isToggle: false,
     isOn: () => false,
     sub: () => "一键释放",
-    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M13 3L4 14h8l-1 7 9-11h-8l1-7z"/></svg>'
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>'
   },
   {
     id: "lockScreen",
@@ -97,9 +106,9 @@ const ALL_SWITCHES = [
 ];
 
 const DEFAULT_ENABLED_IDS = [
-  "mute", "keepAwake", "wifi", "bluetooth",
-  "systemDark", "cleanMemory", "lockScreen", "sleep",
-  "hibernate", "shutdown"
+  "wifi", "bluetooth", "cleanMemory", "systemDark",
+  "mute", "dnd", "lockScreen", "keepAwake",
+  "sleep", "hibernate", "shutdown"
 ];
 
 const CAP_BY_SIZE = { Slim: 4, Small: 4, Medium: 8, Large: 10 };
@@ -120,7 +129,7 @@ export function mount(el, ctx) {
   const root = document.createElement("div");
   root.className = "sc-wrap";
   root.innerHTML = `
-    <button type="button" class="w-mini-gear sc-gear" title="选择与排序要显示的快捷开关">
+    <button type="button" class="w-mini-gear sc-gear">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
     <div class="sc-grid"></div>
@@ -171,7 +180,7 @@ export function mount(el, ctx) {
       ].filter(Boolean).join(" ");
       const label = confirming ? "再点确认" : (sz === "Large" ? def.name : def.short);
       const sub = confirming ? "3秒后取消" : def.sub(sw);
-      return `<button type="button" class="${cls}" data-act="${def.id}" title="${def.name}（${sub}）">
+      return `<button type="button" class="${cls}" data-act="${def.id}" title="${def.name}">
         <span class="sc-ic">${def.svg}</span>
         <span class="sc-txt">
           <b>${label}</b>
@@ -193,7 +202,7 @@ export function mount(el, ctx) {
           <button type="button" class="sc-m-chk" data-toggle="${def.id}">
             <i>${checked ? "✓" : ""}</i><span>${def.name}</span>
           </button>
-          ${checked && idx > 0 ? `<button type="button" class="sc-m-up" data-up="${idx}" title="前移">↑</button>` : ""}
+          ${checked && idx > 0 ? `<button type="button" class="sc-m-up" data-up="${idx}">↑</button>` : ""}
         </div>`;
       }).join("");
     }

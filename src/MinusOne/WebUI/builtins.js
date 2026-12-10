@@ -100,9 +100,45 @@ const BUILTIN_CN_HOLIDAYS = {
   "2026-10-06": { name: "国庆休", badge: "rest" },
   "2026-10-07": { name: "国庆休", badge: "rest" },
   "2026-10-10": { name: "国庆补班", badge: "work" },
-  // 2027 New Year
-  "2027-01-01": { name: "元旦", badge: "rest" },
-  "2027-02-06": { name: "春节", badge: "rest" }
+  // 2027 Statutory Holidays & Workdays (元旦 / 春节 / 清明 / 劳动节 / 端午 / 中秋 / 国庆)
+  "2027-01-01": { name: "元旦",   badge: "rest" },
+  "2027-01-02": { name: "元旦休", badge: "rest" },
+  "2027-01-03": { name: "元旦休", badge: "rest" },
+  "2027-01-31": { name: "春节补班", badge: "work" },
+  "2027-02-05": { name: "除夕",   badge: "rest" },
+  "2027-02-06": { name: "春节",   badge: "rest" },
+  "2027-02-07": { name: "初二",   badge: "rest" },
+  "2027-02-08": { name: "初三",   badge: "rest" },
+  "2027-02-09": { name: "初四",   badge: "rest" },
+  "2027-02-10": { name: "初五",   badge: "rest" },
+  "2027-02-11": { name: "初六",   badge: "rest" },
+  "2027-02-12": { name: "初七",   badge: "rest" },
+  "2027-02-13": { name: "春节补班", badge: "work" },
+  "2027-04-03": { name: "清明休", badge: "rest" },
+  "2027-04-04": { name: "清明休", badge: "rest" },
+  "2027-04-05": { name: "清明",   badge: "rest" },
+  "2027-04-25": { name: "五一补班", badge: "work" },
+  "2027-05-01": { name: "劳动节", badge: "rest" },
+  "2027-05-02": { name: "劳动节休", badge: "rest" },
+  "2027-05-03": { name: "劳动节休", badge: "rest" },
+  "2027-05-04": { name: "劳动节休", badge: "rest" },
+  "2027-05-05": { name: "劳动节休", badge: "rest" },
+  "2027-05-08": { name: "五一补班", badge: "work" },
+  "2027-06-09": { name: "端午",   badge: "rest" },
+  "2027-06-10": { name: "端午休", badge: "rest" },
+  "2027-06-11": { name: "端午休", badge: "rest" },
+  "2027-09-15": { name: "中秋",   badge: "rest" },
+  "2027-09-16": { name: "中秋休", badge: "rest" },
+  "2027-09-17": { name: "中秋休", badge: "rest" },
+  "2027-09-26": { name: "国庆补班", badge: "work" },
+  "2027-10-01": { name: "国庆节", badge: "rest" },
+  "2027-10-02": { name: "国庆休", badge: "rest" },
+  "2027-10-03": { name: "国庆休", badge: "rest" },
+  "2027-10-04": { name: "国庆休", badge: "rest" },
+  "2027-10-05": { name: "国庆休", badge: "rest" },
+  "2027-10-06": { name: "国庆休", badge: "rest" },
+  "2027-10-07": { name: "国庆休", badge: "rest" },
+  "2027-10-09": { name: "国庆补班", badge: "work" }
 };
 
 const SOLAR_TERMS = [
@@ -200,12 +236,13 @@ function escapeHtml(s) {
 export function mountClockWidget(el, ctrl, env) {
   el.classList.add("w-clock");
   const cfg = Object.assign(
-    { cities: ["Asia/Tokyo", "Europe/London", "America/New_York", "Australia/Sydney"] },
+    { cities: ["Asia/Tokyo", "Europe/London", "America/New_York", "Australia/Sydney"], showSeconds: true },
     env.getWidgetConfig("clock") || {}
   );
   if (!Array.isArray(cfg.cities) || cfg.cities.length < 4) {
     cfg.cities = ["Asia/Tokyo", "Europe/London", "America/New_York", "Australia/Sydney"];
   }
+  if (typeof cfg.showSeconds !== "boolean") cfg.showSeconds = true;
 
   let pickingSlot = -1;
   let swRunning = false;
@@ -215,6 +252,7 @@ export function mountClockWidget(el, ctrl, env) {
 
   el.innerHTML = `
     <div class="clk-wrap">
+      <button type="button" class="clk-sec-toggle${cfg.showSeconds ? " on" : ""}"><i></i><span>秒</span></button>
       <div class="clk-main">
         <div class="clk-dial-box">
           <svg class="clk-dial" viewBox="0 0 80 80">
@@ -267,6 +305,22 @@ export function mountClockWidget(el, ctrl, env) {
   const pickGrid = el.querySelector(".clk-pick-grid");
   const swValEl = el.querySelector(".clk-sw-val");
   const swToggleBtn = el.querySelector(".clk-sw-btn.toggle");
+  const secToggleBtn = el.querySelector(".clk-sec-toggle");
+
+  function syncSecondsState() {
+    el.dataset.showSec = cfg.showSeconds ? "1" : "0";
+    secToggleBtn.classList.toggle("on", cfg.showSeconds);
+  }
+
+  secToggleBtn.addEventListener("click", e => {
+    e.stopPropagation();
+    if (env.isEditing()) return;
+    cfg.showSeconds = !cfg.showSeconds;
+    env.saveWidgetConfig("clock", cfg);
+    syncSecondsState();
+    ctrl.tickClock();
+  });
+  syncSecondsState();
 
   el.querySelector(".clk-pick-x").addEventListener("click", e => {
     e.stopPropagation();
@@ -387,6 +441,9 @@ export function mountClockWidget(el, ctrl, env) {
     } else if (size === "Small") {
       wEl.textContent = `${WD_SHORT[d.getDay()]} · ${lunar.full}`;
       lEl.textContent = termTag ? `今日${termTag}` : `${d.getFullYear()}年`;
+    } else if (size === "Medium") {
+      wEl.textContent = `${d.getMonth() + 1}月${d.getDate()}日 ${WD_SHORT[d.getDay()]}`;
+      lEl.textContent = `农历${lunar.full}${termTag ? ` · ${termTag}` : ""}`;
     } else {
       wEl.textContent = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${WD_SHORT[d.getDay()]}`;
       lEl.textContent = `农历${lunar.full}${termTag ? ` · ${termTag}` : ""} · 第${getIsoWeek(d)}周`;
@@ -396,7 +453,7 @@ export function mountClockWidget(el, ctrl, env) {
       const count = size === "Medium" ? 2 : 4;
       worldsEl.innerHTML = cfg.cities.slice(0, count).map((tz, idx) => {
         const wc = formatWorldCity(d, tz);
-        return `<button type="button" class="clk-w-item" data-slot="${idx}" title="点击切换时区城市">
+        return `<button type="button" class="clk-w-item" data-slot="${idx}">
           <span class="clk-w-left">
             <i class="clk-dn ${wc.isNight ? "night" : "day"}"></i>
             <span class="clk-w-city">${escapeHtml(wc.name)}</span>
@@ -450,14 +507,7 @@ export function mountSysMonWidget(el, ctrl) {
           <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg cpu-fg" cx="22" cy="22" r="18" style="--rc:#5ad1a5"/></svg>
           <div class="ring-num cpu-num">--%</div>
         </div>
-        <div class="ring-label">CPU</div>
-      </div>
-      <div class="ring-block">
-        <div class="ring-box">
-          <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg ram-fg" cx="22" cy="22" r="18" style="--rc:#6ea8ff"/></svg>
-          <div class="ring-num ram-num">--%</div>
-        </div>
-        <div class="ring-label">内存</div>
+        <div class="ring-label cpu-label">CPU</div>
       </div>
       <div class="ring-block gpu-block">
         <div class="ring-box">
@@ -466,32 +516,60 @@ export function mountSysMonWidget(el, ctrl) {
         </div>
         <div class="ring-label">GPU</div>
       </div>
+      <div class="ring-block">
+        <div class="ring-box">
+          <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg ram-fg" cx="22" cy="22" r="18" style="--rc:#6ea8ff"/></svg>
+          <div class="ring-num ram-num">--%</div>
+        </div>
+        <div class="ring-label">内存</div>
+      </div>
+      <div class="ring-block disk-block">
+        <div class="ring-box">
+          <svg class="ring" viewBox="0 0 44 44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg disk-fg" cx="22" cy="22" r="18" style="--rc:#ff9f0a"/></svg>
+          <div class="ring-num disk-num">--%</div>
+        </div>
+        <div class="ring-label">磁盘</div>
+      </div>
       <div class="sys-bars">${"<i></i>".repeat(12)}</div>
     </div>
     <div class="sys-disks"></div>
-    <div class="sys-foot"><span>下行 <b class="net-down">0 KB/s</b></span><span>上行 <b class="net-up">0 KB/s</b></span></div>`;
+    <div class="sys-foot">
+      <div class="sys-foot-net">
+        <span class="sys-io-item"><em>↓</em><b class="net-down">0 B/s</b></span>
+        <span class="sys-io-item"><em>↑</em><b class="net-up">0 B/s</b></span>
+      </div>
+      <div class="sys-foot-disk">
+        <span class="sys-io-item"><em>读</em><b class="disk-read">0 B/s</b></span>
+        <span class="sys-io-item"><em>写</em><b class="disk-write">0 B/s</b></span>
+      </div>
+    </div>`;
 
   const cpuFg = el.querySelector(".cpu-fg");
   const ramFg = el.querySelector(".ram-fg");
   const gpuFg = el.querySelector(".gpu-fg");
+  const diskFg = el.querySelector(".disk-fg");
   const sCpuFg = el.querySelector(".s-cpu-fg");
   const sRamFg = el.querySelector(".s-ram-fg");
 
   const cpuNum = el.querySelector(".cpu-num");
+  const cpuLabel = el.querySelector(".cpu-label");
   const ramNum = el.querySelector(".ram-num");
   const gpuNum = el.querySelector(".gpu-num");
+  const diskNum = el.querySelector(".disk-num");
   const sCpuNum = el.querySelector(".s-cpu-num");
   const sRamNum = el.querySelector(".s-ram-num");
   const ramCapEl = el.querySelector(".sys-ram-cap");
 
   const downEl = el.querySelector(".net-down");
   const upEl = el.querySelector(".net-up");
+  const diskReadEl = el.querySelector(".disk-read");
+  const diskWriteEl = el.querySelector(".disk-write");
   const disksEl = el.querySelector(".sys-disks");
   const bars = [...el.querySelectorAll(".sys-bars i")];
 
-  const fmtNet = bps => bps >= 1048576 ? `${(bps / 1048576).toFixed(1)} MB/s` : bps >= 1024 ? `${(bps / 1024).toFixed(0)} KB/s` : `${Math.round(bps)} B/s`;
+  const fmtRate = bps => bps >= 1048576 ? `${(bps / 1048576).toFixed(1)}M/s` : bps >= 1024 ? `${(bps / 1024).toFixed(0)}K/s` : `${Math.round(bps)}B/s`;
 
-  let prevCpu = -1, prevRam = -1, prevGpu = -1, prevDiskSig = "";
+  let prevCpu = -1, prevRam = -1, prevGpu = -1, prevDiskPct = -1, prevDiskSig = "";
 
   ctrl.updateTelemetry = (t, hist) => {
     const m = t.metrics || {};
@@ -499,6 +577,16 @@ export function mountSysMonWidget(el, ctrl) {
     const cpu = Math.round(m.cpu || 0);
     const ram = Math.round(m.ram || 0);
     const gpu = Math.round(m.gpu || 0);
+
+    let diskPct = 0;
+    if (Array.isArray(m.disks) && m.disks.length) {
+      let sumUsed = 0, sumTotal = 0;
+      for (const d of m.disks) {
+        sumUsed += Number(d.usedGb || 0);
+        sumTotal += Number(d.totalGb || 0);
+      }
+      diskPct = sumTotal > 0 ? Math.round((sumUsed / sumTotal) * 100) : Math.round(m.disks[0].percent || 0);
+    }
 
     // Only mutate SVG attributes when integer percentage actually changed (eliminates redundant GPU rasterization)
     if (cpu !== prevCpu) {
@@ -525,17 +613,33 @@ export function mountSysMonWidget(el, ctrl) {
       gpuNum.textContent = `${gpu}%`;
     }
 
+    if (diskPct !== prevDiskPct) {
+      prevDiskPct = diskPct;
+      diskFg.style.strokeDashoffset = (C - (C * diskPct) / 100).toFixed(1);
+      diskNum.textContent = `${diskPct}%`;
+    }
+
     if (m.ramTotalGb > 0) {
       const capText = `${m.ramUsedGb} / ${m.ramTotalGb} GB`;
       if (ramCapEl.textContent !== capText) ramCapEl.textContent = capText;
     }
 
-    const dTxt = fmtNet(m.downBps || 0);
-    const uTxt = fmtNet(m.upBps || 0);
+    const dTxt = fmtRate(m.downBps || 0);
+    const uTxt = fmtRate(m.upBps || 0);
     if (downEl.textContent !== dTxt) downEl.textContent = dTxt;
     if (upEl.textContent !== uTxt) upEl.textContent = uTxt;
 
-    if (ctrl.instance.size === "Medium" || ctrl.instance.size === "Large") {
+    const rTxt = fmtRate(m.diskReadBps || 0);
+    const wTxt = fmtRate(m.diskWriteBps || 0);
+    if (diskReadEl.textContent !== rTxt) diskReadEl.textContent = rTxt;
+    if (diskWriteEl.textContent !== wTxt) diskWriteEl.textContent = wTxt;
+
+    const cpuLblTxt = (ctrl.instance.size === "Large" && typeof m.thermalTempC === "number")
+      ? `CPU ${m.thermalTempC}°C`
+      : "CPU";
+    if (cpuLabel.textContent !== cpuLblTxt) cpuLabel.textContent = cpuLblTxt;
+
+    if (ctrl.instance.size === "Large") {
       const arr = hist || [];
       bars.forEach((b, i) => {
         const val = arr[arr.length - bars.length + i] ?? arr[i % arr.length] ?? 12;
@@ -572,6 +676,7 @@ export function mountCalendarWidget(el, ctrl, env) {
   );
 
   let viewOffsetMonths = 0;
+  let selectedYmd = "";
 
   el.innerHTML = `
     <div class="cal-wrap">
@@ -579,10 +684,10 @@ export function mountCalendarWidget(el, ctrl, env) {
         <div class="cal-head">
           <div class="cal-month"></div>
           <div class="cal-nav">
-            <button type="button" class="cal-nav-btn prev" title="上个月">‹</button>
-            <button type="button" class="cal-nav-btn today" title="回到今天">今</button>
-            <button type="button" class="cal-nav-btn next" title="下个月">›</button>
-            <button type="button" class="cal-nav-btn sub" title="订阅 .ics 日历 / 中国节假日">订阅</button>
+            <button type="button" class="cal-nav-btn prev">‹</button>
+            <button type="button" class="cal-nav-btn today">今</button>
+            <button type="button" class="cal-nav-btn next">›</button>
+            <button type="button" class="cal-nav-btn sub" title="订阅日历">订阅</button>
           </div>
           <div class="cal-year"></div>
         </div>
@@ -656,7 +761,7 @@ export function mountCalendarWidget(el, ctrl, env) {
       const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       const diffDays = Math.round((target - today0) / 86400000);
       list.push({ date: `${mm}月${dd}日`, name: baseName, diffDays });
-      if (list.length >= 3) break;
+      if (list.length >= 24) break;
     }
     return list;
   }
@@ -672,8 +777,13 @@ export function mountCalendarWidget(el, ctrl, env) {
     const evMap = buildEventMap();
     const lunarNow = getLunarInfo(now);
     const upcoming = findUpcomingHolidays(evMap, now);
+    const size = ctrl.instance.size;
 
-    monthEl.innerHTML = `${m + 1}月<em>${y}</em>`;
+    if (size === "Slim") {
+      monthEl.innerHTML = `${now.getMonth() + 1}月${now.getDate()}日`;
+    } else {
+      monthEl.innerHTML = `${m + 1}月<em>${y}</em>`;
+    }
     yearEl.textContent = WD_SHORT[now.getDay()];
 
     const nextText = upcoming.length
@@ -684,19 +794,26 @@ export function mountCalendarWidget(el, ctrl, env) {
     const first = new Date(y, m, 1);
     const startIdx = (first.getDay() + 6) % 7;
     const days = new Date(y, m + 1, 0).getDate();
-    const prevDays = new Date(y, m, 0).getDate();
+    const rest = (7 - ((startIdx + days) % 7)) % 7;
+    const totalCells = startIdx + days + rest;
 
-    let cells = ["一", "二", "三", "四", "五", "六", "日"].map(w => `<div class="wd">${w}</div>`).join("");
-    for (let i = 0; i < startIdx; i++) {
-      cells += `<div class="d mute"><span class="dn">${prevDays - startIdx + 1 + i}</span></div>`;
-    }
+    const todayWdIdx = (now.getDay() + 6) % 7;
+    let cells = ["一", "二", "三", "四", "五", "六", "日"]
+      .map((w, idx) => `<div class="wd${idx === todayWdIdx ? " today-wd" : ""}">${w}</div>`)
+      .join("");
 
-    for (let d = 1; d <= days; d++) {
-      const ymd = formatYmd(y, m, d);
+    for (let cellIdx = 0; cellIdx < totalCells; cellIdx++) {
+      const dayOffset = cellIdx - startIdx + 1;
+      const cellDate = new Date(y, m, dayOffset);
+      const cy = cellDate.getFullYear();
+      const cm = cellDate.getMonth();
+      const cd = cellDate.getDate();
+      const isMute = cm !== m;
+
+      const ymd = formatYmd(cy, cm, cd);
       const ev = evMap.get(ymd);
-      const cellDate = new Date(y, m, d);
       const lu = getLunarInfo(cellDate);
-      const isToday = isCurrentMonth && d === today;
+      const isToday = !isMute && isCurrentMonth && cd === today;
       const isWeekend = cellDate.getDay() === 0 || cellDate.getDay() === 6;
 
       const subLabel = ev?.name || lu.cellSub;
@@ -705,30 +822,44 @@ export function mountCalendarWidget(el, ctrl, env) {
       if (ev?.badge === "rest") badgeHtml = `<i class="cal-tag rest">休</i>`;
       else if (ev?.badge === "work") badgeHtml = `<i class="cal-tag work">班</i>`;
 
+      const isSelected = !!selectedYmd && ymd === selectedYmd;
       const cls = [
         "d",
+        isMute ? "mute" : "",
         isToday ? "today" : "",
+        isSelected ? "selected" : "",
         ev?.badge === "rest" ? "is-rest" : "",
         ev?.badge === "work" ? "is-work" : "",
         isWeekend ? "is-wknd" : ""
       ].filter(Boolean).join(" ");
 
-      cells += `<div class="${cls}" title="${ymd} 农历${lu.full}${ev ? " · " + escapeHtml(ev.name) : ""}">
-        <span class="dn">${d}</span>
+      cells += `<div class="${cls}" data-ymd="${ymd}" title="${ymd} 农历${lu.full}${ev ? " · " + escapeHtml(ev.name) : ""}">
+        <span class="dn">${cd}</span>
         <span class="ds${isSpecialSub ? " hl" : ""}">${escapeHtml(subLabel)}</span>
         ${badgeHtml}
       </div>`;
     }
-
-    const rest = (7 - ((startIdx + days) % 7)) % 7;
-    for (let i = 1; i <= rest; i++) {
-      cells += `<div class="d mute"><span class="dn">${i}</span></div>`;
-    }
     gridEl.innerHTML = cells;
 
+    let focusDate = now;
+    let isFocusToday = true;
+    if (selectedYmd) {
+      const sp = selectedYmd.split("-").map(Number);
+      if (sp.length === 3 && sp[0] > 0) {
+        focusDate = new Date(sp[0], sp[1] - 1, sp[2]);
+        isFocusToday = selectedYmd === formatYmd(now.getFullYear(), now.getMonth(), now.getDate());
+      }
+    }
+    const focusLunar = getLunarInfo(focusDate);
+    const focusEv = evMap.get(formatYmd(focusDate.getFullYear(), focusDate.getMonth(), focusDate.getDate()));
+    const focusHeader = isFocusToday
+      ? `农历${focusLunar.full}`
+      : `${focusDate.getMonth() + 1}月${focusDate.getDate()}日 · ${focusLunar.full}`;
+    const focusSub = focusEv?.name || focusLunar.festival || focusLunar.term || `${focusDate.getFullYear()}年 ${WD_SHORT[focusDate.getDay()]} · 第${getIsoWeek(focusDate)}周`;
+
     todayLunarEl.innerHTML = `
-      <div class="cal-tl-main">农历${lunarNow.full}</div>
-      <div class="cal-tl-sub">${lunarNow.term || lunarNow.festival || `${now.getFullYear()}年 · 第${getIsoWeek(now)}周`}</div>`;
+      <div class="cal-tl-main">${escapeHtml(focusHeader)}</div>
+      <div class="cal-tl-sub">${escapeHtml(focusSub)}</div>`;
 
     if (upcoming.length) {
       eventsEl.innerHTML = upcoming.map(u => `
@@ -749,9 +880,28 @@ export function mountCalendarWidget(el, ctrl, env) {
   };
 
   el.querySelector(".cal-nav-btn.prev").addEventListener("click", e => { e.stopPropagation(); viewOffsetMonths--; render(); });
-  el.querySelector(".cal-nav-btn.today").addEventListener("click", e => { e.stopPropagation(); viewOffsetMonths = 0; render(); });
+  el.querySelector(".cal-nav-btn.today").addEventListener("click", e => { e.stopPropagation(); viewOffsetMonths = 0; selectedYmd = ""; render(); });
   el.querySelector(".cal-nav-btn.next").addEventListener("click", e => { e.stopPropagation(); viewOffsetMonths++; render(); });
+  gridEl.addEventListener("click", e => {
+    const cell = e.target.closest(".d[data-ymd]");
+    if (!cell || env.isEditing()) return;
+    e.stopPropagation();
+    const ymd = cell.dataset.ymd || "";
+    if (!ymd) return;
+    selectedYmd = ymd;
+    const [cy, cm] = ymd.split("-").map(Number);
+    const now = new Date();
+    const targetOffset = (cy - now.getFullYear()) * 12 + (cm - 1 - now.getMonth());
+    if (targetOffset !== viewOffsetMonths) viewOffsetMonths = targetOffset;
+    render();
+  });
   el.querySelector(".cal-nav-btn.sub").addEventListener("click", openSubModal);
+  eventsEl.addEventListener("wheel", e => {
+    if (ctrl.instance.size === "Large" && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      eventsEl.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
   el.querySelector(".cal-sub-open").addEventListener("click", openSubModal);
   el.querySelector(".cal-ics-x").addEventListener("click", e => { e.stopPropagation(); modalEl.classList.remove("open"); });
 
@@ -801,9 +951,14 @@ export function mountCalendarWidget(el, ctrl, env) {
 /* ============================================================
    4. BATTERY WIDGET (PC Power + Connected Bluetooth Device Batteries)
    ============================================================ */
+const BT_BOLT_SVG = '<span class="bt-chg-ic" title="充电中"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z"/></svg></span>';
+
 const BT_KIND_ICONS = {
   laptop:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 19h20"/></svg>',
   headset:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="3" y="13" width="4" height="6" rx="2"/><rect x="17" y="13" width="4" height="6" rx="2"/></svg>',
+  earbudL:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4h-3A5.5 5.5 0 0 0 4 9.5C4 12.5 6.4 15 9.5 15H12v4.8c0 1.2 1 2.2 2.2 2.2h1.3c1.2 0 2.2-1 2.2-2.2V9.2C17.7 6.3 15.4 4 12.5 4z"/><circle cx="8.6" cy="9.5" r="1.7" fill="currentColor" stroke="none"/></svg>',
+  earbudR:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 4h3A5.5 5.5 0 0 1 20 9.5c0 3-2.4 5.5-5.5 5.5H12v4.8c0 1.2-1 2.2-2.2 2.2H8.5c-1.2 0-2.2-1-2.2-2.2V9.2C6.3 6.3 8.6 4 11.5 4z"/><circle cx="15.4" cy="9.5" r="1.7" fill="currentColor" stroke="none"/></svg>',
+  btcase:   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="4.5"/><path d="M3 10h18"/><path d="M9.5 10v1.8a2.5 2.5 0 0 0 5 0V10"/></svg>',
   mouse:    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></svg>',
   keyboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>',
   gamepad:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="2" y="7" width="20" height="10" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/></svg>',
@@ -816,11 +971,9 @@ export function mountBatteryWidget(el, ctrl, env) {
   el.innerHTML = `<div class="bt-stage"></div>`;
   const stage = el.querySelector(".bt-stage");
 
-  function render() {
-    const m = env.getTelemetry()?.metrics || {};
-    const btList = env.getBluetoothBatteries() || [];
-    const size = ctrl.instance.size;
+  let slimIdx = 0;
 
+  function buildDisplayEntries(m, btList) {
     const pcPct = m.hasBattery ? Math.max(0, Math.min(100, Math.round(m.battery ?? 100))) : 100;
     const pcLow = m.hasBattery && !m.isCharging && pcPct <= 20;
     let pcSub = "台式机交流电源";
@@ -833,48 +986,141 @@ export function mountBatteryWidget(el, ctrl, env) {
       } else pcSub = "使用电池";
     }
 
-    const devices = [
+    const entries = [
       {
-        name: m.hasBattery ? "本机电池" : "本机电源",
+        name: m.hasBattery ? "本机" : "电源",
+        fullName: m.hasBattery ? "本机电池" : "本机电源",
         pct: pcPct,
         isAcOnly: !m.hasBattery,
         isCharging: !!m.isCharging,
+        isPending: false,
         sub: pcSub,
         kind: "laptop",
         low: pcLow
-      },
-      ...btList.map(b => ({
-        name: b.name || "蓝牙外设",
-        pct: Math.max(0, Math.min(100, Math.round(b.batteryPercent ?? 0))),
-        isAcOnly: false,
-        isCharging: false,
-        sub: "蓝牙已连接",
-        kind: b.kind || "device",
-        low: (b.batteryPercent ?? 100) <= 20
-      }))
+      }
     ];
 
-    // 1) Slim (148x66): 1 device (if desktop has no battery & BT connected, show #1 BT device!)
+    for (const b of btList) {
+      const baseName = b.name || "蓝牙外设";
+      const hasL = typeof b.leftPercent === "number";
+      const hasR = typeof b.rightPercent === "number";
+      const hasC = typeof b.casePercent === "number";
+
+      if (hasL || hasR || hasC) {
+        if (hasL) {
+          const lp = Math.max(0, Math.min(100, Math.round(b.leftPercent)));
+          entries.push({
+            name: "左耳",
+            fullName: `${baseName} · 左耳`,
+            pct: lp,
+            isAcOnly: false,
+            isCharging: !!b.leftCharging,
+            isPending: false,
+            sub: b.leftCharging ? `${baseName} · 充电中` : baseName,
+            kind: "earbudL",
+            badge: "L",
+            low: !b.leftCharging && lp <= 20
+          });
+        }
+        if (hasR) {
+          const rp = Math.max(0, Math.min(100, Math.round(b.rightPercent)));
+          entries.push({
+            name: "右耳",
+            fullName: `${baseName} · 右耳`,
+            pct: rp,
+            isAcOnly: false,
+            isCharging: !!b.rightCharging,
+            isPending: false,
+            sub: b.rightCharging ? `${baseName} · 充电中` : baseName,
+            kind: "earbudR",
+            badge: "R",
+            low: !b.rightCharging && rp <= 20
+          });
+        }
+        if (hasC) {
+          const cp = Math.max(0, Math.min(100, Math.round(b.casePercent)));
+          entries.push({
+            name: "充电仓",
+            fullName: `${baseName} · 充电仓`,
+            pct: cp,
+            isAcOnly: false,
+            isCharging: !!b.caseCharging,
+            isPending: false,
+            sub: b.caseCharging ? `${baseName} · 充电中` : baseName,
+            kind: "btcase",
+            low: !b.caseCharging && cp <= 20
+          });
+        }
+      } else {
+        const pct = Math.max(0, Math.min(100, Math.round(b.batteryPercent ?? 0)));
+        entries.push({
+          name: baseName,
+          fullName: baseName,
+          pct,
+          isAcOnly: false,
+          isPending: !!b.isPending,
+          isCharging: false,
+          sub: b.detail || "蓝牙已连接",
+          kind: b.kind || "device",
+          low: !b.isPending && pct <= 20
+        });
+      }
+    }
+
+    return entries;
+  }
+
+  function renderRingItem(d, ringSizeClass = "") {
+    const C = 100.5;
+    const off = (C - (C * (d.isPending ? 35 : d.pct)) / 100).toFixed(1);
+    const color = d.isPending ? "var(--accent)" : (d.low ? "#ff453a" : "#32d74b");
+    const valTxt = d.isAcOnly ? "AC" : (d.isPending ? "--" : `${d.pct}%`);
+    return `
+      <div class="bt-ring-item ${ringSizeClass}" title="${escapeHtml(d.fullName)} · ${escapeHtml(d.sub)}">
+        <div class="ring-box bt-ring-box">
+          <svg class="ring" viewBox="0 0 40 40">
+            <circle class="bg" cx="20" cy="20" r="16"/>
+            <circle class="fg" cx="20" cy="20" r="16" style="stroke:${color};stroke-dasharray:${C};stroke-dashoffset:${off}"/>
+          </svg>
+          <div class="ring-num bt-ring-ic">
+            ${BT_KIND_ICONS[d.kind] || BT_KIND_ICONS.device}
+          </div>
+        </div>
+        <div class="bt-ring-val">${valTxt}${d.isCharging ? BT_BOLT_SVG : ""}</div>
+        <div class="bt-ring-name">${escapeHtml(d.name)}</div>
+      </div>`;
+  }
+
+  function render() {
+    const m = env.getTelemetry()?.metrics || {};
+    const btList = env.getBluetoothBatteries() || [];
+    const size = ctrl.instance.size;
+    const devices = buildDisplayEntries(m, btList);
+
+    // 1) Slim (148x66): 单设备胶囊，多设备时右侧显示竖列两点指示器，点击可切换下一个设备
     if (size === "Slim") {
-      const hero = (!m.hasBattery && devices.length > 1) ? devices[1] : devices[0];
+      if (slimIdx >= devices.length) slimIdx = (!m.hasBattery && devices.length > 1) ? 1 : 0;
+      const hero = devices[slimIdx] || devices[0];
       const C = 100.5;
-      const off = (C - (C * hero.pct) / 100).toFixed(1);
-      const color = hero.low ? "#ff453a" : "#32d74b";
+      const off = (C - (C * (hero.isPending ? 35 : hero.pct)) / 100).toFixed(1);
+      const color = hero.isPending ? "var(--accent)" : (hero.low ? "#ff453a" : "#32d74b");
+      const canCycle = devices.length > 1;
       stage.innerHTML = `
-        <div class="bt-slim">
+        <div class="bt-slim${canCycle ? " can-cycle" : ""}"${!canCycle ? ` title="${escapeHtml(hero.fullName)} · ${escapeHtml(hero.sub)}"` : ""}>
           <div class="ring-box bt-slim-ring">
             <svg class="ring" viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="16"/><circle class="fg" cx="20" cy="20" r="16" style="stroke:${color};stroke-dasharray:${C};stroke-dashoffset:${off}"/></svg>
             <div class="ring-num bt-ic-in">${BT_KIND_ICONS[hero.kind] || BT_KIND_ICONS.device}</div>
           </div>
           <div class="bt-slim-txt">
             <span class="bt-slim-name">${escapeHtml(hero.name)}</span>
-            <b class="bt-slim-val">${hero.isAcOnly ? "AC" : `${hero.pct}%`}</b>
+            <b class="bt-slim-val">${hero.isAcOnly ? "AC" : (hero.isPending ? "已连接" : `${hero.pct}%${hero.isCharging ? BT_BOLT_SVG : ""}`)}</b>
           </div>
+          ${canCycle ? `<button type="button" class="bt-slim-dots" title="切换下一个设备 (${slimIdx + 1}/${devices.length})"><i class="${slimIdx % 2 === 0 ? "on" : ""}"></i><i class="${slimIdx % 2 === 1 ? "on" : ""}"></i></button>` : ""}
         </div>`;
       return;
     }
 
-    // 2) Small (148x148): 1 device -> big ring; >=2 devices -> compact 2 rows (PC + 1 BT)
+    // 2) Small (148x148): 圆环显示（单设备居中大圆环；多设备/左右耳仓 2x2 精致圆环网格）
     if (size === "Small") {
       if (devices.length === 1) {
         const d0 = devices[0];
@@ -890,16 +1136,16 @@ export function mountBatteryWidget(el, ctrl, env) {
             <div class="batt-note">${escapeHtml(d0.sub)}</div>
           </div>`;
       } else {
+        const shown = devices.slice(0, 4);
         stage.innerHTML = `
-          <div class="w-title">${BT_KIND_ICONS.device}电量</div>
-          <div class="bt-rows compact">
-            ${devices.slice(0, 2).map(d => renderBatteryRow(d)).join("")}
+          <div class="bt-ring-grid small count-${shown.length}">
+            ${shown.map(d => renderRingItem(d, "sm")).join("")}
           </div>`;
       }
       return;
     }
 
-    // 3) Medium (312x148): up to 4 devices in 2x2 grid
+    // 3) Medium (312x148): 横向圆环显示（最多 4 个圆环，左右耳与充电仓独立成环）
     if (size === "Medium") {
       const shown = devices.slice(0, 4);
       stage.innerHTML = `
@@ -907,14 +1153,14 @@ export function mountBatteryWidget(el, ctrl, env) {
           <div class="w-title">${BT_KIND_ICONS.device}设备电量</div>
           <span class="bt-cnt">${btList.length > 0 ? `已连接 ${btList.length} 台蓝牙设备` : "未检测到蓝牙电量设备"}</span>
         </div>
-        <div class="bt-med-grid">
-          ${shown.map(d => renderBatteryTile(d)).join("")}
+        <div class="bt-ring-grid medium">
+          ${shown.map(d => renderRingItem(d, "md")).join("")}
           ${shown.length === 1 ? `<div class="bt-empty-tile">连接蓝牙耳机 / 鼠标 / 手柄后自动显示电量</div>` : ""}
         </div>`;
       return;
     }
 
-    // 4) Large (312x312): up to 6 devices (Top PC hero + up to 5 Bluetooth peripherals)
+    // 4) Large (312x312): up to 6 entries (左右耳与充电仓分别展示)
     const shownLarge = devices.slice(0, 6);
     stage.innerHTML = `
       <div class="bt-head-row">
@@ -923,40 +1169,37 @@ export function mountBatteryWidget(el, ctrl, env) {
       </div>
       <div class="bt-rows large">
         ${shownLarge.map(d => renderBatteryRow(d, true)).join("")}
-        ${btList.length === 0 ? `<div class="bt-empty-large">暂未发现报告电量的已连接蓝牙设备。<br/>支持蓝牙耳机、音箱、Xbox 手柄及 BLE 蓝牙键鼠。</div>` : ""}
+        ${btList.length === 0 ? `<div class="bt-empty-large">暂未发现报告电量的已连接蓝牙设备。<br/>支持 Apple / 小米 / 华为 / 荣耀 / OPPO / 一加 / vivo / 魅族耳机及 BLE 键鼠。</div>` : ""}
       </div>`;
   }
 
   function renderBatteryRow(d, showSub = false) {
-    const color = d.low ? "#ff453a" : "#32d74b";
+    const color = d.isPending ? "var(--accent)" : (d.low ? "#ff453a" : "#32d74b");
+    const valTxt = d.isAcOnly ? "AC" : (d.isPending ? "--%" : `${d.pct}%${d.isCharging ? BT_BOLT_SVG : ""}`);
     return `
       <div class="bt-row-item">
         <span class="bt-row-ic">${BT_KIND_ICONS[d.kind] || BT_KIND_ICONS.device}</span>
         <div class="bt-row-mid">
           <div class="bt-row-top">
-            <span class="bt-row-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span>
-            <b class="bt-row-pct" style="color:${d.low ? "#ff453a" : "var(--text)"}">${d.isAcOnly ? "AC" : `${d.pct}%`}</b>
+            <span class="bt-row-name" title="${escapeHtml(d.fullName)} · ${escapeHtml(d.sub)}">${escapeHtml(d.fullName)}</span>
+            <b class="bt-row-pct" style="color:${d.low ? "#ff453a" : "var(--text)"}">${valTxt}</b>
           </div>
-          <div class="bt-bar"><i style="width:${d.pct}%;background:${color}"></i></div>
+          <div class="bt-bar"><i style="width:${d.isPending ? 35 : d.pct}%;background:${color};opacity:${d.isPending ? 0.5 : 1}"></i></div>
           ${showSub ? `<div class="bt-row-sub">${escapeHtml(d.sub)}</div>` : ""}
         </div>
       </div>`;
   }
 
-  function renderBatteryTile(d) {
-    const color = d.low ? "#ff453a" : "#32d74b";
-    return `
-      <div class="bt-tile">
-        <span class="bt-tile-ic">${BT_KIND_ICONS[d.kind] || BT_KIND_ICONS.device}</span>
-        <div class="bt-tile-info">
-          <div class="bt-tile-top">
-            <span class="bt-tile-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span>
-            <b>${d.isAcOnly ? "AC" : `${d.pct}%`}</b>
-          </div>
-          <div class="bt-bar"><i style="width:${d.pct}%;background:${color}"></i></div>
-        </div>
-      </div>`;
-  }
+  stage.addEventListener("click", e => {
+    if (ctrl.instance.size !== "Slim" || env.isEditing?.()) return;
+    const m = env.getTelemetry()?.metrics || {};
+    const btList = env.getBluetoothBatteries() || [];
+    const total = buildDisplayEntries(m, btList).length;
+    if (total <= 1) return;
+    e.stopPropagation();
+    slimIdx = (slimIdx + 1) % total;
+    render();
+  });
 
   ctrl.updateTelemetry = () => render();
   ctrl.updateBluetooth = () => render();
@@ -1036,16 +1279,20 @@ export function mountFocusWidget(el, ctrl, env) {
             <button type="button" data-min="15">15分</button>
             <button type="button" data-min="25">25分</button>
             <button type="button" data-min="45">45分</button>
-            <button type="button" class="tm-cfg-btn" title="自定义专注与休息间隔">设置</button>
+            <button type="button" class="tm-cfg-btn">设置</button>
           </div>
           <div class="tm-actions">
             <button type="button" class="tm-act primary toggle">开始专注</button>
-            <button type="button" class="tm-act skip" title="跳过当前阶段">跳过</button>
-            <button type="button" class="tm-act reset" title="重置当前计时">重置</button>
+            <button type="button" class="tm-act skip">跳过</button>
+            <button type="button" class="tm-act reset">重置</button>
           </div>
         </div>
       </div>
       <div class="tm-large-cfg">
+        <div class="tm-cfg-head">
+          <b>番茄专注与休息设置</b>
+          <button type="button" class="tm-cfg-close">完成</button>
+        </div>
         <div class="tm-stepper-row">
           <span>专注时长</span>
           <div class="tm-step"><button type="button" data-k="focusMin" data-d="-5">−</button><b class="v-focus">25分</b><button type="button" data-k="focusMin" data-d="5">+</button></div>
@@ -1256,6 +1503,11 @@ export function mountFocusWidget(el, ctrl, env) {
       cfg.autoNext = !cfg.autoNext;
       env.saveWidgetConfig("focus", cfg);
       paint();
+      return;
+    }
+    if (e.target.closest(".tm-cfg-close")) {
+      configOpen = false;
+      el.classList.remove("show-cfg");
     }
   });
 

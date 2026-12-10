@@ -116,7 +116,6 @@ public sealed class DeviceRegisterService : IDisposable
 
             if (_state.Registered)
             {
-                Log.Info("设备已完成注册上报，跳过本次上报");
                 return;
             }
 
@@ -149,7 +148,6 @@ public sealed class DeviceRegisterService : IDisposable
 
         _timer?.Dispose();
         _timer = new Timer(_ => _ = TryRegisterAsync(), null, dueTime, Timeout.InfiniteTimeSpan);
-        Log.Info($"设备注册上报已调度，将在 {FormatDuration(dueTime)} 后尝试");
     }
 
     private async Task TryRegisterAsync()
@@ -175,7 +173,8 @@ public sealed class DeviceRegisterService : IDisposable
 
             if (!resp.IsSuccessStatusCode)
             {
-                RecordFailure($"HTTP {(int)resp.StatusCode}");
+                var snippet = string.IsNullOrWhiteSpace(body) ? string.Empty : $" | {Truncate(body.Trim(), 120)}";
+                RecordFailure($"HTTP {(int)resp.StatusCode}{snippet}");
                 return;
             }
 

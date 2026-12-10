@@ -7,6 +7,8 @@ using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -25,7 +27,15 @@ namespace MinusOneSetup
         private static int Main(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            try
+            {
+                ServicePointManager.SecurityProtocol =
+                    SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;
+            }
+            catch
+            {
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            }
 
             string defaultDir = Directory.Exists(@"D:\")
                 ? @"D:\Apps\MinusOne"
@@ -78,7 +88,7 @@ namespace MinusOneSetup
             {
                 try
                 {
-                    InstallerCore.Install(targetDir, true, true, null);
+                    InstallerCore.Install(targetDir, true, true, null, null);
                     return 0;
                 }
                 catch
@@ -96,6 +106,10 @@ namespace MinusOneSetup
 
     internal static class InstallerCore
     {
+        private const string GiteeRuntimeBaseUrl = "https://gitee.com/gyl_coding/minus-one/raw/runtime/";
+        private const string MicrosoftRuntimeUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe";
+        private const long MinValidRuntimeBytes = 20L * 1024L * 1024L;
+
         public static string AppVersion
         {
             get
@@ -107,24 +121,370 @@ namespace MinusOneSetup
 
         public static bool HasDotNet8DesktopRuntime()
         {
+            string dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
             string[] roots = new[]
             {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"dotnet\shared\Microsoft.WindowsDesktop.App"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\dotnet\shared\Microsoft.WindowsDesktop.App")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\dotnet\shared\Microsoft.WindowsDesktop.App"),
+                !string.IsNullOrEmpty(dotnetRoot) ? Path.Combine(dotnetRoot, @"shared\Microsoft.WindowsDesktop.App") : null
             };
             foreach (string root in roots)
             {
-                if (!Directory.Exists(root)) continue;
-                foreach (string sub in Directory.GetDirectories(root, "8.*"))
+                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+                try
                 {
-                    return true;
+                    foreach (string sub in Directory.GetDirectories(root, "8.*"))
+                    {
+                        if (Directory.GetFiles(sub, "*.dll").Length > 0)
+                            return true;
+                    }
                 }
+                catch { }
             }
             return false;
         }
 
-        public static void Install(string installDir, bool createDesktopShortcut, bool launchNow, Action<string> reportStatus)
+        private static bool IsValidPeInstaller(string path)
         {
+            try
+            {
+                var fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length < MinValidRuntimeBytes) return false;
+                using (var fs = File.OpenRead(path))
+                {
+                    int b0 = fs.ReadByte();
+                    int b1 = fs.ReadByte();
+                    return b0 == 0x4D && b1 == 0x5A; // "MZ"
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string ComputeSha256Hex(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                    sb.Append(hash[i].ToString("X2"));
+                return sb.ToString();
+            }
+        }
+
+        private static HttpWebRequest CreateHttpRequest(string url)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.AllowAutoRedirect = true;
+            req.MaximumAutomaticRedirections = 10;
+            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MinusOneSetup/1.0";
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 30000;
+            return req;
+        }
+
+        public static void EnsureDotNet8DesktopRuntime(Action<string> reportStatus, Action<int> reportProgress)
+        {
+            if (HasDotNet8DesktopRuntime()) return;
+
+            string tempExe = Path.Combine(Path.GetTempPath(), "windowsdesktop-runtime-8-win-x64.exe");
+            if (!IsValidPeInstaller(tempExe))
+            {
+                Exception lastError = null;
+                bool downloaded = false;
+
+                try
+                {
+                    DownloadChunkedFromGitee(tempExe, reportStatus, reportProgress);
+                    downloaded = true;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                }
+
+                if (!downloaded)
+                {
+                    try
+                    {
+                        DownloadFileWithProgress(MicrosoftRuntimeUrl, tempExe, "微软官方备用", reportStatus, reportProgress);
+                        downloaded = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex;
+                    }
+                }
+
+                if (!downloaded)
+                {
+                    string reason = lastError != null ? lastError.Message : "网络连接失败";
+                    throw new InvalidOperationException(
+                        "自动下载 .NET 8 桌面运行库失败：" + reason +
+                        "\n\n请检查网络连接后重试，或手动访问 https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0 安装 .NET Desktop Runtime 8.0 (x64)。");
+                }
+            }
+
+            if (reportStatus != null) reportStatus("正在安装 .NET 8 桌面运行库（如弹出权限确认请点击“是”）...");
+            if (reportProgress != null) reportProgress(-1);
+
+            var p = Process.Start(new ProcessStartInfo
+            {
+                FileName = tempExe,
+                Arguments = "/install /quiet /norestart",
+                UseShellExecute = true
+            });
+            if (p != null) p.WaitForExit();
+
+            if (!HasDotNet8DesktopRuntime())
+            {
+                throw new InvalidOperationException(
+                    ".NET 8 桌面运行库未完成安装（可能已取消权限授权或安装被中断）。\n请重新点击「立即安装」重试。");
+            }
+
+            try { File.Delete(tempExe); } catch { }
+        }
+
+        private static void DownloadChunkedFromGitee(
+            string destPath,
+            Action<string> reportStatus,
+            Action<int> reportProgress)
+        {
+            const string sourceLabel = "Gitee 国内加速";
+            string partPath = destPath + ".part";
+            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+
+            if (reportStatus != null) reportStatus("正在连接 " + sourceLabel + " 获取运行库信息...");
+            if (reportProgress != null) reportProgress(0);
+
+            int parts = 0;
+            long totalBytes = 0;
+            string expectedSha256 = null;
+
+            using (var resp = (HttpWebResponse)CreateHttpRequest(GiteeRuntimeBaseUrl + "manifest.txt").GetResponse())
+            using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null)
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    if (string.Equals(key, "parts", StringComparison.OrdinalIgnoreCase))
+                        int.TryParse(val, out parts);
+                    else if (string.Equals(key, "total_bytes", StringComparison.OrdinalIgnoreCase))
+                        long.TryParse(val, out totalBytes);
+                    else if (string.Equals(key, "sha256", StringComparison.OrdinalIgnoreCase))
+                        expectedSha256 = val;
+                }
+            }
+
+            if (parts <= 0 || parts > 50)
+                throw new InvalidOperationException("Gitee 运行库清单无效");
+
+            var sw = Stopwatch.StartNew();
+            long lastUiMs = -1000;
+            long received = 0;
+            byte[] buf = new byte[65536];
+
+            using (var dst = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+            {
+                for (int i = 1; i <= parts; i++)
+                {
+                    string chunkUrl = string.Format("{0}dotnet8-win-x64.part{1:D2}", GiteeRuntimeBaseUrl, i);
+                    using (var resp = (HttpWebResponse)CreateHttpRequest(chunkUrl).GetResponse())
+                    {
+                        if (resp.StatusCode != HttpStatusCode.OK)
+                            throw new WebException("HTTP " + (int)resp.StatusCode);
+
+                        using (var src = resp.GetResponseStream())
+                        {
+                            bool checkedHeader = (i != 1);
+                            int read;
+                            while ((read = src.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (!checkedHeader)
+                                {
+                                    checkedHeader = true;
+                                    if (read < 2 || buf[0] != 0x4D || buf[1] != 0x5A)
+                                        throw new InvalidOperationException(sourceLabel + " 返回了非安装包内容");
+                                }
+
+                                dst.Write(buf, 0, read);
+                                received += read;
+
+                                long nowMs = sw.ElapsedMilliseconds;
+                                if (nowMs - lastUiMs >= 120)
+                                {
+                                    lastUiMs = nowMs;
+                                    double speedKb = sw.Elapsed.TotalSeconds > 0.1
+                                        ? (received / 1024.0) / sw.Elapsed.TotalSeconds
+                                        : 0;
+                                    string speedText = speedKb >= 1024.0
+                                        ? string.Format("{0:F1} MB/s", speedKb / 1024.0)
+                                        : string.Format("{0:F0} KB/s", speedKb);
+
+                                    if (totalBytes > 0)
+                                    {
+                                        int pct = (int)Math.Min(100, Math.Max(0, (received * 100L) / totalBytes));
+                                        if (reportProgress != null) reportProgress(pct);
+                                        if (reportStatus != null)
+                                        {
+                                            reportStatus(string.Format(
+                                                "正在下载 .NET 8 运行库（{0}）{1}% · {2:F1}/{3:F1} MB · {4}",
+                                                sourceLabel, pct, received / 1048576.0, totalBytes / 1048576.0, speedText));
+                                        }
+                                    }
+                                    else
+                                    {
+                                        int pct = (int)Math.Min(99, (i * 100) / parts);
+                                        if (reportProgress != null) reportProgress(pct);
+                                        if (reportStatus != null)
+                                        {
+                                            reportStatus(string.Format(
+                                                "正在下载 .NET 8 运行库（{0}）{1}/{2} · {3:F1} MB · {4}",
+                                                sourceLabel, i, parts, received / 1048576.0, speedText));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (reportStatus != null) reportStatus("正在校验 .NET 8 桌面运行库完整性...");
+            if (!IsValidPeInstaller(partPath))
+            {
+                try { File.Delete(partPath); } catch { }
+                throw new InvalidOperationException(sourceLabel + " 下载的文件不完整");
+            }
+
+            if (!string.IsNullOrEmpty(expectedSha256))
+            {
+                string actualSha = ComputeSha256Hex(partPath);
+                if (!string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(partPath); } catch { }
+                    throw new InvalidOperationException("下载的运行库校验失败");
+                }
+            }
+
+            if (File.Exists(destPath)) File.Delete(destPath);
+            File.Move(partPath, destPath);
+            if (reportProgress != null) reportProgress(100);
+        }
+
+        private static void DownloadFileWithProgress(
+            string url,
+            string destPath,
+            string sourceLabel,
+            Action<string> reportStatus,
+            Action<int> reportProgress)
+        {
+            string partPath = destPath + ".part";
+            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+
+            if (reportStatus != null) reportStatus("正在连接 " + sourceLabel + " 下载 .NET 8 桌面运行库...");
+            if (reportProgress != null) reportProgress(0);
+
+            var req = CreateHttpRequest(url);
+
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                if (resp.StatusCode != HttpStatusCode.OK)
+                    throw new WebException("HTTP " + (int)resp.StatusCode);
+
+                long totalBytes = resp.ContentLength;
+                using (var src = resp.GetResponseStream())
+                using (var dst = new FileStream(partPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
+                {
+                    byte[] buf = new byte[65536];
+                    long received = 0;
+                    bool checkedHeader = false;
+                    var sw = Stopwatch.StartNew();
+                    long lastUiMs = -1000;
+
+                    int read;
+                    while ((read = src.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        if (!checkedHeader)
+                        {
+                            checkedHeader = true;
+                            if (read < 2 || buf[0] != 0x4D || buf[1] != 0x5A)
+                                throw new InvalidOperationException(sourceLabel + " 返回了非安装包内容");
+                        }
+
+                        dst.Write(buf, 0, read);
+                        received += read;
+
+                        long nowMs = sw.ElapsedMilliseconds;
+                        if (nowMs - lastUiMs >= 120)
+                        {
+                            lastUiMs = nowMs;
+                            double speedKb = sw.Elapsed.TotalSeconds > 0.1
+                                ? (received / 1024.0) / sw.Elapsed.TotalSeconds
+                                : 0;
+                            string speedText = speedKb >= 1024.0
+                                ? string.Format("{0:F1} MB/s", speedKb / 1024.0)
+                                : string.Format("{0:F0} KB/s", speedKb);
+
+                            if (totalBytes > 0)
+                            {
+                                int pct = (int)Math.Min(100, Math.Max(0, (received * 100L) / totalBytes));
+                                if (reportProgress != null) reportProgress(pct);
+                                if (reportStatus != null)
+                                {
+                                    reportStatus(string.Format(
+                                        "正在下载 .NET 8 运行库（{0}）{1}% · {2:F1}/{3:F1} MB · {4}",
+                                        sourceLabel, pct, received / 1048576.0, totalBytes / 1048576.0, speedText));
+                                }
+                            }
+                            else
+                            {
+                                if (reportProgress != null) reportProgress(-1);
+                                if (reportStatus != null)
+                                {
+                                    reportStatus(string.Format(
+                                        "正在下载 .NET 8 运行库（{0}）已下载 {1:F1} MB · {2}",
+                                        sourceLabel, received / 1048576.0, speedText));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!IsValidPeInstaller(partPath))
+            {
+                try { File.Delete(partPath); } catch { }
+                throw new InvalidOperationException(sourceLabel + " 下载的文件不完整");
+            }
+
+            if (File.Exists(destPath)) File.Delete(destPath);
+            File.Move(partPath, destPath);
+            if (reportProgress != null) reportProgress(100);
+        }
+
+        public static void Install(
+            string installDir,
+            bool createDesktopShortcut,
+            bool launchNow,
+            Action<string> reportStatus,
+            Action<int> reportProgress)
+        {
+            if (!HasDotNet8DesktopRuntime())
+            {
+                EnsureDotNet8DesktopRuntime(reportStatus, reportProgress);
+            }
+
+            if (reportProgress != null) reportProgress(10);
             if (reportStatus != null) reportStatus("正在停止运行中的旧版进程...");
             foreach (var p in Process.GetProcessesByName("MinusOne"))
             {
@@ -142,6 +502,7 @@ namespace MinusOneSetup
 
             Directory.CreateDirectory(installDir);
 
+            if (reportProgress != null) reportProgress(20);
             if (reportStatus != null) reportStatus("正在释放程序与组件插件...");
             using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload.zip"))
             {
@@ -150,8 +511,11 @@ namespace MinusOneSetup
 
                 using (var archive = new ZipArchive(payload, ZipArchiveMode.Read))
                 {
+                    int totalEntries = Math.Max(1, archive.Entries.Count);
+                    int doneEntries = 0;
                     foreach (var entry in archive.Entries)
                     {
+                        doneEntries++;
                         string fullPath = Path.GetFullPath(Path.Combine(installDir, entry.FullName));
                         string rootFull = Path.GetFullPath(installDir.TrimEnd('\\') + "\\");
                         if (!fullPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
@@ -185,12 +549,19 @@ namespace MinusOneSetup
                                 System.Threading.Thread.Sleep(350);
                             }
                         }
+
+                        if (reportProgress != null)
+                        {
+                            int pct = 20 + (int)((doneEntries * 68L) / totalEntries);
+                            reportProgress(Math.Min(88, pct));
+                        }
                     }
                 }
             }
 
             string exePath = Path.Combine(installDir, "MinusOne.exe");
 
+            if (reportProgress != null) reportProgress(92);
             if (reportStatus != null) reportStatus("正在创建快捷方式...");
             string startMenuDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.StartMenu), "Programs");
             Directory.CreateDirectory(startMenuDir);
@@ -202,21 +573,9 @@ namespace MinusOneSetup
                 CreateShortcut(Path.Combine(desktopDir, "MinusOne 灵动负一屏.lnk"), exePath, installDir);
             }
 
+            if (reportProgress != null) reportProgress(100);
             if (launchNow && File.Exists(exePath))
             {
-                if (!HasDotNet8DesktopRuntime())
-                {
-                    var ans = MessageBox.Show(
-                        "检测到当前电脑尚未安装 Microsoft .NET 8 桌面运行库（运行 MinusOne 必需）。\n\n是否现在为您自动下载并安装官方运行库（约 55 MB）？",
-                        "MinusOne 运行环境检测",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Information);
-                    if (ans == DialogResult.Yes)
-                    {
-                        DownloadAndInstallDotNet8(reportStatus);
-                    }
-                }
-
                 if (reportStatus != null) reportStatus("正在启动 MinusOne...");
                 Process.Start(new ProcessStartInfo
                 {
@@ -224,35 +583,6 @@ namespace MinusOneSetup
                     WorkingDirectory = installDir,
                     UseShellExecute = true
                 });
-            }
-        }
-
-        private static void DownloadAndInstallDotNet8(Action<string> reportStatus)
-        {
-            string tempExe = Path.Combine(Path.GetTempPath(), "windowsdesktop-runtime-8-win-x64.exe");
-            try
-            {
-                if (reportStatus != null) reportStatus("正在从微软官方下载 .NET 8 桌面运行库...");
-                using (var wc = new WebClient())
-                {
-                    wc.DownloadFile("https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe", tempExe);
-                }
-                if (reportStatus != null) reportStatus("正在静默安装 .NET 8 桌面运行库...");
-                var p = Process.Start(new ProcessStartInfo
-                {
-                    FileName = tempExe,
-                    Arguments = "/install /quiet /norestart",
-                    UseShellExecute = true
-                });
-                if (p != null) p.WaitForExit();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(
-                    "自动下载 .NET 8 桌面运行库失败：" + ex.Message + "\n请前往 https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0 下载安装 .NET Desktop Runtime 8.0 (x64)。",
-                    "提示",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
             }
         }
 
@@ -277,12 +607,16 @@ namespace MinusOneSetup
     internal sealed class SetupForm : Form
     {
         private readonly float _dpiScale;
+        private readonly Panel _envPanel;
+        private readonly Label _lblEnv;
         private readonly TextBox _dirBox;
         private readonly CheckBox _chkDesktop;
         private readonly CheckBox _chkLaunch;
+        private readonly ProgressBar _progressBar;
         private readonly Button _btnInstall;
         private readonly Button _btnBrowse;
         private readonly Label _lblStatus;
+        private bool _hasDotNet8;
 
         private int S(int px96)
         {
@@ -295,6 +629,8 @@ namespace MinusOneSetup
             {
                 _dpiScale = Math.Max(1.0f, g.DpiX / 96.0f);
             }
+
+            _hasDotNet8 = InstallerCore.HasDotNet8DesktopRuntime();
 
             SuspendLayout();
 
@@ -313,7 +649,7 @@ namespace MinusOneSetup
             }
             catch { }
 
-            int clientW = S(496);
+            int clientW = S(504);
             int padX = S(26);
             int padY = S(22);
             int innerW = clientW - padX * 2;
@@ -321,7 +657,7 @@ namespace MinusOneSetup
             var root = new TableLayoutPanel
             {
                 ColumnCount = 1,
-                RowCount = 6,
+                RowCount = 8,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Location = new Point(0, 0),
@@ -332,7 +668,7 @@ namespace MinusOneSetup
                 BackColor = Color.Transparent
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 8; i++)
             {
                 root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             }
@@ -353,8 +689,29 @@ namespace MinusOneSetup
                 ForeColor = Color.FromArgb(104, 110, 124),
                 AutoSize = true,
                 MaximumSize = new Size(innerW, 0),
-                Margin = new Padding(0, 0, 0, S(16))
+                Margin = new Padding(0, 0, 0, S(14))
             };
+
+            _envPanel = new Panel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Width = innerW,
+                MinimumSize = new Size(innerW, S(34)),
+                MaximumSize = new Size(innerW, 0),
+                Padding = new Padding(S(11), S(8), S(11), S(8)),
+                Margin = new Padding(0, 0, 0, S(14))
+            };
+
+            _lblEnv = new Label
+            {
+                Font = new Font("Microsoft YaHei UI", 8.8F, FontStyle.Regular, GraphicsUnit.Point),
+                AutoSize = true,
+                MaximumSize = new Size(innerW - S(22), 0),
+                Location = new Point(S(11), S(8))
+            };
+            _envPanel.Controls.Add(_lblEnv);
+            UpdateEnvBanner(_hasDotNet8);
 
             var lblDir = new Label
             {
@@ -373,7 +730,7 @@ namespace MinusOneSetup
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Width = innerW,
                 MinimumSize = new Size(innerW, 0),
-                Margin = new Padding(0, 0, 0, S(14))
+                Margin = new Padding(0, 0, 0, S(12))
             };
             dirRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             dirRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -421,7 +778,7 @@ namespace MinusOneSetup
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Width = innerW,
                 MaximumSize = new Size(innerW, 0),
-                Margin = new Padding(0, 0, 0, S(16))
+                Margin = new Padding(0, 0, 0, S(12))
             };
 
             _chkDesktop = new CheckBox
@@ -442,6 +799,17 @@ namespace MinusOneSetup
             chkFlow.Controls.Add(_chkDesktop);
             chkFlow.Controls.Add(_chkLaunch);
 
+            _progressBar = new ProgressBar
+            {
+                Width = innerW,
+                Height = S(10),
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Style = ProgressBarStyle.Continuous,
+                Margin = new Padding(0, 0, 0, S(12))
+            };
+
             var footRow = new TableLayoutPanel
             {
                 ColumnCount = 2,
@@ -450,18 +818,20 @@ namespace MinusOneSetup
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 Width = innerW,
                 MinimumSize = new Size(innerW, 0),
-                Margin = new Padding(0, S(4), 0, 0)
+                Margin = new Padding(0, S(2), 0, 0)
             };
             footRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             footRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            int btnW = S(132);
+            int btnW = S(136);
             int btnH = S(38);
 
             _lblStatus = new Label
             {
-                Text = "点击「立即安装」即可一键完成部署（升级安装自动保留原有配置）。",
+                Text = _hasDotNet8
+                    ? "点击「立即安装」即可一键完成部署（升级安装自动保留原有配置）。"
+                    : "点击「立即安装」将自动下载运行库并完成部署（升级保留原有配置）。",
                 Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
                 ForeColor = Color.FromArgb(98, 105, 120),
                 AutoSize = true,
@@ -491,16 +861,56 @@ namespace MinusOneSetup
 
             root.Controls.Add(lblTitle, 0, 0);
             root.Controls.Add(lblSub, 0, 1);
-            root.Controls.Add(lblDir, 0, 2);
-            root.Controls.Add(dirRow, 0, 3);
-            root.Controls.Add(chkFlow, 0, 4);
-            root.Controls.Add(footRow, 0, 5);
+            root.Controls.Add(_envPanel, 0, 2);
+            root.Controls.Add(lblDir, 0, 3);
+            root.Controls.Add(dirRow, 0, 4);
+            root.Controls.Add(chkFlow, 0, 5);
+            root.Controls.Add(_progressBar, 0, 6);
+            root.Controls.Add(footRow, 0, 7);
 
             Controls.Add(root);
             ResumeLayout(true);
             PerformLayout();
 
             ClientSize = new Size(clientW, root.PreferredSize.Height);
+        }
+
+        private void UpdateEnvBanner(bool hasDotNet8)
+        {
+            _hasDotNet8 = hasDotNet8;
+            if (hasDotNet8)
+            {
+                _envPanel.BackColor = Color.FromArgb(236, 253, 245);
+                _lblEnv.ForeColor = Color.FromArgb(21, 128, 61);
+                _lblEnv.Text = "✓ 运行环境就绪：已检测到 .NET 8 桌面运行库，可直接快速安装";
+            }
+            else
+            {
+                _envPanel.BackColor = Color.FromArgb(255, 247, 237);
+                _lblEnv.ForeColor = Color.FromArgb(180, 83, 9);
+                _lblEnv.Text = "● 运行环境检测：未检测到 .NET 8 桌面运行库，安装时将在本页自动下载（约 56 MB）";
+            }
+        }
+
+        private void SetProgress(int pct)
+        {
+            if (pct < 0)
+            {
+                if (_progressBar.Style != ProgressBarStyle.Marquee)
+                {
+                    _progressBar.Style = ProgressBarStyle.Marquee;
+                    _progressBar.MarqueeAnimationSpeed = 28;
+                }
+            }
+            else
+            {
+                if (_progressBar.Style != ProgressBarStyle.Continuous)
+                {
+                    _progressBar.Style = ProgressBarStyle.Continuous;
+                    _progressBar.MarqueeAnimationSpeed = 0;
+                }
+                _progressBar.Value = Math.Max(0, Math.Min(100, pct));
+            }
         }
 
         private async Task RunInstallAsync()
@@ -515,23 +925,44 @@ namespace MinusOneSetup
             _btnInstall.Enabled = false;
             _btnBrowse.Enabled = false;
             _dirBox.ReadOnly = true;
+            _chkDesktop.Enabled = false;
+            _chkLaunch.Enabled = false;
             bool makeDesk = _chkDesktop.Checked;
             bool launch = _chkLaunch.Checked;
 
             try
             {
-                await Task.Run(() => InstallerCore.Install(dir, makeDesk, launch, msg =>
+                await Task.Run(() =>
                 {
-                    try { BeginInvoke((Action)(() => _lblStatus.Text = msg)); } catch { }
-                }));
+                    if (!InstallerCore.HasDotNet8DesktopRuntime())
+                    {
+                        InstallerCore.EnsureDotNet8DesktopRuntime(
+                            msg => { try { BeginInvoke((Action)(() => _lblStatus.Text = msg)); } catch { } },
+                            pct => { try { BeginInvoke((Action)(() => SetProgress(pct))); } catch { } }
+                        );
+                        try { BeginInvoke((Action)(() => UpdateEnvBanner(true))); } catch { }
+                    }
+
+                    InstallerCore.Install(
+                        dir,
+                        makeDesk,
+                        launch,
+                        msg => { try { BeginInvoke((Action)(() => _lblStatus.Text = msg)); } catch { } },
+                        pct => { try { BeginInvoke((Action)(() => SetProgress(pct))); } catch { } }
+                    );
+                });
                 Close();
             }
             catch (Exception ex)
             {
+                SetProgress(0);
+                UpdateEnvBanner(InstallerCore.HasDotNet8DesktopRuntime());
                 MessageBox.Show(this, "安装失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 _btnInstall.Enabled = true;
                 _btnBrowse.Enabled = true;
                 _dirBox.ReadOnly = false;
+                _chkDesktop.Enabled = true;
+                _chkLaunch.Enabled = true;
                 _lblStatus.Text = "安装未完成，请重试或更换目录。";
             }
         }

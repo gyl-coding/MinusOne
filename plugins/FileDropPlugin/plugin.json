@@ -1,0 +1,13 @@
+{
+  "id": "plugin.filedrop",
+  "name": "局域网快传",
+  "description": "兼容 LocalSend 开放协议与手机浏览器免安装直传，支持自定义接收文件目录（纯局域网通信，零外网上传）",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://github.com/gyl-coding/MinusOne",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

@@ -71,7 +71,9 @@ const state = {
     lastActionMessage: ""
   },
   bluetoothBatteries: [],
-  photosFolder: "",
+  clipboardItems: [],
+  fileDrop: null,
+  photoFiles: [],
   weather: null,
   update: {
     isSupported: true,
@@ -254,9 +256,12 @@ window.chrome?.webview?.addEventListener("message", ev => {
       state.pluginConfigs = Object.assign({}, msg.pluginConfigs || {});
       state.widgetConfigs = Object.assign({}, msg.widgetConfigs || {});
       if (msg.switches) state.switches = Object.assign({}, state.switches, msg.switches);
+      state.switches.notificationsEnabled = state.settings.notificationsEnabled !== false;
       if (Array.isArray(msg.bluetoothBatteries)) state.bluetoothBatteries = msg.bluetoothBatteries;
+      if (Array.isArray(msg.clipboardItems)) state.clipboardItems = msg.clipboardItems;
+      if (msg.fileDrop) state.fileDrop = msg.fileDrop;
       state.photos = msg.photos || [];
-      state.photosFolder = msg.photosFolder || "";
+      state.photoFiles = Array.isArray(msg.photoFiles) ? msg.photoFiles : [];
       if (msg.weather) state.weather = msg.weather;
       if (msg.update) state.update = Object.assign({}, state.update, msg.update);
       document.body.dataset.overApp = msg.overApp ? "1" : "0";
@@ -475,6 +480,11 @@ window.chrome?.webview?.addEventListener("message", ev => {
 
     case "systemSwitchesUpdated":
       if (msg.switches) state.switches = Object.assign({}, state.switches, msg.switches);
+      if (typeof msg.notificationsEnabled === "boolean") {
+        state.settings.notificationsEnabled = msg.notificationsEnabled;
+        state.switches.notificationsEnabled = msg.notificationsEnabled;
+        syncAppearanceAndControls();
+      }
       mounted.forEach(ctrl => ctrl.onSwitchesUpdated?.(state.switches, msg));
       break;
 
@@ -486,10 +496,24 @@ window.chrome?.webview?.addEventListener("message", ev => {
       if (msg.item) mounted.forEach(ctrl => ctrl.onQuickLinkPicked?.(msg.item));
       break;
 
-    case "photosFolderPicked":
-      state.photosFolder = msg.folder || "";
+    case "photoFilesPicked":
+      state.photoFiles = Array.isArray(msg.files) ? msg.files : [];
       if (Array.isArray(msg.photos)) state.photos = msg.photos;
-      mounted.forEach(ctrl => ctrl.onPhotosFolderPicked?.(state.photosFolder, state.photos));
+      mounted.forEach(ctrl => ctrl.onPhotoFilesPicked?.(state.photoFiles, state.photos));
+      break;
+
+    case "clipboardUpdated":
+      if (Array.isArray(msg.items)) {
+        state.clipboardItems = msg.items;
+        mounted.forEach(ctrl => ctrl.onClipboardUpdated?.(state.clipboardItems));
+      }
+      break;
+
+    case "fileDropUpdated":
+      if (msg.fileDrop) {
+        state.fileDrop = msg.fileDrop;
+        mounted.forEach(ctrl => ctrl.onFileDropUpdated?.(state.fileDrop));
+      }
       break;
 
     case "calendarIcsResult":
@@ -942,7 +966,7 @@ function createBuiltInWidget(inst) {
       <div class="wx-main">
         <div class="wx-head">
           <div class="wx-head-l">
-            <button type="button" class="wx-city-btn" title="点击搜索切换城市">
+            <button type="button" class="wx-city-btn" title="切换城市">
               <span class="wx-city-txt">上海</span>
               <svg class="wx-pin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-4.2 4.5-7.8A4.5 4.5 0 0 0 3.5 6.2C3.5 9.8 8 14 8 14Z"/><circle cx="8" cy="6.2" r="1.5"/></svg>
             </button>
@@ -1213,8 +1237,23 @@ async function mountPluginWidget(inst, pluginDesc) {
       isEditing: () => state.editing,
       getTelemetry: () => state.telemetry,
       getPhotos: () => state.photos,
-      getPhotosFolder: () => state.photosFolder,
+      getPhotoFiles: () => state.photoFiles,
       getSwitches: () => state.switches,
+      clipboard: {
+        getItems: () => state.clipboardItems,
+        copy: id => postHost({ type: "copyClipboardItem", id }),
+        pin: id => postHost({ type: "pinClipboardItem", id }),
+        remove: id => postHost({ type: "deleteClipboardItem", id }),
+        clear: () => postHost({ type: "clearClipboardHistory" })
+      },
+      fileDrop: {
+        getState: () => state.fileDrop,
+        toggle: enable => postHost({ type: "fileDropToggle", enable: !!enable }),
+        refresh: () => postHost({ type: "fileDropRefresh" }),
+        pickDir: () => postHost({ type: "fileDropPickDir" }),
+        openDir: () => postHost({ type: "fileDropOpenDir" }),
+        sendToPeer: fingerprint => postHost({ type: "fileDropSendToPeer", fingerprint })
+      },
       getPluginConfig: () => state.pluginConfigs[pluginDesc.id] || null,
       savePluginConfig: data => {
         state.pluginConfigs[pluginDesc.id] = data;
@@ -1225,11 +1264,17 @@ async function mountPluginWidget(inst, pluginDesc) {
       notify: ({ title, body, category }) => postHost({ type: "notify", title, body, category: category || "default" }),
       saveConfig: () => persistWidgets(),
       launch: target => postHost({ type: "launch", target }),
-      mediaControl: (action, appId) => postHost({ type: "mediaControl", action, appId: appId || null }),
+      mediaControl: (action, extra) => {
+        if (typeof extra === "object" && extra !== null) {
+          postHost(Object.assign({ type: "mediaControl", action }, extra));
+        } else {
+          postHost({ type: "mediaControl", action, appId: extra || null });
+        }
+      },
       execSystemSwitch: action => postHost({ type: "execSystemSwitch", action }),
       requestLyrics: (title, artist, durationSec) => postHost({ type: "requestLyrics", title, artist, durationSec }),
       pickQuickLink: () => postHost({ type: "pickQuickLink" }),
-      pickPhotosFolder: () => postHost({ type: "pickPhotosFolder" })
+      pickPhotoFiles: (append, slot) => postHost({ type: "pickPhotoFiles", append: !!append, slot: typeof slot === "number" ? slot : -1 })
     };
 
     const handle = mod.mount(el, hostCtx);
@@ -1239,7 +1284,9 @@ async function mountPluginWidget(inst, pluginDesc) {
       ctrl.onSwitchesUpdated = handle.onSwitchesUpdated;
       ctrl.onLyricsResult = handle.onLyricsResult;
       ctrl.onQuickLinkPicked = handle.onQuickLinkPicked;
-      ctrl.onPhotosFolderPicked = handle.onPhotosFolderPicked;
+      ctrl.onPhotoFilesPicked = handle.onPhotoFilesPicked;
+      ctrl.onClipboardUpdated = handle.onClipboardUpdated;
+      ctrl.onFileDropUpdated = handle.onFileDropUpdated;
       ctrl.onConfigUpdated = handle.onConfigUpdated;
       ctrl.tickClock = handle.tickClock;
       ctrl.unmount = handle.unmount;
@@ -1334,7 +1381,8 @@ const FALLBACK_PLUGIN_DEV_TS = {
   "plugin.photos":     1765101694000,
   "plugin.shortcuts":  1765101725000,
   "plugin.reminders":  1765101771000,
-  "plugin.music":      1765101799000
+  "plugin.music":      1765101799000,
+  "plugin.clipboard":  1796865300000
 };
 
 function renderLibrary() {
@@ -2039,6 +2087,85 @@ setInterval(() => {
   if (!state.visible) return;
   mounted.forEach(ctrl => ctrl.tickClock?.());
 }, 1000);
+
+// 全局统一「样式 B」胶囊浮层提示（拦截并替代所有浏览器原生 title 样式 A）
+(function installGlobalStyleBTooltip() {
+  const tipEl = document.createElement("div");
+  tipEl.className = "m1-tip";
+  document.body.appendChild(tipEl);
+
+  let activeTarget = null;
+  let showTimer = null;
+
+  function hideTip() {
+    if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+    activeTarget = null;
+    tipEl.classList.remove("show");
+  }
+
+  function resolveTipHost(node) {
+    let cur = node;
+    while (cur && cur !== document.body) {
+      if (cur.nodeType === 1) {
+        if (cur.hasAttribute("title")) {
+          const val = cur.getAttribute("title");
+          if (val) cur.dataset.m1Tip = val;
+          cur.removeAttribute("title");
+        }
+        if (cur.dataset && cur.dataset.m1Tip) return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function positionTip(el) {
+    const rect = el.getBoundingClientRect();
+    const tw = tipEl.offsetWidth || 120;
+    const th = tipEl.offsetHeight || 26;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = rect.left + rect.width / 2 - tw / 2;
+    left = Math.max(8, Math.min(vw - tw - 8, left));
+
+    let top = rect.top - th - 6;
+    if (top < 8) top = Math.min(vh - th - 8, rect.bottom + 6);
+
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  document.addEventListener("pointerover", e => {
+    const host = resolveTipHost(e.target);
+    if (!host) {
+      hideTip();
+      return;
+    }
+    if (host === activeTarget) return;
+    hideTip();
+    activeTarget = host;
+    const text = host.dataset.m1Tip;
+    if (!text) return;
+
+    showTimer = setTimeout(() => {
+      if (activeTarget !== host || !host.isConnected) return;
+      tipEl.textContent = host.dataset.m1Tip || "";
+      if (!tipEl.textContent) return;
+      tipEl.classList.add("show");
+      positionTip(host);
+    }, 300);
+  }, true);
+
+  document.addEventListener("pointerout", e => {
+    if (!activeTarget) return;
+    if (!activeTarget.contains(e.relatedTarget)) hideTip();
+  }, true);
+
+  document.addEventListener("pointerdown", hideTip, true);
+  window.addEventListener("blur", hideTip);
+  window.addEventListener("scroll", hideTip, true);
+})();
 
 // Notify C# host that WebUI is ready
 mountLicenseCards();

@@ -78,8 +78,10 @@ public partial class App : Application
 
         _storage = new StorageService();
         Log.Initialize(_storage);
-        Log.Info($"命令行参数 {string.Join(' ', e.Args)}");
-        Log.Info($"数据目录 {_storage.DataDirectory}");
+        if (e.Args.Length > 0)
+        {
+            Log.Info($"启动参数 {string.Join(' ', e.Args)}");
+        }
 
         _startup = new StartupService();
         _license = new LicenseService(_storage);
@@ -175,10 +177,10 @@ public partial class App : Application
         await _license.LoadAsync();
         int maxAllowedCols = WidgetGridEngine.GetMaxAllowedColumns(_license.Current.IsPro, SystemParameters.WorkArea.Width);
         _settings.Columns = Math.Clamp(_settings.Columns, WidgetGridEngine.MinCols, maxAllowedCols);
-        Log.Info($"授权状态 {_license.Current.PlanName}" +
-                 (_license.Current.IsPro
-                     ? $" 序列号 {_license.Current.Serial}"
-                     : _license.Current.Message is { Length: > 0 } reason ? $" 原因 {reason}" : string.Empty));
+        if (!_license.Current.IsPro && _license.Current.Message is { Length: > 0 } reason)
+        {
+            Log.Warn($"授权状态异常：{reason}");
+        }
 
         bool isOffscreenRender = e.Args.Any(a => a.StartsWith("--render=", StringComparison.OrdinalIgnoreCase));
         if (!isOffscreenRender)
@@ -273,7 +275,6 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        Log.Info("==== 退出 ====");
         _deviceRegister?.Dispose();
         _sidebar?.DisposeServices();
         _metrics?.Dispose();

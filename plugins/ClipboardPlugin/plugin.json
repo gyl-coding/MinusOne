@@ -1,0 +1,14 @@
+{
+  "id": "plugin.clipboard",
+  "name": "剪切板",
+  "description": "零钩子监听系统剪切板历史（文本/图片/文件），本地独立保存最近 50 条记录，点击一键复制回填",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "contact": "https://gitee.com/gyl_coding/minus-one/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://github.com/gyl-coding",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "createdAt": "2026-12-10T09:15:00+08:00",
+  "webEntry": "widget.js"
+}

@@ -19,6 +19,9 @@ public sealed record SystemMetricsSnapshot(
     double GpuPercent,
     double DownloadBytesPerSec,
     double UploadBytesPerSec,
+    double DiskReadBytesPerSec,
+    double DiskWriteBytesPerSec,
+    int? ThermalTempC,
     int BatteryPercent,
     bool IsCharging,
     bool HasBattery,
@@ -56,12 +59,24 @@ public sealed class SystemMetricsService : IDisposable
     private IReadOnlyList<DiskUsageItem> _diskCache = Array.Empty<DiskUsageItem>();
     private DateTime _diskCacheUtc = DateTime.MinValue;
 
+    // Disk Read/Write + optional user-mode ACPI Thermal Zone PDH query
+    private IntPtr _ioQuery;
+    private IntPtr _diskReadCounter;
+    private IntPtr _diskWriteCounter;
+    private IntPtr _thermalCounter;
+    private bool _ioInitAttempted;
+    private double _lastDiskReadBps;
+    private double _lastDiskWriteBps;
+    private int? _lastThermalTempC;
+    private DateTime _lastIoSampleUtc = DateTime.MinValue;
+
     public SystemMetricsSnapshot Sample()
     {
         var cpu = SampleCpu();
         var (memPct, usedGb, totalGb) = SampleMemory();
         var (down, up) = SampleNetwork();
         var gpu = SampleGpuThrottled();
+        var (diskRead, diskWrite, tempC) = SampleDiskIoAndThermalThrottled();
         var disks = SampleDisksThrottled();
 
         var power = SystemInformation.PowerStatus;
@@ -78,6 +93,9 @@ public sealed class SystemMetricsService : IDisposable
             gpu,
             down,
             up,
+            diskRead,
+            diskWrite,
+            tempC,
             Math.Clamp(batteryPct, 0, 100),
             charging,
             hasBattery,
@@ -210,6 +228,90 @@ public sealed class SystemMetricsService : IDisposable
         return _lastGpuPercent;
     }
 
+    private (double DiskReadBps, double DiskWriteBps, int? ThermalTempC) SampleDiskIoAndThermalThrottled()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastIoSampleUtc).TotalSeconds < 1.8)
+            return (_lastDiskReadBps, _lastDiskWriteBps, _lastThermalTempC);
+
+        _lastIoSampleUtc = now;
+
+        try
+        {
+            if (!_ioInitAttempted)
+            {
+                _ioInitAttempted = true;
+                if (PdhOpenQuery(null, IntPtr.Zero, out _ioQuery) == 0 && _ioQuery != IntPtr.Zero)
+                {
+                    PdhAddEnglishCounterW(_ioQuery, @"\PhysicalDisk(_Total)\Disk Read Bytes/sec", IntPtr.Zero, out _diskReadCounter);
+                    PdhAddEnglishCounterW(_ioQuery, @"\PhysicalDisk(_Total)\Disk Write Bytes/sec", IntPtr.Zero, out _diskWriteCounter);
+                    // Pure user-mode ACPI Thermal Zone (no kernel driver, no UAC); may return 0 items if motherboard doesn't expose it
+                    PdhAddEnglishCounterW(_ioQuery, @"\Thermal Zone Information(*)\Temperature", IntPtr.Zero, out _thermalCounter);
+                    PdhCollectQueryData(_ioQuery);
+                }
+            }
+
+            if (_ioQuery == IntPtr.Zero || PdhCollectQueryData(_ioQuery) != 0)
+                return (_lastDiskReadBps, _lastDiskWriteBps, _lastThermalTempC);
+
+            if (_diskReadCounter != IntPtr.Zero &&
+                PdhGetFormattedCounterValue(_diskReadCounter, PDH_FMT_DOUBLE, out _, out var rVal) == 0 &&
+                rVal.CStatus == 0 && !double.IsNaN(rVal.doubleValue))
+            {
+                _lastDiskReadBps = Math.Max(0, rVal.doubleValue);
+            }
+
+            if (_diskWriteCounter != IntPtr.Zero &&
+                PdhGetFormattedCounterValue(_diskWriteCounter, PDH_FMT_DOUBLE, out _, out var wVal) == 0 &&
+                wVal.CStatus == 0 && !double.IsNaN(wVal.doubleValue))
+            {
+                _lastDiskWriteBps = Math.Max(0, wVal.doubleValue);
+            }
+
+            if (_thermalCounter != IntPtr.Zero)
+            {
+                uint bufSize = 0, itemCount = 0;
+                uint st = PdhGetFormattedCounterArrayW(_thermalCounter, PDH_FMT_DOUBLE, ref bufSize, ref itemCount, IntPtr.Zero);
+                if (st == PDH_MORE_DATA && bufSize > 0 && itemCount > 0)
+                {
+                    IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
+                    try
+                    {
+                        if (PdhGetFormattedCounterArrayW(_thermalCounter, PDH_FMT_DOUBLE, ref bufSize, ref itemCount, buf) == 0)
+                        {
+                            int itemSize = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>();
+                            int? bestC = null;
+                            for (int i = 0; i < itemCount; i++)
+                            {
+                                var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM_DOUBLE>(buf + i * itemSize);
+                                if (item.FmtValue.CStatus != 0) continue;
+                                double k = item.FmtValue.doubleValue;
+                                // PDH Thermal Zone temperature is in Kelvin (e.g. 318.15 K = 45 C)
+                                double c = k > 200 ? k - 273.15 : k;
+                                if (c >= 15 && c <= 115)
+                                {
+                                    int rounded = (int)Math.Round(c);
+                                    if (!bestC.HasValue || rounded > bestC.Value) bestC = rounded;
+                                }
+                            }
+                            _lastThermalTempC = bestC;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(buf);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Keep last valid sample quietly
+        }
+
+        return (_lastDiskReadBps, _lastDiskWriteBps, _lastThermalTempC);
+    }
+
     private IReadOnlyList<DiskUsageItem> SampleDisksThrottled()
     {
         var now = DateTime.UtcNow;
@@ -313,6 +415,14 @@ public sealed class SystemMetricsService : IDisposable
             _gpuQuery = IntPtr.Zero;
             _gpuCounter = IntPtr.Zero;
         }
+        if (_ioQuery != IntPtr.Zero)
+        {
+            try { PdhCloseQuery(_ioQuery); } catch { }
+            _ioQuery = IntPtr.Zero;
+            _diskReadCounter = IntPtr.Zero;
+            _diskWriteCounter = IntPtr.Zero;
+            _thermalCounter = IntPtr.Zero;
+        }
     }
 
     private static ulong ToUInt64(FILETIME ft) => ((ulong)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
@@ -369,6 +479,9 @@ public sealed class SystemMetricsService : IDisposable
 
     [DllImport("pdh.dll")]
     private static extern uint PdhCollectQueryData(IntPtr hQuery);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhGetFormattedCounterValue(IntPtr hCounter, uint dwFormat, out uint lpdwType, out PDH_FMT_COUNTERVALUE_DOUBLE pValue);
 
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
     private static extern uint PdhGetFormattedCounterArrayW(IntPtr hCounter, uint dwFormat, ref uint lpdwBufferSize, ref uint lpdwItemCount, IntPtr ItemBuffer);

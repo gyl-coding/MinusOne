@@ -8,6 +8,7 @@ namespace MinusOne.Services;
 
 public sealed record SystemSwitchesState(
     bool IsMuted,
+    int VolumePercent,
     bool KeepAwake,
     bool BluetoothOn,
     bool BluetoothAvailable,
@@ -49,6 +50,7 @@ public sealed class SystemControlService : IDisposable
     public async Task<SystemSwitchesState> GetStateAsync(bool forceRadios = false)
     {
         bool muted = GetMasterMute();
+        int volPct = GetMasterVolumePercent();
         bool sysDark = IsWindowsDarkMode();
         bool hibAvail = IsHibernateAvailable();
 
@@ -61,6 +63,7 @@ public sealed class SystemControlService : IDisposable
 
         return new SystemSwitchesState(
             IsMuted: muted,
+            VolumePercent: volPct,
             KeepAwake: _keepAwake,
             BluetoothOn: _btOn,
             BluetoothAvailable: _btAvail,
@@ -87,7 +90,7 @@ public sealed class SystemControlService : IDisposable
                 {
                     bool target = !GetMasterMute();
                     ok = SetMasterMute(target);
-                    msg = ok ? (target ? "已开启系统静音" : "已恢复系统音量") : "未检测到音频输出设备";
+                    msg = ok ? string.Empty : "未检测到音频硬件";
                     break;
                 }
 
@@ -98,7 +101,7 @@ public sealed class SystemControlService : IDisposable
                         ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
                         : ES_CONTINUOUS;
                     SetThreadExecutionState(flags);
-                    msg = _keepAwake ? "已开启防休眠常亮" : "已恢复系统默认休眠策略";
+                    msg = string.Empty;
                     break;
                 }
 
@@ -124,20 +127,20 @@ public sealed class SystemControlService : IDisposable
                 {
                     bool targetDark = !IsWindowsDarkMode();
                     ok = SetWindowsDarkMode(targetDark);
-                    msg = targetDark ? "已切换为系统深色模式" : "已切换为系统浅色模式";
+                    msg = ok ? string.Empty : "系统深色系统不支持";
                     break;
                 }
 
                 case "cleanMemory":
                 {
                     long freedMb = CleanUserWorkingSets();
-                    msg = freedMb > 0 ? $"已释放 {freedMb} MB 物理内存" : "内存已处于紧凑状态";
+                    msg = $"释放 {freedMb} MB 内存";
                     break;
                 }
 
                 case "lockScreen":
                 {
-                    msg = "已锁定屏幕";
+                    msg = string.Empty;
                     LockWorkStation();
                     break;
                 }
@@ -227,23 +230,23 @@ public sealed class SystemControlService : IDisposable
         {
             var access = await Radio.RequestAccessAsync();
             if (access != RadioAccessStatus.Allowed)
-                return (false, false, $"{label}权限受系统隐私限制");
+                return (false, false, $"{label}被系统拒绝");
 
             var radios = await Radio.GetRadiosAsync();
             var radio = radios.FirstOrDefault(r => r.Kind == kind);
             if (radio is null)
-                return (false, false, $"本机未检测到{label}硬件");
+                return (false, false, $"未检测到{label}硬件");
 
             bool turnOn = radio.State != RadioState.On;
             var res = await radio.SetStateAsync(turnOn ? RadioState.On : RadioState.Off);
             if (res == RadioAccessStatus.Allowed)
-                return (true, turnOn, turnOn ? $"已开启{label}" : $"已关闭{label}");
+                return (true, turnOn, string.Empty);
 
-            return (false, radio.State == RadioState.On, $"{label}切换被系统拒绝");
+            return (false, radio.State == RadioState.On, $"{label}被系统拒绝");
         }
-        catch (Exception ex)
+        catch
         {
-            return (false, false, $"{label}切换失败：{ex.Message}");
+            return (false, false, $"{label}系统不支持");
         }
     }
 
@@ -330,6 +333,35 @@ public sealed class SystemControlService : IDisposable
     }
 
     #region CoreAudio Master Mute COM Interop
+
+    public int GetMasterVolumePercent()
+    {
+        var ep = GetDefaultAudioEndpointVolume();
+        if (ep is null) return 60;
+        try
+        {
+            return ep.GetMasterVolumeLevelScalar(out float level) == 0
+                ? Math.Clamp((int)Math.Round(level * 100f), 0, 100)
+                : 60;
+        }
+        catch { return 60; }
+        finally { Marshal.ReleaseComObject(ep); }
+    }
+
+    public bool SetMasterVolumePercent(int percent)
+    {
+        var ep = GetDefaultAudioEndpointVolume();
+        if (ep is null) return false;
+        try
+        {
+            Guid ctx = Guid.Empty;
+            float scalar = Math.Clamp(percent, 0, 100) / 100f;
+            if (scalar > 0f) ep.SetMute(false, ref ctx);
+            return ep.SetMasterVolumeLevelScalar(scalar, ref ctx) == 0;
+        }
+        catch { return false; }
+        finally { Marshal.ReleaseComObject(ep); }
+    }
 
     private static bool GetMasterMute()
     {

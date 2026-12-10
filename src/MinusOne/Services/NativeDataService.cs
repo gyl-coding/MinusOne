@@ -73,14 +73,16 @@ public sealed class NativeDataService
     private IReadOnlyList<LyricLineItem> _cachedLyrics = Array.Empty<LyricLineItem>();
     private readonly SemaphoreSlim _lyricsGate = new(1, 1);
 
+    private readonly object _photoLock = new();
+    private readonly List<string> _referencedPhotoFiles = new();
+    private readonly Dictionary<string, string> _photoTokenToPath = new(StringComparer.OrdinalIgnoreCase);
+
     public string DefaultPhotosDirectory { get; }
-    public string ActivePhotosDirectory { get; private set; }
 
     public NativeDataService()
     {
         var pics = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
         DefaultPhotosDirectory = Path.Combine(pics, "MinusOne");
-        ActivePhotosDirectory = DefaultPhotosDirectory;
     }
 
     private static HttpClient CreateHttpClient()
@@ -93,15 +95,27 @@ public sealed class NativeDataService
         return client;
     }
 
-    public void SetCustomPhotosDirectory(string? dir)
+    public void SetReferencedPhotoFiles(IEnumerable<string>? files)
     {
-        if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+        lock (_photoLock)
         {
-            ActivePhotosDirectory = dir;
+            _referencedPhotoFiles.Clear();
+            if (files is not null)
+            {
+                foreach (var f in files)
+                {
+                    // 保留空字符串占位，确保按格子槽位（slot）一一对应
+                    _referencedPhotoFiles.Add(string.IsNullOrWhiteSpace(f) ? string.Empty : f.Trim());
+                }
+            }
         }
-        else
+    }
+
+    public IReadOnlyList<string> GetReferencedPhotoFiles()
+    {
+        lock (_photoLock)
         {
-            ActivePhotosDirectory = DefaultPhotosDirectory;
+            return _referencedPhotoFiles.ToList();
         }
     }
 
@@ -216,7 +230,7 @@ public sealed class NativeDataService
         }
     }
 
-    public async Task ControlMediaAsync(string action, string? appId = null)
+    public async Task ControlMediaAsync(string action, string? appId = null, double? seekSec = null)
     {
         try
         {
@@ -250,6 +264,12 @@ public sealed class NativeDataService
                     break;
                 case "prev":
                     await session.TrySkipPreviousAsync();
+                    break;
+                case "seek":
+                    if (seekSec.HasValue && seekSec.Value >= 0)
+                    {
+                        await session.TryChangePlaybackPositionAsync(TimeSpan.FromSeconds(seekSec.Value).Ticks);
+                    }
                     break;
             }
         }
@@ -285,13 +305,13 @@ public sealed class NativeDataService
             string hash = ShortHash(memKey);
             string cacheKey = $"lyrics_{hash}.lrc";
 
-            // 1) Read from Data\Plugins\plugin.music\cache\
+            // 1) Read from Data\Plugins\plugin.music\cache\ (skip legacy #NONE markers so new sources can retry)
             string? cachedRaw = storage.LoadScopedCacheText(isPlugin: true, "plugin.music", cacheKey);
-            if (!string.IsNullOrWhiteSpace(cachedRaw))
+            if (!string.IsNullOrWhiteSpace(cachedRaw) && cachedRaw != "#NONE")
             {
                 _cachedLyricsKey = memKey;
-                _cachedLyrics = cachedRaw == "#NONE" ? Array.Empty<LyricLineItem>() : ParseLrc(cachedRaw);
-                return _cachedLyrics;
+                _cachedLyrics = ParseLrc(cachedRaw);
+                if (_cachedLyrics.Count > 0) return _cachedLyrics;
             }
 
             // 2) Check user's local Music folder for matching .lrc (strictly read-only)
@@ -318,7 +338,6 @@ public sealed class NativeDataService
                 }
             }
 
-            storage.SaveScopedCacheText(isPlugin: true, "plugin.music", cacheKey, "#NONE");
             _cachedLyricsKey = memKey;
             _cachedLyrics = Array.Empty<LyricLineItem>();
             return _cachedLyrics;
@@ -365,6 +384,12 @@ public sealed class NativeDataService
 
     private static async Task<string?> FetchRemoteLrcAsync(string title, string artist, int durationSec)
     {
+        // 1) 优先国内网易云公开歌词检索（中文/英文曲库全、响应快）
+        string? netease = await FetchNetEaseLrcAsync(title, artist);
+        if (!string.IsNullOrWhiteSpace(netease))
+            return netease;
+
+        // 2) 回退 lrclib.net 国际公开歌词库
         try
         {
             string searchQuery = string.IsNullOrWhiteSpace(artist) ? title : $"{title} {artist}";
@@ -406,6 +431,52 @@ public sealed class NativeDataService
         {
             return null;
         }
+    }
+
+    private static async Task<string?> FetchNetEaseLrcAsync(string title, string artist)
+    {
+        try
+        {
+            string q = string.IsNullOrWhiteSpace(artist) ? title : $"{title} {artist}";
+            string searchUrl = $"https://music.163.com/api/search/get/web?s={Uri.EscapeDataString(q)}&type=1&limit=3";
+            using var searchReq = new HttpRequestMessage(HttpMethod.Get, searchUrl);
+            searchReq.Headers.Referrer = new Uri("https://music.163.com/");
+            using var searchResp = await NetHttp.SendAsync(searchReq);
+            if (!searchResp.IsSuccessStatusCode) return null;
+
+            string searchJson = await searchResp.Content.ReadAsStringAsync();
+            using var searchDoc = JsonDocument.Parse(searchJson);
+            if (!searchDoc.RootElement.TryGetProperty("result", out var resEl) ||
+                !resEl.TryGetProperty("songs", out var songsEl) ||
+                songsEl.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (var song in songsEl.EnumerateArray())
+            {
+                if (!song.TryGetProperty("id", out var idEl) || !idEl.TryGetInt64(out long songId))
+                    continue;
+
+                string lrcUrl = $"https://music.163.com/api/song/lyric?id={songId}&lv=1&kv=1&tv=-1";
+                using var lrcReq = new HttpRequestMessage(HttpMethod.Get, lrcUrl);
+                lrcReq.Headers.Referrer = new Uri("https://music.163.com/");
+                using var lrcResp = await NetHttp.SendAsync(lrcReq);
+                if (!lrcResp.IsSuccessStatusCode) continue;
+
+                string lrcJson = await lrcResp.Content.ReadAsStringAsync();
+                using var lrcDoc = JsonDocument.Parse(lrcJson);
+                if (lrcDoc.RootElement.TryGetProperty("lrc", out var lrcObj) &&
+                    lrcObj.TryGetProperty("lyric", out var textEl) &&
+                    textEl.ValueKind == JsonValueKind.String)
+                {
+                    var lyric = textEl.GetString();
+                    if (!string.IsNullOrWhiteSpace(lyric) && lyric.Contains('['))
+                        return lyric;
+                }
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     private static IReadOnlyList<LyricLineItem> ParseLrc(string rawLrc)
@@ -520,21 +591,22 @@ public sealed class NativeDataService
         return new PickedAppShortcut(name, file, iconDataUrl);
     }
 
-    public string? PickFolder(string title, string? initialDir = null)
+    public IReadOnlyList<string>? PickPhotoFiles(bool multiselect = true)
     {
-        using var dlg = new System.Windows.Forms.FolderBrowserDialog
+        using var dlg = new System.Windows.Forms.OpenFileDialog
         {
-            Description = title,
-            UseDescriptionForTitle = true,
-            ShowNewFolderButton = false
+            Title = multiselect
+                ? "选择要放入「回忆」相册的图片（可按住 Ctrl / Shift 多选）"
+                : "选择要放入当前格子的本地图片",
+            Filter = "图片文件 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)|*.jpg;*.jpeg;*.png;*.webp;*.bmp",
+            CheckFileExists = true,
+            Multiselect = multiselect
         };
-        if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
-        {
-            dlg.InitialDirectory = initialDir;
-        }
-        return dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath)
-            ? dlg.SelectedPath
-            : null;
+
+        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK || dlg.FileNames is not { Length: > 0 })
+            return null;
+
+        return dlg.FileNames.Where(f => !string.IsNullOrWhiteSpace(f) && File.Exists(f)).Take(24).ToList();
     }
 
     public static string? TryExtractIconDataUrl(string filePath)
@@ -693,23 +765,205 @@ public sealed class NativeDataService
         }
     }
 
-    public IReadOnlyList<string> ListLocalPhotoUrls()
+    public IReadOnlyList<string> ListLocalPhotoUrls(string? cacheDirectory = null)
     {
-        string dir = ActivePhotosDirectory;
-        if (!Directory.Exists(dir)) return Array.Empty<string>();
+        lock (_photoLock)
+        {
+            _photoTokenToPath.Clear();
+            bool hasExplicitRefs = _referencedPhotoFiles.Any(f => !string.IsNullOrWhiteSpace(f) && File.Exists(f));
+            List<string> candidates;
+            if (hasExplicitRefs)
+            {
+                candidates = _referencedPhotoFiles.Take(24).ToList();
+            }
+            else if (Directory.Exists(DefaultPhotosDirectory))
+            {
+                string[] exts = [".jpg", ".jpeg", ".png", ".webp", ".bmp"];
+                try
+                {
+                    candidates = Directory.EnumerateFiles(DefaultPhotosDirectory)
+                        .Where(f => exts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
+                        .OrderByDescending(File.GetLastWriteTimeUtc)
+                        .Take(16)
+                        .ToList();
+                }
+                catch
+                {
+                    candidates = new List<string>();
+                }
+            }
+            else
+            {
+                candidates = new List<string>();
+            }
+
+            if (!string.IsNullOrWhiteSpace(cacheDirectory))
+            {
+                Directory.CreateDirectory(cacheDirectory);
+            }
+
+            var urls = new List<string>();
+            var activeCacheFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var fullPath in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
+                {
+                    urls.Add(string.Empty);
+                    continue;
+                }
+                try
+                {
+                    long ticks = File.GetLastWriteTimeUtc(fullPath).Ticks;
+                    string token = $"{ShortHash(fullPath)}_{ticks:x}";
+                    _photoTokenToPath[token] = fullPath;
+
+                    if (!string.IsNullOrWhiteSpace(cacheDirectory))
+                    {
+                        string cachedName = EnsureCachedPhotoThumbnail(fullPath, cacheDirectory, token);
+                        if (!string.IsNullOrEmpty(cachedName))
+                        {
+                            activeCacheFiles.Add(cachedName);
+                            urls.Add($"https://photos.minusone.local/{Uri.EscapeDataString(cachedName)}");
+                            continue;
+                        }
+                    }
+
+                    urls.Add($"https://photos.minusone.local/{token}.jpg");
+                }
+                catch
+                {
+                    urls.Add(string.Empty);
+                }
+            }
+
+            // 清理已移除图片的旧缓存缩略图，保持 cache 目录轻量
+            if (!string.IsNullOrWhiteSpace(cacheDirectory) && activeCacheFiles.Count > 0)
+            {
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(cacheDirectory))
+                    {
+                        var name = Path.GetFileName(file);
+                        if (!activeCacheFiles.Contains(name))
+                        {
+                            try { File.Delete(file); } catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            return urls;
+        }
+    }
+
+    private static string EnsureCachedPhotoThumbnail(string sourcePath, string cacheDirectory, string token)
+    {
+        string ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+        bool isWebp = ext == ".webp";
+        string targetName = isWebp ? $"{token}.webp" : $"{token}.jpg";
+        string targetPath = Path.Combine(cacheDirectory, targetName);
+
+        if (File.Exists(targetPath) && new FileInfo(targetPath).Length > 0)
+            return targetName;
+
         try
         {
-            string[] exts = [".jpg", ".jpeg", ".png", ".webp", ".bmp"];
-            return Directory.EnumerateFiles(dir)
-                .Where(f => exts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
-                .OrderByDescending(File.GetLastWriteTimeUtc)
-                .Take(16)
-                .Select(f => "https://photos.minusone.local/" + Uri.EscapeDataString(Path.GetFileName(f)))
-                .ToList();
+            // WebP 直接只读复制缓存（System.Drawing 不原生解码 WebP）
+            if (isWebp)
+            {
+                File.Copy(sourcePath, targetPath, overwrite: true);
+                return targetName;
+            }
+
+            using var src = System.Drawing.Image.FromFile(sourcePath);
+            const int maxSide = 720;
+            int w = src.Width;
+            int h = src.Height;
+            if (w <= 0 || h <= 0) return string.Empty;
+
+            if (w > maxSide || h > maxSide)
+            {
+                double scale = Math.Min((double)maxSide / w, (double)maxSide / h);
+                w = Math.Max(1, (int)Math.Round(w * scale));
+                h = Math.Max(1, (int)Math.Round(h * scale));
+            }
+
+            using var bmp = new System.Drawing.Bitmap(w, h);
+            using (var g = System.Drawing.Graphics.FromImage(bmp))
+            {
+                g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                g.DrawImage(src, 0, 0, w, h);
+            }
+
+            var tmp = targetPath + ".tmp";
+            bmp.Save(tmp, System.Drawing.Imaging.ImageFormat.Jpeg);
+            File.Move(tmp, targetPath, overwrite: true);
+            return targetName;
         }
         catch
         {
-            return Array.Empty<string>();
+            // 回退：直接按原扩展名只读复制到缓存目录
+            try
+            {
+                string fallbackName = $"{token}{(string.IsNullOrEmpty(ext) ? ".jpg" : ext)}";
+                string fallbackPath = Path.Combine(cacheDirectory, fallbackName);
+                File.Copy(sourcePath, fallbackPath, overwrite: true);
+                return fallbackName;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+    }
+
+    public bool TryReadRegisteredPhotoBytes(string token, out byte[] bytes, out string contentType)
+    {
+        bytes = Array.Empty<byte>();
+        contentType = "image/jpeg";
+
+        string? fullPath;
+        lock (_photoLock)
+        {
+            if (!_photoTokenToPath.TryGetValue(token, out fullPath) || string.IsNullOrWhiteSpace(fullPath))
+                return false;
+        }
+
+        if (!File.Exists(fullPath)) return false;
+
+        try
+        {
+            var fi = new FileInfo(fullPath);
+            if (fi.Length <= 0 || fi.Length > 25 * 1024 * 1024)
+                return false;
+
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            bytes = new byte[fi.Length];
+            int offset = 0;
+            while (offset < bytes.Length)
+            {
+                int r = fs.Read(bytes, offset, bytes.Length - offset);
+                if (r <= 0) break;
+                offset += r;
+            }
+
+            contentType = Path.GetExtension(fullPath).ToLowerInvariant() switch
+            {
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                ".bmp" => "image/bmp",
+                ".gif" => "image/gif",
+                _ => "image/jpeg"
+            };
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
