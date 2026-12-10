@@ -91,8 +91,9 @@ namespace MinusOneSetup
                     InstallerCore.Install(targetDir, true, true, null, null);
                     return 0;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    InstallerCore.LogSetupError(targetDir, "静默安装失败", ex);
                     return 1;
                 }
             }
@@ -110,6 +111,44 @@ namespace MinusOneSetup
         private const string MicrosoftRuntimeUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe";
         private const long MinValidRuntimeBytes = 20L * 1024L * 1024L;
 
+        public static void LogSetupError(string targetDir, string context, Exception ex)
+        {
+            try
+            {
+                string logPath = null;
+                if (!string.IsNullOrEmpty(targetDir))
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(targetDir);
+                        logPath = Path.Combine(targetDir, "MinusOne.log");
+                    }
+                    catch { }
+                }
+                if (string.IsNullOrEmpty(logPath))
+                {
+                    string fallbackDir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "MinusOne");
+                    Directory.CreateDirectory(fallbackDir);
+                    logPath = Path.Combine(fallbackDir, "MinusOne.log");
+                }
+
+                string line = string.Format(
+                    "{0} ERROR [Setup {1}] {2} | {3}: {4}{5}{6}{7}",
+                    DateTime.Now.ToString("MM-dd HH:mm:ss.fff"),
+                    AppVersion,
+                    context,
+                    ex != null ? ex.GetType().Name : "Error",
+                    ex != null ? ex.Message : "Unknown",
+                    Environment.NewLine,
+                    ex != null && !string.IsNullOrEmpty(ex.StackTrace) ? ex.StackTrace : string.Empty,
+                    Environment.NewLine);
+                File.AppendAllText(logPath, line, Encoding.UTF8);
+            }
+            catch { }
+        }
+
         public static string AppVersion
         {
             get
@@ -119,8 +158,41 @@ namespace MinusOneSetup
             }
         }
 
+        private static bool? _isSelfContainedPayload;
+
+        public static bool IsSelfContainedPayload()
+        {
+            if (_isSelfContainedPayload.HasValue) return _isSelfContainedPayload.Value;
+            bool bundled = false;
+            try
+            {
+                using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("MinusOnePayload.zip"))
+                {
+                    if (s != null)
+                    {
+                        using (var zip = new ZipArchive(s, ZipArchiveMode.Read))
+                        {
+                            foreach (var entry in zip.Entries)
+                            {
+                                if (entry.FullName.EndsWith("coreclr.dll", StringComparison.OrdinalIgnoreCase) ||
+                                    entry.FullName.EndsWith("hostfxr.dll", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    bundled = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            _isSelfContainedPayload = bundled;
+            return bundled;
+        }
+
         public static bool HasDotNet8DesktopRuntime()
         {
+            if (IsSelfContainedPayload()) return true;
             string programW6432 = Environment.GetEnvironmentVariable("ProgramW6432");
             string dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
             string[] roots = new[]
@@ -208,6 +280,7 @@ namespace MinusOneSetup
                 catch (Exception ex)
                 {
                     lastError = ex;
+                    LogSetupError(null, "从 Gitee 下载 .NET 8 桌面运行库失败", ex);
                 }
 
                 if (!downloaded)
@@ -220,6 +293,7 @@ namespace MinusOneSetup
                     catch (Exception ex)
                     {
                         lastError = ex;
+                        LogSetupError(null, "从微软官方备用源下载 .NET 8 桌面运行库失败", ex);
                     }
                 }
 
@@ -975,6 +1049,7 @@ namespace MinusOneSetup
             }
             catch (Exception ex)
             {
+                InstallerCore.LogSetupError(dir, "图形化安装失败", ex);
                 SetProgress(0);
                 UpdateEnvBanner(InstallerCore.HasDotNet8DesktopRuntime());
                 MessageBox.Show(this, "安装失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);

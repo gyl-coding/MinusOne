@@ -4,6 +4,7 @@ const PREV_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v1
 const NEXT_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5l10 7-10 7z"/></svg>';
 const NOTE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><path d="M9 18V6.5l9-2v11"/><circle cx="6.6" cy="18" r="2.6"/><circle cx="15.6" cy="15.5" r="2.6"/></svg>';
 const VOL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/></svg>';
+const TONEARM_SVG = '<svg class="mu-tonearm" viewBox="0 0 36 64" fill="none"><circle cx="24" cy="10" r="5.5" fill="rgba(220,224,235,.92)" stroke="rgba(0,0,0,.35)" stroke-width="1.2"/><circle cx="24" cy="10" r="2.2" fill="rgba(40,42,50,.85)"/><path d="M24 12 L21 38 L14 52" stroke="rgba(235,238,245,.94)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="10.2" y="49.5" width="5.4" height="9" rx="1.6" transform="rotate(24 13 54)" fill="rgba(230,234,242,.96)" stroke="rgba(0,0,0,.32)" stroke-width="1"/></svg>';
 
 function esc(s) {
   return String(s ?? "")
@@ -21,14 +22,17 @@ function fmtMmSs(sec) {
 
 export function mount(el, ctx) {
   el.classList.add("w-music");
+  const saved = ctx.getPluginConfig() || {};
   const cfg = Object.assign(
-    { largeTab: "lyrics", vinylMode: false, history: [] },
-    ctx.getPluginConfig() || {}
+    { largeTab: "lyrics", vinylMode: true, history: [] },
+    saved
   );
+  if (typeof saved.vinylMode !== "boolean") cfg.vinylMode = true;
   if (!Array.isArray(cfg.history)) cfg.history = [];
 
   let currentTrackKey = "";
   let lyricsLines = [];
+  let lyricsSignature = "";
   let lyricsLoading = false;
   let basePosSec = 0;
   let basePosAtMs = Date.now();
@@ -38,6 +42,7 @@ export function mount(el, ctx) {
   let seekPreviewSec = 0;
   let lastActiveLyricIdx = -2;
   let lastSessions = [];
+  let volOpen = false;
 
   const root = document.createElement("div");
   root.className = "mu-wrap";
@@ -49,20 +54,25 @@ export function mount(el, ctx) {
 
     <div class="mu-full">
       <div class="mu-row">
-        <div class="mu-art">${NOTE_SVG}</div>
+        <div class="mu-art-wrap">
+          <div class="mu-art">${NOTE_SVG}</div>
+          ${TONEARM_SVG}
+        </div>
         <div class="mu-meta">
           <div class="mu-top-line">
             <span class="mu-app-tag">系统媒体</span>
-            <div class="mu-top-acts">
-              <button type="button" class="mu-vinyl-btn${cfg.vinylMode ? " on" : ""}">唱片</button>
-              <div class="mu-tabs">
-                <button type="button" data-tab="lyrics" class="on">歌词</button>
-                <button type="button" data-tab="list">列表</button>
-              </div>
+            <div class="mu-tabs">
+              <button type="button" data-tab="lyrics" class="on">歌词</button>
+              <button type="button" data-tab="list">列表</button>
             </div>
           </div>
           <div class="mu-song">未在播放</div>
           <div class="mu-artist">打开音乐播放器即可联动</div>
+          <div class="mu-large-ctrl">
+            <button type="button" class="mu-btn prev">${PREV_SVG}</button>
+            <button type="button" class="mu-btn play lg-play">${PLAY_SVG}</button>
+            <button type="button" class="mu-btn next">${NEXT_SVG}</button>
+          </div>
         </div>
         <div class="mu-inline-ctrl">
           <button type="button" class="mu-btn prev">${PREV_SVG}</button>
@@ -72,8 +82,7 @@ export function mount(el, ctx) {
       </div>
 
       <div class="mu-med-lrc">
-        <div class="mu-lrc-cur"></div>
-        <div class="mu-lrc-next"></div>
+        <div class="mu-med-track"></div>
       </div>
 
       <div class="mu-bar-row">
@@ -81,7 +90,10 @@ export function mount(el, ctx) {
         <div class="mu-time">0:00 / 0:00</div>
         <div class="mu-vol">
           <button type="button" class="mu-vol-btn">${VOL_SVG}</button>
-          <input type="range" class="mu-vol-range" min="0" max="100" value="60"/>
+          <div class="mu-vol-pop">
+            <input type="range" class="mu-vol-range" min="0" max="100" value="60"/>
+            <span class="mu-vol-val">60%</span>
+          </div>
         </div>
       </div>
 
@@ -98,19 +110,21 @@ export function mount(el, ctx) {
     </div>`;
 
   const slimTitle = root.querySelector(".mu-slim-title");
+  const artWrapEl = root.querySelector(".mu-art-wrap");
   const artEl = root.querySelector(".mu-art");
   const appTagEl = root.querySelector(".mu-app-tag");
-  const vinylBtn = root.querySelector(".mu-vinyl-btn");
   const songEl = root.querySelector(".mu-song");
   const artistEl = root.querySelector(".mu-artist");
   const medLrcEl = root.querySelector(".mu-med-lrc");
-  const lrcCurEl = root.querySelector(".mu-lrc-cur");
-  const lrcNextEl = root.querySelector(".mu-lrc-next");
+  const medTrackEl = root.querySelector(".mu-med-track");
   const progEl = root.querySelector(".mu-progress");
   const barFill = root.querySelector(".mu-progress i");
+  const progDot = root.querySelector(".mu-prog-dot");
   const timeEl = root.querySelector(".mu-time");
+  const volBox = root.querySelector(".mu-vol");
   const volBtn = root.querySelector(".mu-vol-btn");
   const volRange = root.querySelector(".mu-vol-range");
+  const volValEl = root.querySelector(".mu-vol-val");
   const lrcWallEl = root.querySelector(".mu-lrc-wall");
   const listPaneEl = root.querySelector(".mu-list-pane");
 
@@ -122,20 +136,18 @@ export function mount(el, ctx) {
   function syncVinylState() {
     el.classList.toggle("mu-vinyl", !!cfg.vinylMode);
     el.classList.toggle("mu-playing", !!isPlaying);
-    vinylBtn.classList.toggle("on", !!cfg.vinylMode);
   }
 
-  function toggleVinyl(e) {
+  // 点击歌曲头像/唱片切换唱片模式与方形封面
+  artWrapEl.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing?.()) return;
     cfg.vinylMode = !cfg.vinylMode;
     ctx.savePluginConfig(cfg);
     syncVinylState();
-  }
-  vinylBtn.addEventListener("click", toggleVinyl);
-  artEl.addEventListener("click", toggleVinyl);
+  });
 
-  // 进度条点击/拖拽快进
+  // 进度条点击与拖拽快进
   function calcSeekFromEvent(e) {
     const rect = progEl.getBoundingClientRect();
     if (rect.width <= 0 || durationSec <= 0) return 0;
@@ -147,6 +159,7 @@ export function mount(el, ctx) {
     if (ctx.isEditing?.() || durationSec <= 1) return;
     e.stopPropagation();
     isSeeking = true;
+    progEl.classList.add("seeking");
     progEl.setPointerCapture?.(e.pointerId);
     seekPreviewSec = calcSeekFromEvent(e);
     renderLyricsAndProgress();
@@ -163,6 +176,7 @@ export function mount(el, ctx) {
     if (!isSeeking) return;
     e.stopPropagation();
     isSeeking = false;
+    progEl.classList.remove("seeking");
     progEl.releasePointerCapture?.(e.pointerId);
     const targetSec = calcSeekFromEvent(e);
     basePosSec = targetSec;
@@ -171,29 +185,41 @@ export function mount(el, ctx) {
     ctx.mediaControl("seek", { seekSec: Number(targetSec.toFixed(2)) });
   }
   progEl.addEventListener("pointerup", commitSeek);
-  progEl.addEventListener("pointercancel", () => { isSeeking = false; });
+  progEl.addEventListener("pointercancel", () => { isSeeking = false; progEl.classList.remove("seeking"); });
 
-  // 音量调节
+  // 点击喇叭展开/收起音量滑杆
   let volDragging = false;
   let volCommitTimer = null;
+  function setVolOpen(open) {
+    volOpen = !!open;
+    volBox.classList.toggle("open", volOpen);
+  }
   volBtn.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing?.()) return;
-    ctx.execSystemSwitch?.("mute");
+    setVolOpen(!volOpen);
   });
+  const onDocPointerDown = e => {
+    if (volOpen && !volBox.contains(e.target)) setVolOpen(false);
+  };
+  document.addEventListener("pointerdown", onDocPointerDown);
+
   volRange.addEventListener("pointerdown", e => { e.stopPropagation(); volDragging = true; });
   volRange.addEventListener("input", e => {
     e.stopPropagation();
     const val = Number(volRange.value);
+    volValEl.textContent = `${val}%`;
     if (volCommitTimer) clearTimeout(volCommitTimer);
     volCommitTimer = setTimeout(() => {
       ctx.mediaControl("setVolume", { volume: val });
-    }, 60);
+    }, 55);
   });
   volRange.addEventListener("change", e => {
     e.stopPropagation();
     volDragging = false;
-    ctx.mediaControl("setVolume", { volume: Number(volRange.value) });
+    const val = Number(volRange.value);
+    volValEl.textContent = `${val}%`;
+    ctx.mediaControl("setVolume", { volume: val });
   });
   volRange.addEventListener("pointerup", () => { volDragging = false; });
 
@@ -204,7 +230,7 @@ export function mount(el, ctx) {
     cfg.largeTab = btn.dataset.tab;
     ctx.savePluginConfig(cfg);
     syncTabs();
-    renderLyricsAndProgress();
+    renderLyricsAndProgress(true);
     renderListPane();
   });
 
@@ -260,20 +286,41 @@ export function mount(el, ctx) {
     return idx;
   }
 
-  function renderLyricsAndProgress() {
+  function ensureLyricTracksBuilt() {
+    const sig = `${currentTrackKey}|${lyricsLines.length}`;
+    if (sig === lyricsSignature) return;
+    lyricsSignature = sig;
+    lastActiveLyricIdx = -2;
+
+    if (!lyricsLines.length) {
+      medTrackEl.innerHTML = "";
+      medTrackEl.style.transform = "translateY(0)";
+      lrcWallEl.innerHTML = "";
+      return;
+    }
+
+    medTrackEl.innerHTML = lyricsLines.map(ln => `<div class="mu-med-line">${esc(ln.text)}</div>`).join("");
+    lrcWallEl.innerHTML = `<div class="mu-wall-track">${lyricsLines.map(ln => `<div class="mu-wall-line">${esc(ln.text)}</div>`).join("")}</div>`;
+  }
+
+  function renderLyricsAndProgress(forceScroll = false) {
     const sz = ctx.instance.size || "Medium";
     const pos = getLivePosSec();
     const ratio = durationSec > 1 ? Math.max(0, Math.min(1, pos / durationSec)) : 0;
-    barFill.style.width = `${(ratio * 100).toFixed(1)}%`;
+    const pctStr = `${(ratio * 100).toFixed(1)}%`;
+    barFill.style.width = pctStr;
+    progDot.style.left = pctStr;
     timeEl.textContent = `${fmtMmSs(pos)} / ${fmtMmSs(durationSec)}`;
 
     if (sz !== "Medium" && sz !== "Large") return;
 
     if (!lyricsLines.length) {
+      lyricsSignature = "";
       if (sz === "Medium") {
         medLrcEl.classList.remove("is-empty");
-        lrcCurEl.textContent = lyricsLoading ? "正在匹配同步歌词..." : (songEl.textContent === "未在播放" ? "等待音乐播放" : "暂无同步歌词");
-        lrcNextEl.textContent = "";
+        const msg = lyricsLoading ? "正在匹配同步歌词..." : (songEl.textContent === "未在播放" ? "等待音乐播放" : "暂无同步歌词");
+        medTrackEl.style.transform = "translateY(0)";
+        medTrackEl.innerHTML = `<div class="mu-med-line on">${msg}</div>`;
       } else {
         medLrcEl.classList.add("is-empty");
       }
@@ -284,21 +331,30 @@ export function mount(el, ctx) {
     }
 
     medLrcEl.classList.remove("is-empty");
-    const idx = findActiveLyricIndex(pos);
-    const curLine = idx >= 0 ? lyricsLines[idx].text : lyricsLines[0].text;
-    const nextLine = (idx + 1 < lyricsLines.length) ? lyricsLines[idx + 1].text : "";
-    lrcCurEl.textContent = curLine;
-    lrcNextEl.textContent = nextLine;
+    ensureLyricTracksBuilt();
 
-    if (sz === "Large" && cfg.largeTab !== "list" && idx !== lastActiveLyricIdx) {
-      lastActiveLyricIdx = idx;
-      const center = Math.max(0, idx);
-      const start = Math.max(0, Math.min(lyricsLines.length - 5, center - 2));
-      const slice = lyricsLines.slice(start, start + 5);
-      lrcWallEl.innerHTML = slice.map((ln, i) => {
-        const realIdx = start + i;
-        return `<div class="mu-wall-line${realIdx === idx ? " on" : ""}">${esc(ln.text)}</div>`;
-      }).join("");
+    const idx = Math.max(0, findActiveLyricIndex(pos));
+    if (idx === lastActiveLyricIdx && !forceScroll) return;
+    lastActiveLyricIdx = idx;
+
+    // 1) Medium 平滑滚动（每行 16px）
+    const medNodes = medTrackEl.children;
+    for (let i = 0; i < medNodes.length; i++) {
+      medNodes[i].classList.toggle("on", i === idx);
+    }
+    medTrackEl.style.transform = `translateY(${-idx * 16}px)`;
+
+    // 2) Large 平滑滚动居中当前句（每行 24px）
+    const wallTrack = lrcWallEl.querySelector(".mu-wall-track");
+    if (wallTrack && sz === "Large" && cfg.largeTab !== "list") {
+      const nodes = wallTrack.children;
+      for (let i = 0; i < nodes.length; i++) {
+        nodes[i].classList.toggle("on", i === idx);
+      }
+      const wallH = lrcWallEl.clientHeight || 110;
+      const lineH = 24;
+      const offsetY = Math.round(wallH / 2 - (idx * lineH + lineH / 2));
+      wallTrack.style.transform = `translateY(${offsetY}px)`;
     }
   }
 
@@ -333,7 +389,9 @@ export function mount(el, ctx) {
   function syncVolumeFromSwitches(sw) {
     if (!sw || volDragging) return;
     if (typeof sw.volumePercent === "number") {
-      volRange.value = String(Math.max(0, Math.min(100, Math.round(sw.volumePercent))));
+      const v = Math.max(0, Math.min(100, Math.round(sw.volumePercent)));
+      volRange.value = String(v);
+      volValEl.textContent = `${v}%`;
     }
     volBtn.classList.toggle("muted", !!sw.isMuted);
   }
@@ -381,6 +439,7 @@ export function mount(el, ctx) {
     if (trackKey !== currentTrackKey) {
       currentTrackKey = trackKey;
       lyricsLines = [];
+      lyricsSignature = "";
       lastActiveLyricIdx = -2;
       if (m.hasSession && title !== "未在播放") {
         lyricsLoading = true;
@@ -418,17 +477,19 @@ export function mount(el, ctx) {
       if (`${msg.title}|${msg.artist}` === currentTrackKey || msg.title === songEl.textContent) {
         lyricsLoading = false;
         lyricsLines = Array.isArray(msg.lines) ? msg.lines : [];
+        lyricsSignature = "";
         lastActiveLyricIdx = -2;
-        renderLyricsAndProgress();
+        renderLyricsAndProgress(true);
       }
     },
     onResize() {
       lastActiveLyricIdx = -2;
-      renderLyricsAndProgress();
+      renderLyricsAndProgress(true);
       renderListPane();
     },
     unmount() {
       if (volCommitTimer) clearTimeout(volCommitTimer);
+      document.removeEventListener("pointerdown", onDocPointerDown);
       root.remove();
     }
   };

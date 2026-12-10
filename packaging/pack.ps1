@@ -12,6 +12,7 @@
 param(
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
+    [switch]$SelfContained,
     [switch]$SkipBuild,
     [switch]$NoZip
 )
@@ -58,9 +59,11 @@ if (Test-Path $dataDir) {
 
 # ---------- 发布主程序 ----------
 if (-not $SkipBuild) {
-    Write-Step "发布主程序（$Configuration / $Runtime）"
+    $scArg = if ($SelfContained) { "true" } else { "false" }
+    $modeLabel = if ($SelfContained) { "Self-Contained 自包含" } else { "Framework-Dependent 轻量版" }
+    Write-Step "发布主程序（$Configuration / $Runtime / $modeLabel）"
     if (Test-Path $appOut) { Remove-Item $appOut -Recurse -Force }
-    & $dotnet publish $csprojPath -c $Configuration -r $Runtime --self-contained false -o $appOut --nologo -v q
+    & $dotnet publish $csprojPath -c $Configuration -r $Runtime --self-contained $scArg -o $appOut --nologo -v q
     if ($LASTEXITCODE -ne 0) { throw "主程序发布失败（退出码 $LASTEXITCODE）" }
 }
 

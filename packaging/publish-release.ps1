@@ -17,6 +17,7 @@
 param(
     [string]$ReleaseNotes = "",
     [string]$NotesFile = "",
+    [switch]$SelfContained,
     [switch]$SkipPack
 )
 
@@ -115,8 +116,10 @@ Write-Host ("    通过审计（共 {0} 个受控源码文件，零密钥/隐私
 
 # ---------- 3. 构建打包 (.exe + .zip) ----------
 if (-not $SkipPack) {
-    Write-Step "执行一键打包 (pack.ps1)"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "pack.ps1")
+    Write-Step ("执行一键打包 (pack.ps1{0})" -f ($(if ($SelfContained) { " -SelfContained" } else { "" })))
+    $packArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "pack.ps1"))
+    if ($SelfContained) { $packArgs += "-SelfContained" }
+    & powershell @packArgs
     if ($LASTEXITCODE -ne 0) { throw "pack.ps1 执行失败" }
 }
 

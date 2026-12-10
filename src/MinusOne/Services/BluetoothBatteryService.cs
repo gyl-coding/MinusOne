@@ -124,13 +124,18 @@ public sealed class BluetoothBatteryService : IDisposable
         catch { }
     }
 
-    public async Task<IReadOnlyList<BluetoothBatteryItem>> GetConnectedBatteriesAsync(bool force = false)
+    public Task<IReadOnlyList<BluetoothBatteryItem>> GetConnectedBatteriesAsync(bool force = false)
+    {
+        return Task.Run(() => GetConnectedBatteriesCoreAsync(force));
+    }
+
+    private async Task<IReadOnlyList<BluetoothBatteryItem>> GetConnectedBatteriesCoreAsync(bool force)
     {
         var now = DateTimeOffset.UtcNow;
         if (!force && (now - _lastRefreshUtc).TotalSeconds < 15)
             return _cached;
 
-        if (!await _gate.WaitAsync(0))
+        if (!await _gate.WaitAsync(0).ConfigureAwait(false))
             return _cached;
 
         try
@@ -139,13 +144,14 @@ public sealed class BluetoothBatteryService : IDisposable
             var results = new Dictionary<string, BluetoothBatteryItem>(StringComparer.OrdinalIgnoreCase);
 
             // 1) 已连接的经典蓝牙设备（PnP 电量 + 匹配厂商协议三路电量增强）
-            await CollectClassicBluetoothDevicesAsync(results);
+            await CollectClassicBluetoothDevicesAsync(results).ConfigureAwait(false);
 
             // 2) 已连接的 BLE GATT 电量设备（0x180F）
-            await CollectBleGattBatteriesAsync(results);
+            await CollectBleGattBatteriesAsync(results).ConfigureAwait(false);
 
-            // 3) 罗技 2.4G 无线接收器外设（Lightspeed / Unifying / Bolt，纯用户态 HID++ 2.0）
-            foreach (var logi in LogitechHidBatteryReader.ReadConnectedDevices())
+            // 3) 罗技 2.4G 无线接收器外设（Lightspeed / Unifying / Bolt，纯异步重叠 HID++ 2.0，限时 1.5s）
+            using var logiCts = new CancellationTokenSource(1500);
+            foreach (var logi in await LogitechHidBatteryReader.ReadConnectedDevicesAsync(logiCts.Token).ConfigureAwait(false))
             {
                 if (!results.Values.Any(v => string.Equals(v.Name, logi.Name, StringComparison.OrdinalIgnoreCase)))
                 {

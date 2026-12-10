@@ -7,24 +7,21 @@ namespace MinusOne.Services.Bluetooth;
 
 /// <summary>
 /// 纯用户态（免提权、零驱动）罗技 2.4G 无线接收器（Lightspeed / Unifying / Bolt / Nano）HID++ 2.0 电量采集器。
-/// 通过标准 Windows SetupAPI + HidD 枚举 VID_046D 的供应商 HID++ 集合（UsagePage 0xFF00），
-/// 依次查询 HID++ 2.0 特性：Unified Battery (0x1004)、Battery Voltage (0x1001)、Battery Status (0x1000)。
+/// 使用 FILE_FLAG_OVERLAPPED 异步重叠 I/O + 超时 CancelIoEx，绝不阻塞或死锁内核句柄。
 /// </summary>
 public static class LogitechHidBatteryReader
 {
     private const ushort LogitechVid = 0x046D;
     private const ushort UsagePageVendorHidpp = 0xFF00;
 
-    // HID++ 2.0 Feature IDs
-    private const ushort FeatureRoot = 0x0000;
     private const ushort FeatureDeviceName = 0x0005;
     private const ushort FeatureBatteryStatus = 0x1000;
     private const ushort FeatureBatteryVoltage = 0x1001;
     private const ushort FeatureUnifiedBattery = 0x1004;
 
-    private const byte SwId = 0x0A; // Arbitrary 4-bit software ID to match our replies
+    private const byte SwId = 0x0A;
 
-    public static IReadOnlyList<BluetoothBatteryItem> ReadConnectedDevices()
+    public static async Task<IReadOnlyList<BluetoothBatteryItem>> ReadConnectedDevicesAsync(CancellationToken ct = default)
     {
         var list = new List<BluetoothBatteryItem>();
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -33,18 +30,19 @@ public static class LogitechHidBatteryReader
         {
             foreach (var devPath in EnumerateLogitechHidppPaths())
             {
+                if (ct.IsCancellationRequested) break;
+
                 using var handle = CreateFileW(
                     devPath,
                     GENERIC_READ | GENERIC_WRITE,
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                     IntPtr.Zero,
                     OPEN_EXISTING,
-                    0,
+                    FILE_FLAG_OVERLAPPED,
                     IntPtr.Zero);
 
                 if (handle.IsInvalid) continue;
 
-                // Check capabilities for HID++ vendor page (0xFF00) and report length (short=7, long=20)
                 if (!HidD_GetPreparsedData(handle, out IntPtr preparsed) || preparsed == IntPtr.Zero)
                     continue;
 
@@ -66,13 +64,19 @@ public static class LogitechHidBatteryReader
                 bool supportsShort = caps.OutputReportByteLength >= 7 && caps.InputReportByteLength >= 7;
                 if (!supportsLong && !supportsShort) continue;
 
-                // Receiver slots 1..6 + direct wired/dongle device index 0xFF
-                byte[] indices = supportsLong ? [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xFF] : [0x01, 0x02, 0xFF];
+                int reportLen = supportsLong ? 20 : 7;
                 string productFallback = ReadProductString(handle) ?? "Logitech 2.4G";
 
+                // 整个设备句柄生命周期只创建一次异步 FileStream，绝不在循环内重复 Dispose 句柄
+                await using var fs = new FileStream(handle, FileAccess.ReadWrite, reportLen, isAsync: true);
+
+                // 2.4G 接收器常见槽位 1..6 + 直连设备 0xFF
+                byte[] indices = supportsLong ? [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xFF] : [0x01, 0x02, 0xFF];
                 foreach (byte devIdx in indices)
                 {
-                    var item = QueryDeviceIndex(handle, devIdx, supportsLong, productFallback);
+                    if (ct.IsCancellationRequested) break;
+
+                    var item = await QueryDeviceIndexAsync(fs, handle, devIdx, supportsLong, productFallback, ct).ConfigureAwait(false);
                     if (item is null) continue;
 
                     string dedup = $"{item.Name}|{item.BatteryPercent}";
@@ -85,44 +89,46 @@ public static class LogitechHidBatteryReader
         }
         catch
         {
-            // Never disrupt battery polling if HID access is unavailable
+            // HID 不可用或设备热拔插时静默降级
         }
 
         return list;
     }
 
-    private static BluetoothBatteryItem? QueryDeviceIndex(SafeFileHandle handle, byte devIdx, bool useLong, string fallbackName)
+    private static async Task<BluetoothBatteryItem?> QueryDeviceIndexAsync(
+        FileStream fs,
+        SafeFileHandle handle,
+        byte devIdx,
+        bool useLong,
+        string fallbackName,
+        CancellationToken ct)
     {
-        // 1) Ping via Root feature (0x0000), function 1 (ping) to verify device is awake/connected
-        var ping = Transact(handle, devIdx, 0x00, 0x01, [0x00, 0x00, 0x5A], useLong);
+        var ping = await TransactAsync(fs, handle, devIdx, 0x00, 0x01, [0x00, 0x00, 0x5A], useLong, ct).ConfigureAwait(false);
         if (ping is null) return null;
 
-        // Verify HID++ 2.0+ (major >= 2)
         byte major = ping[4];
         if (major < 2) return null;
 
-        // 2) Try Unified Battery (0x1004) -> Battery Status (0x1000) -> Battery Voltage (0x1001)
         int? pct = null;
         bool charging = false;
 
-        byte featUnified = GetFeatureIndex(handle, devIdx, FeatureUnifiedBattery, useLong);
+        byte featUnified = await GetFeatureIndexAsync(fs, handle, devIdx, FeatureUnifiedBattery, useLong, ct).ConfigureAwait(false);
         if (featUnified > 0)
         {
-            var r = Transact(handle, devIdx, featUnified, 0x01, Array.Empty<byte>(), useLong);
+            var r = await TransactAsync(fs, handle, devIdx, featUnified, 0x01, Array.Empty<byte>(), useLong, ct).ConfigureAwait(false);
             if (r is not null && r[4] <= 100)
             {
                 pct = r[4];
-                // status byte r[6]: 1=recharging, 2=almost full, 3=full, 4=slow recharge
                 charging = r[6] is 1 or 2 or 4;
             }
         }
 
         if (!pct.HasValue)
         {
-            byte featBatt = GetFeatureIndex(handle, devIdx, FeatureBatteryStatus, useLong);
+            byte featBatt = await GetFeatureIndexAsync(fs, handle, devIdx, FeatureBatteryStatus, useLong, ct).ConfigureAwait(false);
             if (featBatt > 0)
             {
-                var r = Transact(handle, devIdx, featBatt, 0x00, Array.Empty<byte>(), useLong);
+                var r = await TransactAsync(fs, handle, devIdx, featBatt, 0x00, Array.Empty<byte>(), useLong, ct).ConfigureAwait(false);
                 if (r is not null && r[4] <= 100)
                 {
                     pct = r[4];
@@ -133,10 +139,10 @@ public static class LogitechHidBatteryReader
 
         if (!pct.HasValue)
         {
-            byte featVolt = GetFeatureIndex(handle, devIdx, FeatureBatteryVoltage, useLong);
+            byte featVolt = await GetFeatureIndexAsync(fs, handle, devIdx, FeatureBatteryVoltage, useLong, ct).ConfigureAwait(false);
             if (featVolt > 0)
             {
-                var r = Transact(handle, devIdx, featVolt, 0x00, Array.Empty<byte>(), useLong);
+                var r = await TransactAsync(fs, handle, devIdx, featVolt, 0x00, Array.Empty<byte>(), useLong, ct).ConfigureAwait(false);
                 if (r is not null)
                 {
                     int mv = (r[4] << 8) | r[5];
@@ -151,7 +157,7 @@ public static class LogitechHidBatteryReader
 
         if (!pct.HasValue) return null;
 
-        string name = TryReadDeviceName(handle, devIdx, useLong) ?? fallbackName;
+        string name = await TryReadDeviceNameAsync(fs, handle, devIdx, useLong, ct).ConfigureAwait(false) ?? fallbackName;
         string kind = ClassifyLogitechKind(name);
         string detail = charging ? "2.4G 接收器 · 充电中" : "2.4G 接收器";
 
@@ -165,18 +171,29 @@ public static class LogitechHidBatteryReader
             Brand: "Logitech");
     }
 
-    private static byte GetFeatureIndex(SafeFileHandle handle, byte devIdx, ushort featureId, bool useLong)
+    private static async Task<byte> GetFeatureIndexAsync(
+        FileStream fs,
+        SafeFileHandle handle,
+        byte devIdx,
+        ushort featureId,
+        bool useLong,
+        CancellationToken ct)
     {
-        var r = Transact(handle, devIdx, 0x00, 0x00, [(byte)(featureId >> 8), (byte)(featureId & 0xFF), 0x00], useLong);
+        var r = await TransactAsync(fs, handle, devIdx, 0x00, 0x00, [(byte)(featureId >> 8), (byte)(featureId & 0xFF), 0x00], useLong, ct).ConfigureAwait(false);
         return r is not null ? r[4] : (byte)0;
     }
 
-    private static string? TryReadDeviceName(SafeFileHandle handle, byte devIdx, bool useLong)
+    private static async Task<string?> TryReadDeviceNameAsync(
+        FileStream fs,
+        SafeFileHandle handle,
+        byte devIdx,
+        bool useLong,
+        CancellationToken ct)
     {
-        byte featName = GetFeatureIndex(handle, devIdx, FeatureDeviceName, useLong);
+        byte featName = await GetFeatureIndexAsync(fs, handle, devIdx, FeatureDeviceName, useLong, ct).ConfigureAwait(false);
         if (featName == 0) return null;
 
-        var lenResp = Transact(handle, devIdx, featName, 0x00, Array.Empty<byte>(), useLong);
+        var lenResp = await TransactAsync(fs, handle, devIdx, featName, 0x00, Array.Empty<byte>(), useLong, ct).ConfigureAwait(false);
         if (lenResp is null) return null;
         int totalLen = lenResp[4];
         if (totalLen <= 0 || totalLen > 48) return null;
@@ -185,7 +202,7 @@ public static class LogitechHidBatteryReader
         int maxChunk = useLong ? 16 : 3;
         for (int offset = 0; offset < totalLen; offset += maxChunk)
         {
-            var chunk = Transact(handle, devIdx, featName, 0x01, [(byte)offset], useLong);
+            var chunk = await TransactAsync(fs, handle, devIdx, featName, 0x01, [(byte)offset], useLong, ct).ConfigureAwait(false);
             if (chunk is null) break;
             int take = Math.Min(totalLen - offset, chunk.Length - 4);
             for (int i = 0; i < take; i++)
@@ -200,7 +217,15 @@ public static class LogitechHidBatteryReader
         return string.IsNullOrWhiteSpace(result) ? null : result;
     }
 
-    private static byte[]? Transact(SafeFileHandle handle, byte devIdx, byte featureIdx, byte funcIdx, byte[] args, bool useLong)
+    private static async Task<byte[]?> TransactAsync(
+        FileStream fs,
+        SafeFileHandle handle,
+        byte devIdx,
+        byte featureIdx,
+        byte funcIdx,
+        byte[] args,
+        bool useLong,
+        CancellationToken outerCt)
     {
         int len = useLong ? 20 : 7;
         var outBuf = new byte[len];
@@ -213,24 +238,32 @@ public static class LogitechHidBatteryReader
 
         try
         {
-            using var fs = new FileStream(handle, FileAccess.ReadWrite, len, isAsync: false);
-            fs.Write(outBuf, 0, len);
+            using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+            writeCts.CancelAfter(60);
+            await fs.WriteAsync(outBuf.AsMemory(0, len), writeCts.Token).ConfigureAwait(false);
 
-            // Read up to 4 packets with short timeout budget so UI never stalls
             var inBuf = new byte[len];
-            var deadline = Environment.TickCount64 + 120;
+            var deadline = Environment.TickCount64 + 100;
             int attempts = 0;
             while (Environment.TickCount64 < deadline && attempts++ < 4)
             {
-                var readTask = Task.Run(() =>
-                {
-                    try { return fs.Read(inBuf, 0, len); }
-                    catch { return 0; }
-                });
-                if (!readTask.Wait(90) || readTask.Result < 7)
-                    return null;
+                int remMs = (int)Math.Max(15, deadline - Environment.TickCount64);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
+                readCts.CancelAfter(remMs);
 
-                // HID++ 1.0/2.0 error report: feature 0x8F or 0xFF
+                int n;
+                try
+                {
+                    n = await fs.ReadAsync(inBuf.AsMemory(0, len), readCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    CancelIoEx(handle, IntPtr.Zero);
+                    return null;
+                }
+
+                if (n < 7) return null;
+
                 if (inBuf[1] == devIdx && (inBuf[2] == 0x8F || inBuf[2] == 0xFF))
                     return null;
 
@@ -238,7 +271,10 @@ public static class LogitechHidBatteryReader
                     return (byte[])inBuf.Clone();
             }
         }
-        catch { }
+        catch
+        {
+            try { CancelIoEx(handle, IntPtr.Zero); } catch { }
+        }
 
         return null;
     }
@@ -333,6 +369,7 @@ public static class LogitechHidBatteryReader
     private const uint FILE_SHARE_READ = 0x00000001;
     private const uint FILE_SHARE_WRITE = 0x00000002;
     private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
     private const uint DIGCF_PRESENT = 0x00000002;
     private const uint DIGCF_DEVICEINTERFACE = 0x00000010;
     private const int HIDP_STATUS_SUCCESS = 0x00110000;
@@ -377,7 +414,7 @@ public static class LogitechHidBatteryReader
     [DllImport("hid.dll", SetLastError = true)]
     private static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
 
-    [DllImport("hid.dll")]
+    [DllImport("hid.dll", SetLastError = true)]
     private static extern int HidP_GetCaps(IntPtr preparsedData, out HIDP_CAPS capabilities);
 
     [DllImport("hid.dll", SetLastError = true)]
@@ -397,6 +434,9 @@ public static class LogitechHidBatteryReader
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);
 
     #endregion
 }
