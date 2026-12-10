@@ -121,9 +121,11 @@ namespace MinusOneSetup
 
         public static bool HasDotNet8DesktopRuntime()
         {
+            string programW6432 = Environment.GetEnvironmentVariable("ProgramW6432");
             string dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
             string[] roots = new[]
             {
+                !string.IsNullOrEmpty(programW6432) ? Path.Combine(programW6432, @"dotnet\shared\Microsoft.WindowsDesktop.App") : null,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"dotnet\shared\Microsoft.WindowsDesktop.App"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\dotnet\shared\Microsoft.WindowsDesktop.App"),
                 !string.IsNullOrEmpty(dotnetRoot) ? Path.Combine(dotnetRoot, @"shared\Microsoft.WindowsDesktop.App") : null
@@ -233,18 +235,36 @@ namespace MinusOneSetup
             if (reportStatus != null) reportStatus("正在安装 .NET 8 桌面运行库（如弹出权限确认请点击“是”）...");
             if (reportProgress != null) reportProgress(-1);
 
-            var p = Process.Start(new ProcessStartInfo
+            int exitCode = -1;
+            try
             {
-                FileName = tempExe,
-                Arguments = "/install /quiet /norestart",
-                UseShellExecute = true
-            });
-            if (p != null) p.WaitForExit();
+                var p = Process.Start(new ProcessStartInfo
+                {
+                    FileName = tempExe,
+                    Arguments = "/install /quiet /norestart",
+                    UseShellExecute = true,
+                    Verb = "runas"
+                });
+                if (p != null)
+                {
+                    p.WaitForExit();
+                    exitCode = p.ExitCode;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception w32)
+            {
+                if (w32.NativeErrorCode == 1223)
+                {
+                    throw new InvalidOperationException(
+                        "已取消 .NET 8 桌面运行库安装权限授权。\n请重新点击「立即安装」并在弹出的权限提示中点击“是”。");
+                }
+                throw new InvalidOperationException("启动 .NET 8 桌面运行库安装程序失败：" + w32.Message);
+            }
 
             if (!HasDotNet8DesktopRuntime())
             {
                 throw new InvalidOperationException(
-                    ".NET 8 桌面运行库未完成安装（可能已取消权限授权或安装被中断）。\n请重新点击「立即安装」重试。");
+                    string.Format(".NET 8 桌面运行库未完成安装（退出码：{0}）。\n请重新点击「立即安装」重试。", exitCode));
             }
 
             try { File.Delete(tempExe); } catch { }

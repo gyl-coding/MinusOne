@@ -164,6 +164,7 @@ if (-not $NoZip) {
             $cscArgs = @(
                 "/nologo",
                 "/target:winexe",
+                "/platform:x64",
                 "/optimize+",
                 "/out:$setupExe",
                 "/resource:$zip,Payload.zip",
