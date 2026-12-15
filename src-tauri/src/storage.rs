@@ -192,14 +192,14 @@ impl StorageService {
             s.notification_show_details = true;
 
             for w in &s.widgets {
-                if w.type_id == "notes" {
+                if w.type_id == "notes" || w.type_id == "plugin.notes" {
                     if let Some(note_text) = w.config.get("text") {
                         if !note_text.trim().is_empty()
-                            && self.load_scoped_config(false, "notes").is_none()
+                            && self.load_scoped_config(true, "plugin.notes").is_none()
                         {
                             let _ = self.save_scoped_config(
-                                false,
-                                "notes",
+                                true,
+                                "plugin.notes",
                                 &serde_json::json!({ "text": note_text }),
                             );
                         }
@@ -226,11 +226,80 @@ impl StorageService {
             dirty = true;
         }
 
+        if !(2..=5).contains(&s.notification_max_stack_groups) {
+            s.notification_max_stack_groups = 2;
+            dirty = true;
+        }
+        if !(0..=31).contains(&s.notification_duration_seconds) {
+            s.notification_duration_seconds = 5;
+            dirty = true;
+        }
+        if !s.notification_expand_mode.eq_ignore_ascii_case("multi")
+            && !s.notification_expand_mode.eq_ignore_ascii_case("single")
+        {
+            s.notification_expand_mode = "single".to_string();
+            dirty = true;
+        }
+        if s.edit_trigger_mode.eq_ignore_ascii_case("longPress") {
+            if s.edit_trigger_mode != "longPress" {
+                s.edit_trigger_mode = "longPress".to_string();
+                dirty = true;
+            }
+        } else if s.edit_trigger_mode != "button" {
+            s.edit_trigger_mode = "button".to_string();
+            dirty = true;
+        }
+        if s.widget_resize_mode.eq_ignore_ascii_case("drag") {
+            if s.widget_resize_mode != "drag" {
+                s.widget_resize_mode = "drag".to_string();
+                dirty = true;
+            }
+        } else if s.widget_resize_mode != "toggle" {
+            s.widget_resize_mode = "toggle".to_string();
+            dirty = true;
+        }
+
+        // 将旧版内置组件 typeId 与独立配置文件自动迁移为统一插件格式，保障老用户零数据丢失
+        for w in &mut s.widgets {
+            if let Some(new_id) = normalize_legacy_widget_type_id(&w.type_id) {
+                w.type_id = new_id.to_string();
+                dirty = true;
+            }
+        }
+        for (legacy_key, plugin_id) in [
+            ("clock", "plugin.clock"),
+            ("weather", "plugin.weather"),
+            ("sysmon", "plugin.sysmon"),
+            ("calendar", "plugin.calendar"),
+            ("battery", "plugin.battery"),
+            ("focus", "plugin.focus"),
+            ("notes", "plugin.notes"),
+        ] {
+            if self.load_scoped_config(true, plugin_id).is_none() {
+                if let Some(old_cfg) = self.load_scoped_config(false, legacy_key) {
+                    let _ = self.save_scoped_config(true, plugin_id, &old_cfg);
+                }
+            }
+        }
+
         if dirty {
             self.save_json("settings.json", &s);
         }
 
         s
+    }
+}
+
+fn normalize_legacy_widget_type_id(type_id: &str) -> Option<&'static str> {
+    match type_id {
+        "clock" => Some("plugin.clock"),
+        "weather" => Some("plugin.weather"),
+        "sysmon" => Some("plugin.sysmon"),
+        "calendar" => Some("plugin.calendar"),
+        "battery" => Some("plugin.battery"),
+        "focus" => Some("plugin.focus"),
+        "notes" => Some("plugin.notes"),
+        _ => None,
     }
 }
 
@@ -267,7 +336,8 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> bool {
 
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> bool {
     if let Some(parent) = path.parent() {
-        if fs::create_dir_all(parent).is_err() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            crate::log::error(format!("创建存储目录失败：{} | {e}", parent.display()));
             return false;
         }
     }
@@ -278,12 +348,14 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> bool {
             .unwrap_or_else(|| "file".to_string())
     );
     let tmp_path = path.with_file_name(tmp_name);
-    if fs::write(&tmp_path, bytes).is_err() {
+    if let Err(e) = fs::write(&tmp_path, bytes) {
+        crate::log::error(format!("写入临时配置文件失败：{} | {e}", tmp_path.display()));
         return false;
     }
     if fs::rename(&tmp_path, path).is_err() {
         let _ = fs::remove_file(path);
-        if fs::rename(&tmp_path, path).is_err() {
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            crate::log::error(format!("落盘配置文件失败：{} | {e}", path.display()));
             let _ = fs::remove_file(&tmp_path);
             return false;
         }

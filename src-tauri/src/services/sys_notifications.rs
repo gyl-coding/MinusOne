@@ -1,0 +1,669 @@
+use base64::Engine;
+use parking_lot::{Condvar, Mutex};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use windows::core::{w, PCWSTR};
+use windows::Foundation::Size;
+use windows::Storage::Streams::DataReader;
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    SW_RESTORE, SW_SHOWNORMAL,
+};
+
+const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+const SEEN_CAP: usize = 1024;
+
+#[derive(Debug, Clone)]
+pub struct CapturedSystemNotification {
+    pub notif_id: u32,
+    pub app_id: String,
+    pub app_name: String,
+    pub app_icon: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub created_unix_ms: i64,
+}
+
+type CaptureCallback = Arc<dyn Fn(Vec<CapturedSystemNotification>) + Send + Sync + 'static>;
+type AccessCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
+
+pub struct SystemNotificationTakeoverService {
+    enabled: Arc<AtomicBool>,
+    wake: Arc<(Mutex<u64>, Condvar)>,
+    icon_cache: Arc<Mutex<HashMap<String, Option<String>>>>,
+    last_access_status: Arc<Mutex<String>>,
+    started: AtomicBool,
+}
+
+impl SystemNotificationTakeoverService {
+    pub fn new() -> Self {
+        Self {
+            enabled: Arc::new(AtomicBool::new(false)),
+            wake: Arc::new((Mutex::new(0), Condvar::new())),
+            icon_cache: Arc::new(Mutex::new(HashMap::new())),
+            last_access_status: Arc::new(Mutex::new("unknown".to_string())),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    pub fn last_status(&self) -> String {
+        self.last_access_status.lock().clone()
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::SeqCst);
+        let (lock, cv) = &*self.wake;
+        let mut seq = lock.lock();
+        *seq = seq.wrapping_add(1);
+        cv.notify_all();
+    }
+
+    pub fn start(&self, on_captured: CaptureCallback, on_access: AccessCallback) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let enabled = self.enabled.clone();
+        let wake = self.wake.clone();
+        let icon_cache = self.icon_cache.clone();
+        let last_access = self.last_access_status.clone();
+
+        let _ = std::thread::Builder::new()
+            .name("m1-sys-notify".to_string())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+
+                let mut seen_set: HashSet<u32> = HashSet::new();
+                let mut seen_order: VecDeque<u32> = VecDeque::new();
+                let mut was_enabled = false;
+                let mut requested_once = false;
+
+                let report_status = |status: &str, force: bool| {
+                    let changed = {
+                        let mut st = last_access.lock();
+                        if force || *st != status {
+                            *st = status.to_string();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        if matches!(status, "unavailable" | "denied") {
+                            crate::log::warn(format!(
+                                "系统通知接管状态异常：{status}（请确认系统通知访问权限已开启）"
+                            ));
+                        }
+                        on_access(status.to_string());
+                    }
+                };
+
+                loop {
+                    if !enabled.load(Ordering::SeqCst) {
+                        was_enabled = false;
+                        requested_once = false;
+                        let (lock, cv) = &*wake;
+                        let mut seq = lock.lock();
+                        if !enabled.load(Ordering::SeqCst) {
+                            cv.wait(&mut seq);
+                        }
+                        continue;
+                    }
+
+                    let just_enabled = !was_enabled;
+                    was_enabled = true;
+
+                    let Ok(listener) = UserNotificationListener::Current() else {
+                        report_status("unavailable", just_enabled);
+                        wait_interruptible(&wake, Duration::from_secs(5));
+                        continue;
+                    };
+
+                    let mut status = listener
+                        .GetAccessStatus()
+                        .unwrap_or(UserNotificationListenerAccessStatus::Unspecified);
+
+                    if status == UserNotificationListenerAccessStatus::Unspecified
+                        || (just_enabled && !requested_once && status != UserNotificationListenerAccessStatus::Allowed)
+                    {
+                        requested_once = true;
+                        if let Ok(op) = listener.RequestAccessAsync() {
+                            if let Ok(res) = op.get() {
+                                status = res;
+                            }
+                        }
+                    }
+
+                    match status {
+                        UserNotificationListenerAccessStatus::Allowed => {
+                            report_status("allowed", just_enabled);
+                        }
+                        UserNotificationListenerAccessStatus::Denied => {
+                            report_status("denied", just_enabled);
+                            wait_interruptible(&wake, Duration::from_millis(2500));
+                            continue;
+                        }
+                        _ => {
+                            report_status("unspecified", just_enabled);
+                            wait_interruptible(&wake, Duration::from_millis(2500));
+                            continue;
+                        }
+                    }
+
+                    if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
+                        if let Ok(list) = op.get() {
+                            let count = list.Size().unwrap_or(0);
+                            let mut captured = Vec::new();
+                            for i in 0..count {
+                                let Ok(un) = list.GetAt(i) else {
+                                    continue;
+                                };
+                                let id = un.Id().unwrap_or(0);
+                                if id == 0 || seen_set.contains(&id) {
+                                    continue;
+                                }
+                                remember_seen(&mut seen_set, &mut seen_order, id);
+
+                                if let Some(item) = extract_notification(&un, &icon_cache) {
+                                    let _ = listener.RemoveNotification(id);
+                                    captured.push(item);
+                                }
+                            }
+                            if !captured.is_empty() {
+                                captured.sort_by_key(|c| c.created_unix_ms);
+                                on_captured(captured);
+                            }
+                        }
+                    }
+
+                    wait_interruptible(&wake, Duration::from_millis(500));
+                }
+
+                #[allow(unreachable_code)]
+                unsafe {
+                    CoUninitialize();
+                }
+            });
+    }
+
+    /// Best-effort cleanup of any remaining OS notifications for the given AUMID.
+    pub fn clear_app_notifications(&self, app_id: &str) {
+        let target = app_id.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("m1-sys-ntf-clr".to_string())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                if let Ok(listener) = UserNotificationListener::Current() {
+                    if listener.GetAccessStatus().ok()
+                        == Some(UserNotificationListenerAccessStatus::Allowed)
+                    {
+                        if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
+                            if let Ok(list) = op.get() {
+                                let count = list.Size().unwrap_or(0);
+                                for i in 0..count {
+                                    if let Ok(un) = list.GetAt(i) {
+                                        let id = un.Id().unwrap_or(0);
+                                        let aumid = un
+                                            .AppInfo()
+                                            .and_then(|a| a.AppUserModelId())
+                                            .map(|h| h.to_string().to_ascii_lowercase())
+                                            .unwrap_or_default();
+                                        if id != 0 && aumid == target {
+                                            let _ = listener.RemoveNotification(id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                unsafe {
+                    CoUninitialize();
+                }
+            });
+    }
+}
+
+fn wait_interruptible(wake: &(Mutex<u64>, Condvar), dur: Duration) {
+    let (lock, cv) = wake;
+    let mut seq = lock.lock();
+    let _ = cv.wait_for(&mut seq, dur);
+}
+
+fn remember_seen(set: &mut HashSet<u32>, order: &mut VecDeque<u32>, id: u32) {
+    if set.insert(id) {
+        order.push_back(id);
+        while order.len() > SEEN_CAP {
+            if let Some(old) = order.pop_front() {
+                set.remove(&old);
+            }
+        }
+    }
+}
+
+fn extract_notification(
+    un: &UserNotification,
+    icon_cache: &Arc<Mutex<HashMap<String, Option<String>>>>,
+) -> Option<CapturedSystemNotification> {
+    let id = un.Id().unwrap_or(0);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let created_unix_ms = un
+        .CreationTime()
+        .ok()
+        .map(|dt| (dt.UniversalTime - EPOCH_DIFF_100NS) / 10_000)
+        .filter(|&ms| ms > 946_684_800_000) // > 2000-01-01
+        .unwrap_or(now_ms);
+
+    let app_info = un.AppInfo().ok();
+    let raw_app_id = app_info
+        .as_ref()
+        .and_then(|a| a.AppUserModelId().ok())
+        .map(|h| h.to_string())
+        .unwrap_or_default();
+    let raw_app_name = app_info
+        .as_ref()
+        .and_then(|a| a.DisplayInfo().ok())
+        .and_then(|d| d.DisplayName().ok())
+        .map(|h| h.to_string())
+        .unwrap_or_default();
+
+    let lower_id = raw_app_id.to_ascii_lowercase();
+    if lower_id.contains("minusone")
+        || raw_app_name.contains("MinusOne")
+        || raw_app_name.contains("灵动负一屏")
+    {
+        return None;
+    }
+
+    let app_id = if !raw_app_id.trim().is_empty() {
+        raw_app_id.trim().to_string()
+    } else if !raw_app_name.trim().is_empty() {
+        raw_app_name.trim().to_string()
+    } else {
+        "windows.system".to_string()
+    };
+
+    let app_name = if !raw_app_name.trim().is_empty() {
+        raw_app_name.trim().to_string()
+    } else {
+        derive_app_name_from_id(&app_id)
+    };
+
+    let mut texts: Vec<String> = Vec::new();
+    if let Ok(notif) = un.Notification() {
+        if let Ok(visual) = notif.Visual() {
+            if let Ok(binding_name) = KnownNotificationBindings::ToastGeneric() {
+                if let Ok(binding) = visual.GetBinding(&binding_name) {
+                    if let Ok(elems) = binding.GetTextElements() {
+                        let n = elems.Size().unwrap_or(0);
+                        for i in 0..n {
+                            if let Ok(el) = elems.GetAt(i) {
+                                if let Ok(txt) = el.Text() {
+                                    let s = txt.to_string();
+                                    let trimmed = s.trim();
+                                    if !trimmed.is_empty() {
+                                        texts.push(trimmed.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (title, body) = match texts.len() {
+        0 => (String::new(), "收到一条新通知".to_string()),
+        1 => (String::new(), texts[0].clone()),
+        _ => (texts[0].clone(), texts[1..].join(" · ")),
+    };
+
+    let cache_key = app_id.to_ascii_lowercase();
+    let app_icon = {
+        let cached = icon_cache.lock().get(&cache_key).cloned();
+        match cached {
+            Some(v) => v,
+            None => {
+                let extracted = extract_app_logo_data_url(app_info.as_ref(), &app_id);
+                let mut map = icon_cache.lock();
+                if map.len() > 256 {
+                    map.clear();
+                }
+                map.insert(cache_key, extracted.clone());
+                extracted
+            }
+        }
+    };
+
+    Some(CapturedSystemNotification {
+        notif_id: id,
+        app_id,
+        app_name,
+        app_icon,
+        title,
+        body,
+        created_unix_ms,
+    })
+}
+
+fn derive_app_name_from_id(app_id: &str) -> String {
+    let before_bang = app_id.split('!').next().unwrap_or(app_id);
+    let last_seg = before_bang
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(before_bang);
+    let stem = last_seg
+        .strip_suffix(".exe")
+        .or_else(|| last_seg.strip_suffix(".EXE"))
+        .unwrap_or(last_seg);
+    let trimmed = stem.trim();
+    if trimmed.is_empty() {
+        "系统通知".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn extract_app_logo_data_url(
+    app_info: Option<&windows::ApplicationModel::AppInfo>,
+    app_id: &str,
+) -> Option<String> {
+    if let Some(info) = app_info {
+        if let Ok(display) = info.DisplayInfo() {
+            if let Ok(stream_ref) = display.GetLogo(Size {
+                Width: 48.0,
+                Height: 48.0,
+            }) {
+                if let Ok(open_op) = stream_ref.OpenReadAsync() {
+                    if let Ok(stream) = open_op.get() {
+                        let size = stream.Size().unwrap_or(0).min(512 * 1024) as u32;
+                        if size > 0 {
+                            if let Ok(reader) = DataReader::CreateDataReader(&stream) {
+                                if let Ok(load_op) = reader.LoadAsync(size) {
+                                    if let Ok(loaded) = load_op.get() {
+                                        if loaded > 0 {
+                                            let mut buf = vec![0u8; loaded as usize];
+                                            if reader.ReadBytes(&mut buf).is_ok() {
+                                                if let Some(url) = bytes_to_png_data_url(&buf) {
+                                                    return Some(url);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(expanded) = expand_known_folder_path(app_id) {
+        let p = Path::new(&expanded);
+        if p.exists() {
+            if let Some(url) = crate::services::native_data::extract_file_icon_png_data_url(p) {
+                return Some(url);
+            }
+        }
+    }
+
+    None
+}
+
+fn bytes_to_png_data_url(buf: &[u8]) -> Option<String> {
+    if buf.len() >= 8 && &buf[..8] == b"\x89PNG\r\n\x1a\n" {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(buf);
+        return Some(format!("data:image/png;base64,{b64}"));
+    }
+    let img = image::load_from_memory(buf).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
+    Some(format!("data:image/png;base64,{b64}"))
+}
+
+fn expand_known_folder_path(app_id: &str) -> Option<String> {
+    let trimmed = app_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if Path::new(trimmed).is_absolute() {
+        return Some(trimmed.to_string());
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let mappings: [(&str, Option<String>); 5] = [
+        (
+            "{6D809377-6AF0-444B-8957-A3773F02200E}",
+            std::env::var("ProgramFiles").ok(),
+        ),
+        (
+            "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}",
+            std::env::var("ProgramFiles(x86)").ok(),
+        ),
+        (
+            "{F38BF404-1D43-42F2-9305-67DE0B28FC23}",
+            std::env::var("SystemRoot").ok(),
+        ),
+        (
+            "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}",
+            std::env::var("SystemRoot")
+                .ok()
+                .map(|r| format!("{r}\\System32")),
+        ),
+        (
+            "{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}",
+            std::env::var("SystemRoot")
+                .ok()
+                .map(|r| format!("{r}\\SysWOW64")),
+        ),
+    ];
+    for (guid, base_opt) in mappings {
+        if upper.starts_with(guid) {
+            if let Some(base) = base_opt {
+                let rest = &trimmed[guid.len()..];
+                return Some(format!("{base}{rest}"));
+            }
+        }
+    }
+    None
+}
+
+pub fn activate_or_launch_app(app_id: &str, app_name: &str) {
+    let app_id_owned = app_id.trim().to_string();
+    let app_name_owned = app_name.trim().to_string();
+    if app_id_owned.is_empty() && app_name_owned.is_empty() {
+        return;
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("m1-open-app".to_string())
+        .spawn(move || {
+            if try_activate_existing_window(&app_id_owned, &app_name_owned) {
+                return;
+            }
+
+            if !app_id_owned.is_empty() {
+                let apps_folder_target = format!("shell:AppsFolder\\{app_id_owned}");
+                if shell_execute_open(&apps_folder_target) {
+                    return;
+                }
+                if let Some(expanded) = expand_known_folder_path(&app_id_owned) {
+                    if Path::new(&expanded).exists() && shell_execute_open(&expanded) {
+                        return;
+                    }
+                }
+            }
+        });
+}
+
+pub fn open_windows_notification_settings() {
+    let _ = std::thread::Builder::new()
+        .name("m1-ntf-settings".to_string())
+        .spawn(|| {
+            let _ = shell_execute_open("ms-settings:privacy-notifications");
+        });
+}
+
+fn shell_execute_open(target: &str) -> bool {
+    let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let res = ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        (res.0 as isize) > 32
+    }
+}
+
+struct WindowMatchCtx {
+    self_pid: u32,
+    exe_stem_lower: String,
+    aumid_base_lower: String,
+    app_name_lower: String,
+    matched_hwnd: Option<HWND>,
+}
+
+fn try_activate_existing_window(app_id: &str, app_name: &str) -> bool {
+    let before_bang = app_id.split('!').next().unwrap_or(app_id);
+    let last_seg = before_bang
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(before_bang);
+    let exe_stem = last_seg
+        .strip_suffix(".exe")
+        .or_else(|| last_seg.strip_suffix(".EXE"))
+        .unwrap_or(last_seg)
+        .trim()
+        .to_ascii_lowercase();
+
+    let mut ctx = WindowMatchCtx {
+        self_pid: std::process::id(),
+        exe_stem_lower: exe_stem,
+        aumid_base_lower: before_bang.trim().to_ascii_lowercase(),
+        app_name_lower: app_name.trim().to_ascii_lowercase(),
+        matched_hwnd: None,
+    };
+
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_window_match_proc),
+            LPARAM(&mut ctx as *mut WindowMatchCtx as isize),
+        );
+        if let Some(hwnd) = ctx.matched_hwnd {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+unsafe extern "system" fn enum_window_match_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut WindowMatchCtx);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let title_len = GetWindowTextLengthW(hwnd);
+    if title_len <= 0 {
+        return BOOL(1);
+    }
+
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 || pid == ctx.self_pid {
+        return BOOL(1);
+    }
+
+    let mut cls_buf = [0u16; 64];
+    let cls_len = GetClassNameW(hwnd, &mut cls_buf) as usize;
+    let cls = String::from_utf16_lossy(&cls_buf[..cls_len]);
+    if cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" {
+        return BOOL(1);
+    }
+
+    let proc_stem = query_process_exe_stem(pid).unwrap_or_default();
+    let mut title_buf = vec![0u16; (title_len as usize) + 2];
+    let read_len = GetWindowTextW(hwnd, &mut title_buf) as usize;
+    let title_lower = String::from_utf16_lossy(&title_buf[..read_len])
+        .trim()
+        .to_ascii_lowercase();
+
+    let mut matched = false;
+    if !proc_stem.is_empty() {
+        if ctx.exe_stem_lower.len() >= 2 && proc_stem == ctx.exe_stem_lower {
+            matched = true;
+        } else if proc_stem.len() >= 3 && ctx.aumid_base_lower.contains(&proc_stem) {
+            matched = true;
+        } else if ctx.app_name_lower.len() >= 2 && proc_stem == ctx.app_name_lower {
+            matched = true;
+        }
+    }
+    if !matched && ctx.app_name_lower.len() >= 2 {
+        if title_lower == ctx.app_name_lower
+            || title_lower.ends_with(&format!(" - {}", ctx.app_name_lower))
+            || title_lower.ends_with(&format!(" — {}", ctx.app_name_lower))
+        {
+            matched = true;
+        }
+    }
+
+    if matched {
+        ctx.matched_hwnd = Some(hwnd);
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+fn query_process_exe_stem(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        if !ok || len == 0 {
+            return None;
+        }
+        let path_str = String::from_utf16_lossy(&buf[..len as usize]);
+        Path::new(&path_str)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+    }
+}

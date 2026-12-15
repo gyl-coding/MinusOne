@@ -31,21 +31,30 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn can_append_file(p: &Path) -> bool {
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
+fn can_write_target(p: &Path) -> bool {
+    if p.exists() {
+        return OpenOptions::new().append(true).open(p).is_ok();
     }
-    OpenOptions::new().create(true).append(true).open(p).is_ok()
+    let Some(parent) = p.parent() else {
+        return false;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return false;
+    }
+    let probe = parent.join(format!(".m1_log_probe_{}.tmp", std::process::id()));
+    let ok = OpenOptions::new().create(true).write(true).open(&probe).is_ok();
+    let _ = fs::remove_file(&probe);
+    ok
 }
 
 fn resolve_path(fallback_data_dir: Option<&Path>) -> Option<PathBuf> {
     let primary = exe_dir().join(LOG_FILE_NAME);
-    if can_append_file(&primary) {
+    if can_write_target(&primary) {
         return Some(primary);
     }
     if let Some(d) = fallback_data_dir {
         let p = d.join(LOG_FILE_NAME);
-        if can_append_file(&p) {
+        if can_write_target(&p) {
             return Some(p);
         }
     }
@@ -53,7 +62,7 @@ fn resolve_path(fallback_data_dir: Option<&Path>) -> Option<PathBuf> {
         let p = PathBuf::from(local_app_data)
             .join("MinusOne")
             .join(LOG_FILE_NAME);
-        if can_append_file(&p) {
+        if can_write_target(&p) {
             return Some(p);
         }
     }
@@ -67,24 +76,10 @@ pub fn initialize(fallback_data_dir: Option<&Path>) {
             guard.path = Some(resolved);
         }
     }
-    if !guard.banner_written && guard.path.is_some() {
-        guard.banner_written = true;
-        let ver = env!("CARGO_PKG_VERSION");
-        let pid = std::process::id();
-        write_locked(
-            &guard,
-            "INFO ",
-            &format!("==== 启动 MinusOne {ver}（PID {pid}）===="),
-        );
-    }
 }
 
 pub fn file_path() -> Option<PathBuf> {
     state().lock().path.clone()
-}
-
-pub fn info(msg: impl AsRef<str>) {
-    write_entry("INFO ", msg.as_ref());
 }
 
 pub fn warn(msg: impl AsRef<str>) {
@@ -96,17 +91,25 @@ pub fn error(msg: impl AsRef<str>) {
 }
 
 fn write_entry(level: &str, msg: &str) {
-    let guard = state().lock();
-    write_locked(&guard, level, msg);
+    let mut guard = state().lock();
+    write_locked(&mut guard, level, msg);
 }
 
-fn write_locked(guard: &LoggerState, level: &str, msg: &str) {
+fn write_locked(guard: &mut LoggerState, level: &str, msg: &str) {
     let Some(path) = guard.path.as_ref() else {
         return;
     };
+    let mut payload = String::new();
+    if !guard.banner_written {
+        guard.banner_written = true;
+        let ts = Local::now().format("%m-%d %H:%M:%S%.3f");
+        let ver = env!("CARGO_PKG_VERSION");
+        let pid = std::process::id();
+        payload.push_str(&format!("{ts} ==== MinusOne v{ver}（PID {pid}）====\r\n"));
+    }
     let ts = Local::now().format("%m-%d %H:%M:%S%.3f");
-    let line = format!("{ts} {level} {msg}\r\n");
-    let line_bytes = line.as_bytes();
+    payload.push_str(&format!("{ts} {level} {msg}\r\n"));
+    let line_bytes = payload.as_bytes();
 
     if let Ok(meta) = fs::metadata(path) {
         if (meta.len() as usize) + line_bytes.len() > MAX_BYTES {

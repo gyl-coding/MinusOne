@@ -1,11 +1,11 @@
 use crate::edge_trigger::EdgeTriggerWindow;
 use crate::licensing::LicenseService;
 use crate::models::{
-    calculate_max_columns_for_screen, calculate_panel_width, get_max_allowed_columns, AppSettings,
-    ThemeMode, WallpaperInfo, WidgetInstance, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT,
-    EDGE_MARGIN_TOP, MIN_COLS,
+    calculate_max_columns_for_screen, calculate_panel_height, calculate_panel_width,
+    get_max_allowed_columns, AppSettings, ThemeMode, WallpaperInfo, WidgetInstance,
+    EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT, EDGE_MARGIN_TOP, MIN_COLS,
 };
-use crate::notification::NotificationService;
+use crate::notification::{AbsorbedBannerItem, NotificationService};
 use crate::plugins::WidgetPluginManager;
 use crate::services::{
     bluetooth::BluetoothBatteryService,
@@ -14,6 +14,10 @@ use crate::services::{
     metrics::{is_wifi_connected, SystemMetricsService},
     native_data::{pick_photo_files_dialog, pick_quick_link_dialog, short_hash, NativeDataService},
     startup::StartupService,
+    sys_notifications::{
+        activate_or_launch_app, open_windows_notification_settings, CapturedSystemNotification,
+        SystemNotificationTakeoverService,
+    },
     system_control::SystemControlService,
     theme::ThemeService,
     update::UpdateService,
@@ -22,11 +26,12 @@ use crate::services::{
 use crate::storage::StorageService;
 use crate::win32::{
     activate_window, apply_win11_backdrop, get_cursor_pos_px, get_wallpaper_path,
-    get_wallpaper_style_and_tile, hide_from_alt_tab, is_area_covered_by_visible_app_window, is_foreground_in_fullscreen_mode,
-    is_fullscreen_game_running, is_mouse_button_down, is_window_foreground,
-    move_to_docked_desktop_bottom, move_to_docked_topmost,
+    get_wallpaper_style_and_tile, hide_from_alt_tab, is_area_covered_by_visible_app_window,
+    is_foreground_in_fullscreen_mode, is_fullscreen_game_running, is_mouse_button_down,
+    is_window_foreground, move_to_docked_desktop_bottom, move_to_docked_topmost,
     move_to_invisible_wakeup_corner_and_promote, primary_screen_metrics, promote_topmost,
-    set_desktop_owner, set_topmost,
+    reassert_desktop_bottom, set_click_through, set_desktop_owner, set_topmost,
+    show_notify_overlay_topmost,
 };
 use chrono::{Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use parking_lot::Mutex;
@@ -53,15 +58,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub struct SidebarRuntimeState {
     pub settings: AppSettings,
     pub hwnd: isize,
+    pub notify_hwnd: isize,
+    pub notify_overlay_ready: bool,
+    pub notify_measured_h_dip: f64,
     pub first_paint_done: bool,
     pub pending_slide_in: bool,
     pub pending_desktop_show: bool,
     pub is_open: bool,
     pub is_visible: bool,
     pub is_floating_overlay: bool,
+    pub is_sliding_out: bool,
     pub is_elevating: bool,
     pub elevate_seq: i32,
     pub pending_post_elevate_msg: Option<String>,
+    pub pending_notifications: Vec<Value>,
     pub is_editing_in_web: bool,
     pub is_settings_open_in_web: bool,
     pub is_modal_dialog_open: bool,
@@ -70,6 +80,7 @@ pub struct SidebarRuntimeState {
     pub floating_opened_at: Option<Instant>,
     pub telemetry_tick_count: u32,
     pub last_over_app: bool,
+    pub is_occluded_paused: bool,
     pub focus_deadline_unix_ms: i64,
     pub focus_deadline_title: String,
     pub focus_deadline_body: String,
@@ -88,6 +99,7 @@ pub struct AppCore {
     pub weather: Arc<WeatherService>,
     pub update: UpdateService,
     pub notify: NotificationService,
+    pub sys_notify: Arc<SystemNotificationTakeoverService>,
     pub bluetooth: BluetoothBatteryService,
     pub system_control: Arc<SystemControlService>,
     pub clipboard: ClipboardHistoryService,
@@ -102,6 +114,7 @@ pub struct AppCore {
     first_paint_gen: AtomicU64,
     settings_watch_running: AtomicBool,
     floating_watch_running: AtomicBool,
+    telemetry_interval_notify: tokio::sync::Notify,
 }
 
 impl AppCore {
@@ -113,8 +126,43 @@ impl AppCore {
         plugins: Arc<WidgetPluginManager>,
     ) -> Arc<Self> {
         let m = primary_screen_metrics();
-        let max_cols = get_max_allowed_columns(license.current().is_pro, m.work_width_dip());
+        let is_pro = license.current().is_pro;
+        let max_cols = get_max_allowed_columns(is_pro, m.work_width_dip());
         settings.columns = settings.columns.clamp(MIN_COLS, max_cols);
+        settings.metrics_refresh_interval_sec = settings.metrics_refresh_interval_sec.clamp(1, 5);
+        settings.auto_hide_delay_ms =
+            ((settings.auto_hide_delay_ms.clamp(0, 5000) + 100) / 200) * 200;
+        let max_dur = if is_pro { 31 } else { 5 };
+        settings.notification_duration_seconds =
+            settings.notification_duration_seconds.clamp(0, max_dur);
+        settings.notification_max_stack_groups = if is_pro {
+            settings.notification_max_stack_groups.clamp(2, 5)
+        } else {
+            2
+        };
+        if is_pro && settings.notification_expand_mode.eq_ignore_ascii_case("multi") {
+            settings.notification_expand_mode = "multi".to_string();
+        } else {
+            settings.notification_expand_mode = "single".to_string();
+        }
+        if !settings.bottom_bar_mode.eq_ignore_ascii_case("autoHide") {
+            settings.bottom_bar_mode = "always".to_string();
+        } else {
+            settings.bottom_bar_mode = "autoHide".to_string();
+        }
+        if settings.settings_section_mode.eq_ignore_ascii_case("auto") {
+            settings.settings_section_mode = "auto".to_string();
+        } else {
+            settings.settings_section_mode = "always".to_string();
+        }
+        if settings.widget_resize_mode.eq_ignore_ascii_case("drag") {
+            settings.widget_resize_mode = "drag".to_string();
+        } else {
+            settings.widget_resize_mode = "toggle".to_string();
+        }
+        if !is_pro {
+            settings.widget_stacking_enabled = false;
+        }
         settings.update_check_interval_hours =
             UpdateService::normalize_interval_hours(settings.update_check_interval_hours);
 
@@ -125,6 +173,7 @@ impl AppCore {
         let weather = Arc::new(WeatherService::new(storage.clone()));
         let update = UpdateService::new(storage.clone());
         let notify = NotificationService::new();
+        let sys_notify = Arc::new(SystemNotificationTakeoverService::new());
         let bluetooth = BluetoothBatteryService::new();
         let system_control = Arc::new(SystemControlService::new());
         let clipboard = ClipboardHistoryService::new(storage.clone());
@@ -153,6 +202,7 @@ impl AppCore {
             weather,
             update,
             notify,
+            sys_notify,
             bluetooth,
             system_control,
             clipboard,
@@ -162,15 +212,20 @@ impl AppCore {
             state: Mutex::new(SidebarRuntimeState {
                 settings,
                 hwnd: 0,
+                notify_hwnd: 0,
+                notify_overlay_ready: false,
+                notify_measured_h_dip: 0.0,
                 first_paint_done: false,
                 pending_slide_in: false,
                 pending_desktop_show: false,
                 is_open: false,
                 is_visible: false,
                 is_floating_overlay: false,
+                is_sliding_out: false,
                 is_elevating: false,
                 elevate_seq: 0,
                 pending_post_elevate_msg: None,
+                pending_notifications: Vec::new(),
                 is_editing_in_web: false,
                 is_settings_open_in_web: false,
                 is_modal_dialog_open: false,
@@ -179,6 +234,7 @@ impl AppCore {
                 floating_opened_at: None,
                 telemetry_tick_count: 0,
                 last_over_app: false,
+                is_occluded_paused: false,
                 focus_deadline_unix_ms: 0,
                 focus_deadline_title: String::new(),
                 focus_deadline_body: String::new(),
@@ -191,6 +247,7 @@ impl AppCore {
             first_paint_gen: AtomicU64::new(0),
             settings_watch_running: AtomicBool::new(false),
             floating_watch_running: AtomicBool::new(false),
+            telemetry_interval_notify: tokio::sync::Notify::new(),
         });
 
         // Wire live service callbacks
@@ -201,14 +258,11 @@ impl AppCore {
                 c1.post_to_web(json!({ "type": "fileDropUpdated", "fileDrop": snap }));
             },
             move |item| {
-                let s = c2.state.lock().settings.clone();
-                let eff = c2.theme.effective_theme();
-                c2.notify.show(
-                    &s,
-                    eff,
-                    "局域网快传收到文件",
+                c2.emit_notification_with_label(
+                    "收到文件",
                     &format!("{}（来自 {}）", item.file_name, item.sender_name),
                     "filedrop",
+                    Some("局域网快传"),
                     false,
                 );
             },
@@ -224,7 +278,28 @@ impl AppCore {
             c_upd.post_to_web(json!({ "type": "updateState", "update": snap }));
         });
 
+        let c_med_open = core.clone();
+        let c_med_push = core.clone();
+        core.native_data.set_media_listener(
+            move || c_med_open.state.lock().is_open,
+            move |media| {
+                c_med_push.post_to_web(json!({
+                    "type": "telemetry",
+                    "media": media
+                }));
+            },
+        );
+
         core
+    }
+
+    pub fn attach_notify_overlay_hwnd(&self, hwnd: HWND) {
+        {
+            let mut st = self.state.lock();
+            st.notify_hwnd = hwnd.0 as isize;
+        }
+        hide_from_alt_tab(hwnd, true);
+        apply_win11_backdrop(hwnd, self.theme.effective_theme());
     }
 
     pub fn attach_hwnd_and_init(self: &Arc<Self>, hwnd: HWND, start_minimized: bool) {
@@ -274,14 +349,95 @@ impl AppCore {
     }
 
     fn spawn_background_loops(self: &Arc<Self>) {
-        // 1) Visible-only 2200ms telemetry loop (0% idle CPU when hidden!)
+        // 1) Visible-only configurable telemetry loop (default 2s, Pro 1~5s; 0% idle CPU when hidden!)
         let c_tel = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(2200));
+            let mut last_mem_warn: Option<Instant> = None;
+            loop {
+                let sec = {
+                    let is_pro = c_tel.license.current().is_pro;
+                    let cfg_sec = c_tel.state.lock().settings.metrics_refresh_interval_sec;
+                    if is_pro {
+                        cfg_sec.clamp(1, 5) as u64
+                    } else {
+                        2
+                    }
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(sec)) => {}
+                    _ = c_tel.telemetry_interval_notify.notified() => {}
+                }
+                let open = c_tel.state.lock().is_open;
+                if open {
+                    let occluded = c_tel.sync_occlusion_pause();
+                    if !occluded {
+                        let t0 = Instant::now();
+                        c_tel.push_live_telemetry(false).await;
+                        let ms = t0.elapsed().as_millis();
+                        if ms > 1500 {
+                            crate::log::warn(format!("卡顿告警：遥测推送耗时过长 {ms}ms"));
+                        }
+                        if last_mem_warn
+                            .map(|t| t.elapsed() >= Duration::from_secs(600))
+                            .unwrap_or(true)
+                        {
+                            if let Some(ws_mb) = query_self_working_set_mb() {
+                                if ws_mb >= 250 {
+                                    last_mem_warn = Some(Instant::now());
+                                    crate::log::warn(format!(
+                                        "资源报警：主进程物理内存占用偏高（{ws_mb} MB）"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // 1b) Visible-only 950ms fast SMTC media sync check (catches players that skip COM events; 0% CPU when hidden)
+        let c_med = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(950));
+            let mut last_sig = String::new();
+            let mut last_pos_sec = 0.0_f64;
+            let mut last_pos_at = Instant::now();
             loop {
                 interval.tick().await;
-                if c_tel.state.lock().is_open {
-                    c_tel.push_live_telemetry(false).await;
+                let (open, occ) = {
+                    let st = c_med.state.lock();
+                    (st.is_open, st.is_occluded_paused)
+                };
+                if !open || occ {
+                    continue;
+                }
+                let nd = c_med.native_data.clone();
+                let Ok(media) = tauri::async_runtime::spawn_blocking(move || nd.get_media_snapshot()).await else {
+                    continue;
+                };
+                let sig = format!(
+                    "{}|{}|{}|{}|{}|{:.0}",
+                    media.has_session,
+                    media.app_id,
+                    media.is_playing,
+                    media.title,
+                    media.artist,
+                    media.duration_sec
+                );
+                let expected_pos = if media.is_playing {
+                    last_pos_sec + last_pos_at.elapsed().as_secs_f64()
+                } else {
+                    last_pos_sec
+                };
+                let pos_jumped = media.has_session && (media.position_sec - expected_pos).abs() > 2.2;
+                last_pos_sec = media.position_sec;
+                last_pos_at = Instant::now();
+                if sig != last_sig || pos_jumped {
+                    last_sig = sig;
+                    c_med.post_to_web(json!({
+                        "type": "telemetry",
+                        "media": media
+                    }));
                 }
             }
         });
@@ -295,6 +451,61 @@ impl AppCore {
                 c_alm.check_background_alarms();
             }
         });
+
+        // 2b) 150ms active-only standalone notification overlay ticker + desktop-return auto-absorption
+        let c_ntf = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(150));
+            loop {
+                interval.tick().await;
+                if !c_ntf.notify.has_active_banners() {
+                    continue;
+                }
+                let desktop_ready = {
+                    let st = c_ntf.state.lock();
+                    st.is_open
+                        && !st.is_sliding_out
+                        && !st.is_floating_overlay
+                        && st.settings.desktop_always_visible
+                } && !c_ntf.is_sidebar_area_occluded()
+                    && !is_foreground_in_fullscreen_mode();
+
+                if desktop_ready {
+                    c_ntf.absorb_standalone_banners_into_sidebar();
+                    continue;
+                }
+
+                let expired = c_ntf.notify.tick_elapsed_ms(150);
+                if !expired.is_empty() {
+                    c_ntf.sync_notify_overlay(None);
+                    c_ntf.push_absorbed_items_to_sidebar(expired);
+                }
+            }
+        });
+
+        // 2.5) System notification takeover listener (sleeps at 0% CPU when disabled)
+        {
+            let c_sys_cap = self.clone();
+            let c_sys_acc = self.clone();
+            self.sys_notify.start(
+                Arc::new(move |items: Vec<CapturedSystemNotification>| {
+                    for item in items {
+                        c_sys_cap.emit_system_app_notification(item);
+                    }
+                }),
+                Arc::new(move |status: String| {
+                    c_sys_acc.post_to_web(json!({
+                        "type": "systemNotifyAccessStatus",
+                        "status": status
+                    }));
+                }),
+            );
+            let enable_sys = {
+                let st = self.state.lock();
+                st.settings.notifications_enabled && st.settings.takeover_system_notifications
+            };
+            self.sys_notify.set_enabled(enable_sys);
+        }
 
         // 3) Startup 6s update check + 5m scheduled check
         let c_upd = self.clone();
@@ -313,6 +524,335 @@ impl AppCore {
         });
     }
 
+    pub fn emit_notification(
+        self: &Arc<Self>,
+        title: &str,
+        body: &str,
+        category: &str,
+        bypass_enable_check: bool,
+    ) {
+        self.emit_notification_with_label(title, body, category, None, bypass_enable_check);
+    }
+
+    pub fn emit_notification_with_label(
+        self: &Arc<Self>,
+        title: &str,
+        body: &str,
+        category: &str,
+        category_label: Option<&str>,
+        bypass_enable_check: bool,
+    ) {
+        self.emit_rich_notification(
+            title,
+            body,
+            category,
+            category_label,
+            None,
+            None,
+            None,
+            Utc::now().timestamp_millis(),
+            bypass_enable_check,
+        );
+    }
+
+    pub fn emit_system_app_notification(self: &Arc<Self>, item: CapturedSystemNotification) {
+        let group_key = format!("sysapp:{}", item.app_id.trim().to_ascii_lowercase());
+        self.emit_rich_notification(
+            &item.title,
+            &item.body,
+            "sysapp",
+            Some(&item.app_name),
+            Some(&group_key),
+            Some(item.app_id),
+            item.app_icon,
+            item.created_unix_ms,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_rich_notification(
+        self: &Arc<Self>,
+        title: &str,
+        body: &str,
+        category: &str,
+        category_label: Option<&str>,
+        group_key_override: Option<&str>,
+        app_id: Option<String>,
+        app_icon: Option<String>,
+        created_at_ms: i64,
+        bypass_enable_check: bool,
+    ) {
+        let (is_open, is_floating, is_sliding_out, desktop_always, settings) = {
+            let st = self.state.lock();
+            if !bypass_enable_check {
+                if !st.settings.notifications_enabled {
+                    return;
+                }
+                if st.settings.game_mode_enabled && is_fullscreen_game_running() {
+                    return;
+                }
+            }
+            (
+                st.is_open,
+                st.is_floating_overlay,
+                st.is_sliding_out,
+                st.settings.desktop_always_visible,
+                st.settings.clone(),
+            )
+        };
+
+        let is_pro = self.license.current().is_pro;
+        let norm_cat = normalize_notification_category(category);
+        let resolved_cat_label = resolve_notification_category_label(&norm_cat, category_label);
+
+        let sidebar_actively_visible = if !is_open || is_sliding_out {
+            false
+        } else if is_floating {
+            true
+        } else if desktop_always {
+            !self.is_sidebar_area_occluded() && !is_foreground_in_fullscreen_mode()
+        } else {
+            false
+        };
+
+        if !sidebar_actively_visible {
+            if let Some(group_key) = self.notify.enqueue_rich(
+                &settings,
+                is_pro,
+                title,
+                body,
+                &norm_cat,
+                &resolved_cat_label,
+                group_key_override,
+                app_id,
+                app_icon,
+                created_at_ms,
+                bypass_enable_check,
+            ) {
+                self.sync_notify_overlay(Some(&group_key));
+            }
+            return;
+        }
+
+        let max_dur = if is_pro { 31 } else { 5 };
+        let dur_sec = settings.notification_duration_seconds.clamp(0, max_dur);
+        let max_groups = if is_pro {
+            settings.notification_max_stack_groups.clamp(2, 5)
+        } else {
+            2
+        };
+        let clean_title = if title.trim().is_empty() {
+            if app_id.is_some() {
+                ""
+            } else {
+                "提醒"
+            }
+        } else {
+            title.trim()
+        };
+        let clean_body = if body.trim().is_empty() {
+            "时间到了"
+        } else {
+            body.trim()
+        };
+        let resolved_key = group_key_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&norm_cat);
+
+        let payload = json!({
+            "type": "pushNotification",
+            "groupKey": resolved_key,
+            "title": clean_title,
+            "body": clean_body,
+            "category": norm_cat,
+            "categoryLabel": resolved_cat_label,
+            "appId": app_id,
+            "appIcon": app_icon,
+            "createdAt": created_at_ms,
+            "durationSeconds": dur_sec,
+            "maxGroups": max_groups,
+            "showDetails": settings.notification_show_details,
+            "absorbed": false
+        });
+
+        let queued = {
+            let mut st = self.state.lock();
+            if !st.first_paint_done || st.is_elevating {
+                if st.pending_notifications.len() >= 128 {
+                    st.pending_notifications.remove(0);
+                }
+                st.pending_notifications.push(payload.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if !queued {
+            self.post_to_web(payload);
+        }
+    }
+
+    fn post_to_notify_overlay(&self, payload: Value) {
+        let Some(win) = self.app.get_webview_window("notify_overlay") else {
+            return;
+        };
+        let Ok(mut json_str) = serde_json::to_string(&payload) else {
+            return;
+        };
+        if json_str.contains('\u{2028}') || json_str.contains('\u{2029}') {
+            json_str = json_str
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
+        }
+        let script = format!("window.__M1_NOTIFY_DISPATCH__&&window.__M1_NOTIFY_DISPATCH__({json_str});");
+        let _ = win.eval(&script);
+    }
+
+    fn hide_notify_overlay_window(&self) {
+        let nh = {
+            let mut st = self.state.lock();
+            st.notify_measured_h_dip = 0.0;
+            st.notify_hwnd
+        };
+        if nh != 0 {
+            self.on_ui_thread(move || {
+                let hwnd = HWND(nh as *mut c_void);
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            });
+        }
+    }
+
+    fn sync_notify_overlay(&self, animate_key: Option<&str>) {
+        if !self.notify.has_active_banners() {
+            self.post_to_notify_overlay(json!({
+                "type": "syncOverlayNotifications",
+                "groups": []
+            }));
+            self.hide_notify_overlay_window();
+            return;
+        }
+
+        let is_pro = self.license.current().is_pro;
+        let (settings, nh, ready, measured_h) = {
+            let st = self.state.lock();
+            (
+                st.settings.clone(),
+                st.notify_hwnd,
+                st.notify_overlay_ready,
+                st.notify_measured_h_dip,
+            )
+        };
+        if !ready || nh == 0 {
+            return;
+        }
+
+        let over_app = self.is_sidebar_area_occluded() || is_foreground_in_fullscreen_mode();
+        let payload = self.notify.build_sync_payload(
+            &settings,
+            is_pro,
+            self.theme.effective_theme(),
+            over_app,
+            animate_key,
+        );
+        self.post_to_notify_overlay(payload);
+
+        let (panel_left, panel_top, panel_w, panel_h) = self.panel_bounds_dip();
+        let est_h = self.notify.estimated_height_dip(&settings, is_pro);
+        let content_h = if measured_h > 10.0 { measured_h } else { est_h };
+        let win_h = (content_h + 28.0).clamp(80.0, panel_h);
+        let bottom_right = settings
+            .notification_position
+            .eq_ignore_ascii_case("BottomRight");
+        let win_top = if bottom_right {
+            (panel_top + panel_h - win_h).max(panel_top)
+        } else {
+            (panel_top - 10.0).max(0.0)
+        };
+
+        self.on_ui_thread(move || {
+            let hwnd = HWND(nh as *mut c_void);
+            show_notify_overlay_topmost(hwnd, panel_left, win_top, panel_w, win_h);
+        });
+    }
+
+    fn absorb_standalone_banners_into_sidebar(&self) {
+        let items = self.notify.drain_active_for_absorption();
+        if items.is_empty() {
+            return;
+        }
+        self.sync_notify_overlay(None);
+        self.push_absorbed_items_to_sidebar(items);
+    }
+
+    fn push_absorbed_items_to_sidebar(&self, items: Vec<AbsorbedBannerItem>) {
+        if items.is_empty() {
+            return;
+        }
+        let is_pro = self.license.current().is_pro;
+        let (max_groups, show_details, dur_sec) = {
+            let st = self.state.lock();
+            let mg = if is_pro {
+                st.settings.notification_max_stack_groups.clamp(2, 5)
+            } else {
+                2
+            };
+            let md = if is_pro { 31 } else { 5 };
+            (
+                mg,
+                st.settings.notification_show_details,
+                st.settings.notification_duration_seconds.clamp(0, md),
+            )
+        };
+
+        let mut st = self.state.lock();
+        let queue_only = !st.first_paint_done || st.is_elevating;
+        let mut to_send = Vec::new();
+        for item in items {
+            let norm_cat = normalize_notification_category(&item.category);
+            let cat_label = resolve_notification_category_label(
+                &norm_cat,
+                if item.category_label.is_empty() {
+                    None
+                } else {
+                    Some(item.category_label.as_str())
+                },
+            );
+            let payload = json!({
+                "type": "pushNotification",
+                "groupKey": item.group_key,
+                "title": item.title,
+                "body": item.body,
+                "category": norm_cat,
+                "categoryLabel": cat_label,
+                "appId": item.app_id,
+                "appIcon": item.app_icon,
+                "createdAt": item.created_at_ms,
+                "durationSeconds": dur_sec,
+                "remainingMs": item.remaining_ms,
+                "maxGroups": max_groups,
+                "showDetails": show_details,
+                "absorbed": true
+            });
+            if queue_only {
+                if st.pending_notifications.len() >= 128 {
+                    st.pending_notifications.remove(0);
+                }
+                st.pending_notifications.push(payload);
+            } else {
+                to_send.push(payload);
+            }
+        }
+        drop(st);
+
+        for p in to_send {
+            self.post_to_web(p);
+        }
+    }
+
     pub fn post_to_web(&self, payload: Value) {
         let Some(win) = self.app.get_webview_window("sidebar") else {
             return;
@@ -326,29 +866,36 @@ impl AppCore {
                 .replace('\u{2029}', "\\u2029");
         }
         let script = format!("window.__M1_DISPATCH__&&window.__M1_DISPATCH__({json_str});");
-        let _ = win.eval(&script);
-    }
-
-    fn hwnd(&self) -> HWND {
-        HWND(self.state.lock().hwnd as *mut c_void)
+        if script.len() > 256 * 1024 {
+            crate::log::warn(format!(
+                "资源报警：下发 WebUI 消息体积过大 {} KB type={}",
+                script.len() / 1024,
+                payload.get("type").and_then(Value::as_str).unwrap_or("?")
+            ));
+        }
+        if let Err(e) = win.eval(&script) {
+            crate::log::warn(format!("WebUI 消息下发失败：{e}"));
+        }
     }
 
     fn panel_width_dip(&self) -> f64 {
         calculate_panel_width(self.state.lock().settings.columns)
     }
 
-    fn panel_bounds_dip(&self) -> (f64, f64, f64, f64) {
+    pub fn panel_bounds_dip(&self) -> (f64, f64, f64, f64) {
         let m = primary_screen_metrics();
+        let (band_top, band_bottom) = m.panel_vertical_band_dip();
+        let band_h = (band_bottom - band_top).max(480.0);
         let w = self.panel_width_dip();
-        let h = (m.work_height_dip() - EDGE_MARGIN_TOP - EDGE_MARGIN_BOTTOM).max(420.0);
-        let top = m.work_top_dip + EDGE_MARGIN_TOP;
+        let h = calculate_panel_height(band_h);
+        let top = (band_bottom - EDGE_MARGIN_BOTTOM - h).max(band_top + EDGE_MARGIN_TOP);
         let left = m.work_right_dip - w - EDGE_MARGIN_RIGHT;
         (left, top, w, h)
     }
 
     pub fn is_resting_on_desktop_layer(&self) -> bool {
         let st = self.state.lock();
-        st.settings.desktop_always_visible && !st.is_floating_overlay
+        st.settings.desktop_always_visible && !st.is_floating_overlay && !st.is_sliding_out
     }
 
     pub fn is_sidebar_area_occluded(&self) -> bool {
@@ -365,15 +912,15 @@ impl AppCore {
     }
 
     pub fn should_allow_right_edge_trigger(&self) -> bool {
-        let (right_enabled, floating, desktop_always) = {
+        let (right_enabled, active_float, desktop_always) = {
             let st = self.state.lock();
             (
                 st.settings.right_edge_float_enabled,
-                st.is_floating_overlay,
+                st.is_floating_overlay && !st.is_sliding_out,
                 st.settings.desktop_always_visible,
             )
         };
-        if !right_enabled || floating {
+        if !right_enabled || active_float {
             return false;
         }
         if !desktop_always {
@@ -449,6 +996,37 @@ impl AppCore {
     fn push_wallpaper_info(&self) {
         let info = self.build_wallpaper_info();
         self.post_to_web(json!({ "type": "wallpaper", "wallpaper": info }));
+    }
+
+    fn sync_occlusion_pause(&self) -> bool {
+        let (is_open, resting) = {
+            let st = self.state.lock();
+            (
+                st.is_open,
+                st.settings.desktop_always_visible && !st.is_floating_overlay,
+            )
+        };
+        let occluded = if !is_open {
+            true
+        } else if !resting {
+            false
+        } else {
+            let (l, t, w, h) = self.panel_bounds_dip();
+            is_area_covered_by_visible_app_window(l, t, w, h, 0.85)
+        };
+        let changed = {
+            let mut st = self.state.lock();
+            if st.is_occluded_paused != occluded {
+                st.is_occluded_paused = occluded;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.post_to_web(json!({ "type": "occluded", "occluded": occluded }));
+        }
+        occluded
     }
 
     fn sync_over_app_state(&self, force: bool) {
@@ -562,13 +1140,14 @@ impl AppCore {
     }
 
     pub fn toggle_edit_mode(self: &Arc<Self>) {
-        let need_float = {
+        let (is_open, check_occluded) = {
             let st = self.state.lock();
-            !st.is_open
-                || (st.settings.desktop_always_visible
-                    && !st.is_floating_overlay
-                    && self.is_sidebar_area_occluded())
+            (
+                st.is_open,
+                st.settings.desktop_always_visible && !st.is_floating_overlay,
+            )
         };
+        let need_float = !is_open || (check_occluded && self.is_sidebar_area_occluded());
         if need_float {
             self.slide_in_floating();
         }
@@ -583,13 +1162,14 @@ impl AppCore {
     }
 
     pub fn open_settings_modal(self: &Arc<Self>) {
-        let need_float = {
+        let (is_open, check_occluded) = {
             let st = self.state.lock();
-            !st.is_open
-                || (st.settings.desktop_always_visible
-                    && !st.is_floating_overlay
-                    && self.is_sidebar_area_occluded())
+            (
+                st.is_open,
+                st.settings.desktop_always_visible && !st.is_floating_overlay,
+            )
         };
+        let need_float = !is_open || (check_occluded && self.is_sidebar_area_occluded());
         if need_float {
             self.slide_in_floating();
         }
@@ -640,6 +1220,7 @@ impl AppCore {
                     }
                 };
                 if should_complete {
+                    crate::log::warn("卡顿告警：首屏渲染 firstPaint 超时（2500ms），已触发兜底显示");
                     c.complete_pending_open_after_first_paint();
                 }
             }
@@ -692,15 +1273,18 @@ impl AppCore {
     }
 
     fn perform_show_on_desktop_layer(self: &Arc<Self>) {
+        self.absorb_standalone_banners_into_sidebar();
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
         let h_raw = {
             let mut st = self.state.lock();
             st.is_elevating = false;
+            st.is_sliding_out = false;
             st.pending_post_elevate_msg = None;
             st.elevate_seq += 1;
             st.is_floating_overlay = false;
             st.is_open = true;
             st.is_visible = true;
+            st.is_occluded_paused = false;
             st.hwnd
         };
 
@@ -708,15 +1292,18 @@ impl AppCore {
         let eff = self.theme.effective_theme();
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
+            set_click_through(hwnd, false);
             move_to_docked_desktop_bottom(hwnd, left, top, width, height);
             apply_win11_backdrop(hwnd, eff);
-            set_topmost(hwnd, false);
-            set_desktop_owner(hwnd, true);
         });
 
         self.push_wallpaper_info();
         self.sync_over_app_state(true);
         self.post_to_web(json!({ "type": "restoreDesktop" }));
+        let queued: Vec<Value> = self.state.lock().pending_notifications.drain(..).collect();
+        for p in queued {
+            self.post_to_web(p);
+        }
 
         let c = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -748,10 +1335,11 @@ impl AppCore {
         self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
         self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst);
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
+        self.absorb_standalone_banners_into_sidebar();
 
         let (seq, h_raw) = {
             let mut st = self.state.lock();
-            if st.is_floating_overlay && st.is_open {
+            if st.is_floating_overlay && st.is_open && !st.is_sliding_out {
                 if st.is_elevating {
                     return;
                 }
@@ -759,15 +1347,18 @@ impl AppCore {
                 drop(st);
                 self.on_ui_thread(move || {
                     let h = HWND(hr as *mut c_void);
+                    set_click_through(h, false);
                     activate_window(h);
                     promote_topmost(h);
                 });
                 return;
             }
+            st.is_sliding_out = false;
             st.is_floating_overlay = true;
             st.is_elevating = true;
             st.is_open = true;
             st.is_visible = true;
+            st.is_occluded_paused = false;
             st.elevate_seq += 1;
             (st.elevate_seq, st.hwnd)
         };
@@ -784,6 +1375,7 @@ impl AppCore {
 
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
+            set_click_through(hwnd, false);
             move_to_invisible_wakeup_corner_and_promote(hwnd, w_px, h_px);
             apply_win11_backdrop(hwnd, eff);
         });
@@ -842,6 +1434,10 @@ impl AppCore {
         if let Some(m) = pending_msg {
             self.post_to_web(json!({ "type": m }));
         }
+        let queued: Vec<Value> = self.state.lock().pending_notifications.drain(..).collect();
+        for p in queued {
+            self.post_to_web(p);
+        }
 
         self.start_floating_dismiss_watch();
 
@@ -861,6 +1457,7 @@ impl AppCore {
     }
 
     fn sink_to_desktop_in_place(self: &Arc<Self>) {
+        self.absorb_standalone_banners_into_sidebar();
         self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
         self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst);
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
@@ -868,6 +1465,7 @@ impl AppCore {
         let h_raw = {
             let mut st = self.state.lock();
             st.is_elevating = false;
+            st.is_sliding_out = false;
             st.pending_post_elevate_msg = None;
             st.elevate_seq += 1;
             st.is_floating_overlay = false;
@@ -881,10 +1479,9 @@ impl AppCore {
         let eff = self.theme.effective_theme();
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
+            set_click_through(hwnd, false);
             move_to_docked_desktop_bottom(hwnd, left, top, width, height);
             apply_win11_backdrop(hwnd, eff);
-            set_topmost(hwnd, false);
-            set_desktop_owner(hwnd, true);
         });
         self.sync_over_app_state(true);
         self.post_to_web(json!({ "type": "restoreDesktop" }));
@@ -896,8 +1493,11 @@ impl AppCore {
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
         self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
 
-        let desktop_always = {
+        let (desktop_always, h_raw) = {
             let mut st = self.state.lock();
+            if st.is_sliding_out {
+                return;
+            }
             st.pending_slide_in = false;
             st.is_elevating = false;
             st.pending_post_elevate_msg = None;
@@ -908,7 +1508,7 @@ impl AppCore {
             if !st.is_floating_overlay && st.settings.desktop_always_visible {
                 return;
             }
-            st.settings.desktop_always_visible
+            (st.settings.desktop_always_visible, st.hwnd)
         };
 
         if desktop_always && !self.is_sidebar_area_occluded() {
@@ -918,21 +1518,27 @@ impl AppCore {
 
         {
             let mut st = self.state.lock();
-            st.is_floating_overlay = false;
+            // Keep is_floating_overlay + is_sliding_out active during the ~220ms exit transition
+            // so WM_WINDOWPOSCHANGING / WM_ACTIVATE do NOT drop the window to HWND_BOTTOM behind
+            // fullscreen apps at t = 0ms before the slideOut animation finishes.
+            st.is_sliding_out = true;
             st.is_editing_in_web = false;
             st.is_settings_open_in_web = false;
-            if !desktop_always {
-                st.is_open = false;
-            }
         }
 
-        self.apply_backdrop();
+        if h_raw != 0 {
+            self.on_ui_thread(move || {
+                let hwnd = HWND(h_raw as *mut c_void);
+                set_click_through(hwnd, true);
+                promote_topmost(hwnd);
+            });
+        }
         self.post_to_web(json!({ "type": "slideOut" }));
 
         let gen = self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let c = self.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(280)).await;
+            tokio::time::sleep(Duration::from_millis(320)).await;
             if c.hide_fallback_gen.load(Ordering::SeqCst) == gen {
                 c.finish_slide_out_hide();
             }
@@ -941,34 +1547,38 @@ impl AppCore {
 
     fn finish_slide_out_hide(self: &Arc<Self>) {
         self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst);
-        let (floating, desktop_always, open, h_raw) = {
-            let st = self.state.lock();
-            (
-                st.is_floating_overlay,
-                st.settings.desktop_always_visible,
-                st.is_open,
-                st.hwnd,
-            )
+        let (was_sliding, desktop_always, h_raw) = {
+            let mut st = self.state.lock();
+            if !st.is_sliding_out {
+                return;
+            }
+            st.is_sliding_out = false;
+            st.is_floating_overlay = false;
+            let desk = st.settings.desktop_always_visible;
+            st.is_open = desk;
+            (true, desk, st.hwnd)
         };
-        if floating {
+        if !was_sliding {
             return;
         }
         if desktop_always {
-            self.state.lock().is_open = true;
             let (left, top, width, height) = self.panel_bounds_dip();
+            let c_after = self.clone();
             self.on_ui_thread(move || {
                 let hwnd = HWND(h_raw as *mut c_void);
+                set_click_through(hwnd, false);
                 move_to_docked_desktop_bottom(hwnd, left, top, width, height);
-                set_topmost(hwnd, false);
-                set_desktop_owner(hwnd, true);
+                c_after.sync_over_app_state(true);
+                c_after.post_to_web(json!({ "type": "restoreDesktop" }));
+                c_after.sync_edge_trigger_visibility();
             });
-            self.sync_over_app_state(true);
-            self.post_to_web(json!({ "type": "restoreDesktop" }));
-            self.sync_edge_trigger_visibility();
             return;
         }
-        if open {
-            return;
+        if h_raw != 0 {
+            self.on_ui_thread(move || {
+                let hwnd = HWND(h_raw as *mut c_void);
+                set_click_through(hwnd, false);
+            });
         }
         self.hide_window_native();
         self.sync_edge_trigger_visibility();
@@ -997,6 +1607,7 @@ impl AppCore {
         let st = self.state.lock();
         st.is_open
             && st.is_floating_overlay
+            && !st.is_sliding_out
             && !st.is_elevating
             && st.settings.auto_hide_on_mouse_leave
             && !st.is_editing_in_web
@@ -1023,9 +1634,19 @@ impl AppCore {
 
     fn schedule_auto_hide(self: &Arc<Self>) {
         let gen = self.auto_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let delay_ms = {
+            let is_pro = self.license.current().is_pro;
+            let cfg_ms = self.state.lock().settings.auto_hide_delay_ms;
+            if is_pro {
+                (((cfg_ms.clamp(0, 5000) + 100) / 200) * 200) as u64
+            } else {
+                400
+            }
+        };
+        let wait_ms = delay_ms.max(16);
         let c = self.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(380)).await;
+            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
             if c.auto_hide_gen.load(Ordering::SeqCst) == gen
                 && c.can_auto_hide_now()
                 && !c.is_cursor_inside_sidebar_or_right_edge()
@@ -1046,7 +1667,7 @@ impl AppCore {
                 interval.tick().await;
                 let (keep_running, can_dismiss_click, opened_at) = {
                     let st = c.state.lock();
-                    if !st.is_open || !st.is_floating_overlay {
+                    if !st.is_open || !st.is_floating_overlay || st.is_sliding_out {
                         c.floating_watch_running.store(false, Ordering::SeqCst);
                         return;
                     }
@@ -1124,7 +1745,7 @@ impl AppCore {
     }
 
     fn dismiss_settings_on_external_blur(self: &Arc<Self>) {
-        let should_slide_out = {
+        let (should_slide_out, resting_h_raw) = {
             let mut st = self.state.lock();
             if !st.is_settings_open_in_web {
                 return;
@@ -1132,24 +1753,52 @@ impl AppCore {
             st.is_settings_open_in_web = false;
             st.had_foreground_during_settings = false;
             self.storage.save_json("settings.json", &st.settings);
-            st.is_open && st.is_floating_overlay && !st.is_editing_in_web
+            let slide = st.is_open && st.is_floating_overlay && !st.is_editing_in_web;
+            let resting_h = if st.settings.desktop_always_visible
+                && !st.is_floating_overlay
+                && !st.is_sliding_out
+            {
+                st.hwnd
+            } else {
+                0
+            };
+            (slide, resting_h)
         };
         self.post_to_web(json!({ "type": "closeSettings" }));
-        self.apply_backdrop();
         if should_slide_out {
             self.slide_out();
+        } else {
+            self.apply_backdrop();
+            if resting_h_raw != 0 {
+                self.on_ui_thread(move || {
+                    reassert_desktop_bottom(HWND(resting_h_raw as *mut c_void));
+                });
+            }
         }
     }
 
     pub fn on_window_deactivated(self: &Arc<Self>) {
-        let (ignore, settings_open, opened_at, should_slide) = {
+        let (ignore, settings_open, opened_at, floating_opened_at, should_slide, resting_h_raw) = {
             let st = self.state.lock();
             let h = HWND(st.hwnd as *mut c_void);
+            let resting_h = if st.settings.desktop_always_visible
+                && !st.is_floating_overlay
+                && !st.is_sliding_out
+            {
+                st.hwnd
+            } else {
+                0
+            };
             (
-                st.is_modal_dialog_open || st.is_elevating || is_window_foreground(h),
+                st.is_modal_dialog_open
+                    || st.is_elevating
+                    || st.is_sliding_out
+                    || is_window_foreground(h),
                 st.is_settings_open_in_web,
                 st.settings_opened_at,
+                st.floating_opened_at,
                 st.is_open && st.is_floating_overlay && !st.is_editing_in_web,
+                resting_h,
             )
         };
         if ignore {
@@ -1165,7 +1814,21 @@ impl AppCore {
             return;
         }
         if should_slide {
+            // When right-edge hover opens the sidebar over a fullscreen app without clicking, Windows Foreground Lock
+            // may bounce activation back to the fullscreen app while the cursor is still inside the sidebar.
+            if floating_opened_at
+                .map(|t| t.elapsed() < Duration::from_millis(650))
+                .unwrap_or(false)
+                && self.is_cursor_inside_sidebar_or_right_edge()
+                && !is_mouse_button_down()
+            {
+                return;
+            }
             self.slide_out();
+        } else if resting_h_raw != 0 {
+            self.on_ui_thread(move || {
+                reassert_desktop_bottom(HWND(resting_h_raw as *mut c_void));
+            });
         }
     }
 
@@ -1268,10 +1931,13 @@ impl AppCore {
 
         let photos_cache_dir = self.storage.get_plugin_cache_directory("plugin.photos");
         let nd = self.native_data.clone();
-        let (photos, photo_files) =
-            tauri::async_runtime::spawn_blocking(move || nd.list_local_photo_urls(&photos_cache_dir))
-                .await
-                .unwrap_or_default();
+        let ((photos, photo_files), initial_media) = tauri::async_runtime::spawn_blocking(move || {
+            let ph = nd.list_local_photo_urls(&photos_cache_dir);
+            let med = nd.get_media_snapshot();
+            (ph, med)
+        })
+        .await
+        .unwrap_or_default();
 
         let wallpaper = self.build_wallpaper_info();
         let weather = self.weather.current();
@@ -1298,6 +1964,7 @@ impl AppCore {
             "pluginConfigs": plugin_configs,
             "widgetConfigs": widget_configs,
             "switches": switches,
+            "media": initial_media,
             "bluetoothBatteries": bt_cached,
             "clipboardItems": clipboard_items,
             "fileDrop": file_drop_snap,
@@ -1310,7 +1977,8 @@ impl AppCore {
             "update": update,
             "overApp": over_app,
             "desktopResting": resting,
-            "startHidden": start_hidden
+            "startHidden": start_hidden,
+            "sysNotifyAccessStatus": self.sys_notify.last_status()
         }));
 
         // Trigger non-blocking weather & bluetooth refresh in background
@@ -1319,15 +1987,7 @@ impl AppCore {
             c_w.refresh_weather_in_background(false).await;
         });
 
-        let c_bt = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let bt_svc = c_bt.bluetooth.clone();
-            if let Ok(devs) =
-                tauri::async_runtime::spawn_blocking(move || bt_svc.get_connected_batteries(true)).await
-            {
-                c_bt.post_to_web(json!({ "type": "bluetoothBatteriesUpdated", "devices": devs }));
-            }
-        });
+        self.bluetooth.refresh_async_if_stale(0);
     }
 
     pub async fn push_live_telemetry(self: &Arc<Self>, force_all: bool) {
@@ -1349,35 +2009,51 @@ impl AppCore {
         if force_all || (tick % 9 == 0) {
             bt_svc.refresh_async_if_stale(18);
         }
-        let bt = bt_svc.cached();
+
+        let weather_loc = self.state.lock().settings.weather_location_id.clone();
+        if self.weather.is_stale(&weather_loc) {
+            let c_wx = self.clone();
+            tauri::async_runtime::spawn(async move {
+                c_wx.refresh_weather_in_background(false).await;
+            });
+        }
 
         let res = tauri::async_runtime::spawn_blocking(move || {
+            let slow = |name: &str, t: Instant| {
+                let ms = t.elapsed().as_millis();
+                if ms > 800 {
+                    crate::log::warn(format!("卡顿告警：遥测采样 {name} 耗时 {ms}ms"));
+                }
+            };
+            let t = Instant::now();
             let m = metrics_svc.sample();
+            slow("metrics", t);
+            let t = Instant::now();
             let media = nd_svc.get_media_snapshot();
+            slow("media", t);
+            let t = Instant::now();
             let switches = if include_switches {
                 Some(ctrl_svc.get_state(false))
             } else {
                 None
             };
+            slow("switches", t);
+            let t = Instant::now();
             let wifi = if sample_wifi {
                 Some(is_wifi_connected())
             } else {
                 None
             };
+            slow("wifi", t);
             (m, media, switches, wifi)
         })
         .await;
 
         let Ok((m, media, switches, wifi_opt)) = res else {
+            crate::log::warn("遥测采样任务执行失败");
             return;
         };
-
-        if tick == 1 {
-            crate::log::info(format!(
-                "首帧实时遥测已推送（CPU {:.1}%, RAM {:.0}%）",
-                m.cpu, m.ram
-            ));
-        }
+        let bt = bt_svc.cached();
 
         let mut payload = json!({
             "type": "telemetry",
@@ -1401,19 +2077,34 @@ impl AppCore {
                 st.settings.weather_parent_city.clone(),
             )
         };
-        if let Some(snap) = self.weather.refresh(&loc, &city, &parent, force).await {
-            self.post_to_web(json!({ "type": "weatherUpdated", "weather": snap }));
+        let (snap_opt, ok) = self.weather.refresh(&loc, &city, &parent, force).await;
+        if let Some(snap) = snap_opt {
+            self.post_to_web(json!({
+                "type": "weatherUpdated",
+                "weather": snap,
+                "ok": ok,
+                "manual": force
+            }));
+        } else if force {
+            self.post_to_web(json!({
+                "type": "weatherUpdated",
+                "weather": Value::Null,
+                "ok": false,
+                "manual": true
+            }));
         }
     }
 
-    fn check_background_alarms(&self) {
+    fn check_background_alarms(self: &Arc<Self>) {
         let now_ms = Utc::now().timestamp_millis();
-        let mut fired_focus: Option<(AppSettings, String, String)> = None;
+        let mut fired_focus: Option<(i64, AppSettings, String, String)> = None;
         let should_check_reminders = {
             let mut st = self.state.lock();
             if st.focus_deadline_unix_ms > 0 && now_ms >= st.focus_deadline_unix_ms {
+                let deadline = st.focus_deadline_unix_ms;
                 st.focus_deadline_unix_ms = 0;
                 fired_focus = Some((
+                    deadline,
                     st.settings.clone(),
                     st.focus_deadline_title.clone(),
                     st.focus_deadline_body.clone(),
@@ -1423,10 +2114,12 @@ impl AppCore {
             st.reminder_check_tick % 8 == 0
         };
 
-        if let Some((s, title, body)) = fired_focus {
-            self.notify
-                .show(&s, self.theme.effective_theme(), &title, &body, "focus", false);
-            self.post_to_web(json!({ "type": "focusDeadlineFired" }));
+        if let Some((deadline_ms, _s, title, body)) = fired_focus {
+            self.emit_notification(&title, &body, "focus", false);
+            self.post_to_web(json!({
+                "type": "focusDeadlineFired",
+                "endUnixMs": deadline_ms
+            }));
         }
 
         if !should_check_reminders {
@@ -1488,11 +2181,8 @@ impl AppCore {
             let _ = self
                 .storage
                 .save_scoped_config(true, "plugin.reminders", &cfg);
-            let s = self.state.lock().settings.clone();
-            let eff = self.theme.effective_theme();
             for body in to_notify {
-                self.notify
-                    .show(&s, eff, "提醒事项", &body, "reminder", false);
+                self.emit_notification_with_label("待办提醒", &body, "reminder", Some("提醒事项"), false);
             }
             self.post_to_web(json!({
                 "type": "pluginConfigUpdated",
@@ -1508,6 +2198,7 @@ impl AppCore {
         };
 
         match msg_type {
+            "diag" => {}
             "clientError" => {
                 let source = msg.get("source").and_then(Value::as_str).unwrap_or("");
                 let message = msg
@@ -1527,7 +2218,6 @@ impl AppCore {
                 }
             }
             "ready" => {
-                crate::log::info("收到 WebUI ready 握手，开始推送初始状态");
                 self.push_initial_state().await;
                 let need_tel = {
                     let st = self.state.lock();
@@ -1541,7 +2231,6 @@ impl AppCore {
                 }
             }
             "firstPaint" => {
-                crate::log::info("收到 WebUI firstPaint，完成首屏窗口层挂载");
                 self.first_paint_gen.fetch_add(1, Ordering::SeqCst);
                 self.state.lock().first_paint_done = true;
                 self.complete_pending_open_after_first_paint();
@@ -1565,6 +2254,7 @@ impl AppCore {
                 let mut start_watch = false;
                 let mut should_sink = false;
                 let mut activate_h_raw: isize = 0;
+                let mut reassert_bottom_h_raw: isize = 0;
                 {
                     let mut st = self.state.lock();
                     let was_settings = st.is_settings_open_in_web;
@@ -1590,12 +2280,16 @@ impl AppCore {
                         }
                     }
                     if !st.is_elevating
+                        && !st.is_sliding_out
                         && !st.is_editing_in_web
                         && !st.is_settings_open_in_web
-                        && st.is_floating_overlay
                         && st.settings.desktop_always_visible
                     {
-                        should_sink = true;
+                        if st.is_floating_overlay {
+                            should_sink = true;
+                        } else {
+                            reassert_bottom_h_raw = st.hwnd;
+                        }
                     }
                 }
                 if activate_h_raw != 0 {
@@ -1610,6 +2304,10 @@ impl AppCore {
                 self.apply_backdrop();
                 if should_sink && !self.is_sidebar_area_occluded() {
                     self.sink_to_desktop_in_place();
+                } else if reassert_bottom_h_raw != 0 {
+                    self.on_ui_thread(move || {
+                        reassert_desktop_bottom(HWND(reassert_bottom_h_raw as *mut c_void));
+                    });
                 }
             }
             "setColumns" => {
@@ -1708,8 +2406,31 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     "notificationsEnabled" => {
+                        let enable_sys = {
+                            let mut st = self.state.lock();
+                            st.settings.notifications_enabled = val;
+                            self.storage.save_json("settings.json", &st.settings);
+                            st.settings.notifications_enabled
+                                && st.settings.takeover_system_notifications
+                        };
+                        self.sys_notify.set_enabled(enable_sys);
+                    }
+                    "takeoverSystemNotifications" => {
+                        let enable_sys = {
+                            let mut st = self.state.lock();
+                            st.settings.takeover_system_notifications = val;
+                            self.storage.save_json("settings.json", &st.settings);
+                            st.settings.notifications_enabled
+                                && st.settings.takeover_system_notifications
+                        };
+                        self.sys_notify.set_enabled(enable_sys);
+                    }
+                    "widgetStackingEnabled" => {
+                        if !self.license.current().is_pro {
+                            return;
+                        }
                         let mut st = self.state.lock();
-                        st.settings.notifications_enabled = val;
+                        st.settings.widget_stacking_enabled = val;
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     "notificationShowDetails" => {
@@ -1733,8 +2454,124 @@ impl AppCore {
             }
             "setNotificationDuration" => {
                 if let Some(sec) = msg.get("seconds").and_then(Value::as_i64) {
+                    let is_pro = self.license.current().is_pro;
+                    let max_sec = if is_pro { 31 } else { 5 };
                     let mut st = self.state.lock();
-                    st.settings.notification_duration_seconds = (sec as i32).clamp(0, 31);
+                    st.settings.notification_duration_seconds = (sec as i32).clamp(0, max_sec);
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "setNotificationStackGroups" => {
+                if let Some(cnt) = msg.get("count").and_then(Value::as_i64) {
+                    let is_pro = self.license.current().is_pro;
+                    let clamped = if is_pro { (cnt as i32).clamp(2, 5) } else { 2 };
+                    let mut st = self.state.lock();
+                    st.settings.notification_max_stack_groups = clamped;
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "setNotificationExpandMode" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    let is_pro = self.license.current().is_pro;
+                    let normalized = if is_pro && mode.eq_ignore_ascii_case("multi") {
+                        "multi".to_string()
+                    } else {
+                        "single".to_string()
+                    };
+                    let mut st = self.state.lock();
+                    st.settings.notification_expand_mode = normalized;
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "setMetricsRefreshInterval" => {
+                if let Some(sec) = msg.get("seconds").and_then(Value::as_i64) {
+                    let is_pro = self.license.current().is_pro;
+                    let clamped = if is_pro { (sec as i32).clamp(1, 5) } else { 2 };
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.metrics_refresh_interval_sec = clamped;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.telemetry_interval_notify.notify_one();
+                }
+            }
+            "setBottomBarMode" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    let is_pro = self.license.current().is_pro;
+                    let normalized = if is_pro && mode.eq_ignore_ascii_case("autoHide") {
+                        "autoHide".to_string()
+                    } else {
+                        "always".to_string()
+                    };
+                    let mut st = self.state.lock();
+                    st.settings.bottom_bar_mode = normalized;
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "setEditTriggerMode" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    let normalized = if mode.eq_ignore_ascii_case("longPress") {
+                        "longPress".to_string()
+                    } else {
+                        "button".to_string()
+                    };
+                    let mut st = self.state.lock();
+                    st.settings.edit_trigger_mode = normalized;
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "setWidgetResizeMode" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    let normalized = if mode.eq_ignore_ascii_case("drag") {
+                        "drag".to_string()
+                    } else {
+                        "toggle".to_string()
+                    };
+                    let mut st = self.state.lock();
+                    st.settings.widget_resize_mode = normalized;
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "openNotificationApp" => {
+                let app_id = msg.get("appId").and_then(Value::as_str).unwrap_or("");
+                let app_name = msg.get("appName").and_then(Value::as_str).unwrap_or("");
+                let group_key = msg.get("groupKey").and_then(Value::as_str).unwrap_or("");
+                if !group_key.is_empty() && self.notify.remove_group(group_key).is_some() {
+                    self.sync_notify_overlay(None);
+                }
+                if !app_id.trim().is_empty() {
+                    self.sys_notify.clear_app_notifications(app_id);
+                }
+                activate_or_launch_app(app_id, app_name);
+                if self.state.lock().is_floating_overlay {
+                    self.slide_out();
+                }
+            }
+            "openSystemNotificationSettings" => {
+                open_windows_notification_settings();
+            }
+            "setAutoHideDelayMs" => {
+                if let Some(ms) = msg.get("ms").and_then(Value::as_i64) {
+                    let is_pro = self.license.current().is_pro;
+                    let snapped = if is_pro {
+                        (((ms as i32).clamp(0, 5000) + 100) / 200) * 200
+                    } else {
+                        400
+                    };
+                    let mut st = self.state.lock();
+                    st.settings.auto_hide_delay_ms = snapped;
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+            }
+            "setSettingsSectionMode" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    let normalized = if mode.eq_ignore_ascii_case("auto") {
+                        "auto".to_string()
+                    } else {
+                        "always".to_string()
+                    };
+                    let mut st = self.state.lock();
+                    st.settings.settings_section_mode = normalized;
                     self.storage.save_json("settings.json", &st.settings);
                 }
             }
@@ -1742,19 +2579,101 @@ impl AppCore {
                 let title = msg
                     .get("title")
                     .and_then(Value::as_str)
-                    .unwrap_or("MinusOne 提醒");
+                    .unwrap_or("提醒");
                 let body = msg.get("body").and_then(Value::as_str).unwrap_or("");
                 let cat = msg
                     .get("category")
                     .and_then(Value::as_str)
                     .unwrap_or("default");
+                let cat_label = msg.get("categoryLabel").and_then(Value::as_str);
+                let app_icon = msg
+                    .get("appIcon")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("data:image/"))
+                    .map(ToString::to_string);
+                let app_id = msg
+                    .get("appId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 let preview = msg
                     .get("preview")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let s = self.state.lock().settings.clone();
-                self.notify
-                    .show(&s, self.theme.effective_theme(), title, body, cat, preview);
+                self.emit_rich_notification(
+                    title,
+                    body,
+                    cat,
+                    cat_label,
+                    None,
+                    app_id,
+                    app_icon,
+                    Utc::now().timestamp_millis(),
+                    preview,
+                );
+            }
+            "notifyOverlayReady" => {
+                {
+                    let mut st = self.state.lock();
+                    st.notify_overlay_ready = true;
+                }
+                if self.notify.has_active_banners() {
+                    self.sync_notify_overlay(None);
+                }
+            }
+            "overlayGroupHover" => {
+                if let Some(key) = msg.get("key").and_then(Value::as_str) {
+                    let hovered = msg.get("hovered").and_then(Value::as_bool).unwrap_or(false);
+                    self.notify.set_hovered(key, hovered);
+                }
+            }
+            "overlayDismissGroup" => {
+                if let Some(key) = msg.get("key").and_then(Value::as_str) {
+                    let open_app = msg.get("openApp").and_then(Value::as_bool).unwrap_or(false);
+                    if let Some((opt_app_id, label)) = self.notify.remove_group(key) {
+                        self.sync_notify_overlay(None);
+                        if open_app {
+                            if let Some(app_id) = opt_app_id {
+                                self.sys_notify.clear_app_notifications(&app_id);
+                                activate_or_launch_app(&app_id, &label);
+                                self.post_to_web(json!({
+                                    "type": "clearNotificationGroup",
+                                    "key": key
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            "overlayMeasuredHeight" => {
+                let h = msg.get("heightDip").and_then(Value::as_f64).unwrap_or(0.0);
+                if h > 10.0 && self.notify.has_active_banners() {
+                    let (nh, bottom_right) = {
+                        let mut st = self.state.lock();
+                        st.notify_measured_h_dip = h;
+                        (
+                            st.notify_hwnd,
+                            st.settings
+                                .notification_position
+                                .eq_ignore_ascii_case("BottomRight"),
+                        )
+                    };
+                    if nh != 0 {
+                        let (panel_left, panel_top, panel_w, panel_h) = self.panel_bounds_dip();
+                        let win_h = (h + 28.0).clamp(80.0, panel_h);
+                        let win_top = if bottom_right {
+                            (panel_top + panel_h - win_h).max(panel_top)
+                        } else {
+                            (panel_top - 10.0).max(0.0)
+                        };
+                        self.on_ui_thread(move || {
+                            let hwnd = HWND(nh as *mut c_void);
+                            show_notify_overlay_topmost(hwnd, panel_left, win_top, panel_w, win_h);
+                        });
+                    }
+                }
             }
             "scheduleFocusDeadline" => {
                 let end_ms = msg.get("endUnixMs").and_then(Value::as_i64).unwrap_or(0);
@@ -1772,6 +2691,45 @@ impl AppCore {
                 st.focus_deadline_unix_ms = end_ms;
                 st.focus_deadline_title = title;
                 st.focus_deadline_body = body;
+            }
+            "completeFocusDeadline" => {
+                let end_ms = msg.get("endUnixMs").and_then(Value::as_i64).unwrap_or(0);
+                let fallback_title = msg
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("专注计时")
+                    .to_string();
+                let fallback_body = msg
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("计时已完成")
+                    .to_string();
+                let to_fire = {
+                    let mut st = self.state.lock();
+                    if st.focus_deadline_unix_ms > 0
+                        && (end_ms <= 0
+                            || st.focus_deadline_unix_ms == end_ms
+                            || (st.focus_deadline_unix_ms - end_ms).abs() <= 2500)
+                    {
+                        st.focus_deadline_unix_ms = 0;
+                        let t = if st.focus_deadline_title.is_empty() {
+                            fallback_title
+                        } else {
+                            st.focus_deadline_title.clone()
+                        };
+                        let b = if st.focus_deadline_body.is_empty() {
+                            fallback_body
+                        } else {
+                            st.focus_deadline_body.clone()
+                        };
+                        Some((st.settings.clone(), t, b))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((_s, title, body)) = to_fire {
+                    self.emit_notification(&title, &body, "focus", false);
+                }
             }
             "savePluginConfig" => {
                 if let (Some(pid), Some(cfg)) = (
@@ -1855,6 +2813,7 @@ impl AppCore {
                     }));
                 } else if action == "keepAwake" {
                     let next = !self.system_control.keep_awake_enabled();
+                    self.system_control.set_keep_awake_flag(next);
                     let ctrl_ui = self.system_control.clone();
                     let _ = self.app.run_on_main_thread(move || {
                         ctrl_ui.set_keep_awake_on_calling_thread(next);
@@ -1882,6 +2841,17 @@ impl AppCore {
                     if let Ok((ok, m_text, sw)) =
                         tauri::async_runtime::spawn_blocking(move || ctrl.execute_switch(&act_clone)).await
                     {
+                        if ok && action == "systemDark" {
+                            if let Some(new_eff) = self.theme.refresh_from_system() {
+                                self.apply_backdrop();
+                                let sel = self.theme.selected_mode().as_pascal_str();
+                                self.post_to_web(json!({
+                                    "type": "themeChanged",
+                                    "effectiveTheme": new_eff.as_lower_str(),
+                                    "selectedMode": sel
+                                }));
+                            }
+                        }
                         self.post_to_web(json!({
                             "type": "systemSwitchesUpdated",
                             "switches": sw,
@@ -1890,13 +2860,11 @@ impl AppCore {
                             "action": action
                         }));
                         if action == "cleanMemory" && !m_text.is_empty() {
-                            let s = self.state.lock().settings.clone();
-                            self.notify.show(
-                                &s,
-                                self.theme.effective_theme(),
-                                "内存清理完成",
+                            self.emit_notification_with_label(
+                                "清理内存",
                                 &m_text,
-                                "system",
+                                "shortcuts",
+                                Some("快捷开关"),
                                 false,
                             );
                         }
@@ -1914,27 +2882,53 @@ impl AppCore {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let album = msg
+                    .get("album")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let dur = msg
                     .get("durationSec")
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0);
-                let lines = self
+                let app_id = msg
+                    .get("appId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let track_id = msg
+                    .get("trackId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let force = msg.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let req = crate::services::native_data::LyricsLookupReq {
+                    title: title.clone(),
+                    artist: artist.clone(),
+                    album,
+                    duration_sec: dur,
+                    app_id,
+                    track_id,
+                    force,
+                };
+                if let Some((lines, src_dur)) = self
                     .native_data
-                    .get_lyrics(&self.storage, &title, &artist, dur)
-                    .await;
-                self.post_to_web(json!({
-                    "type": "lyricsResult",
-                    "title": title,
-                    "artist": artist,
-                    "lines": lines
-                }));
+                    .get_lyrics(&self.storage, req)
+                    .await
+                {
+                    self.post_to_web(json!({
+                        "type": "lyricsResult",
+                        "title": title,
+                        "artist": artist,
+                        "durationSec": dur,
+                        "sourceDurationSec": src_dur,
+                        "lines": lines
+                    }));
+                }
             }
             "pickQuickLink" => {
                 self.state.lock().is_modal_dialog_open = true;
-                let picked = tauri::async_runtime::spawn_blocking(pick_quick_link_dialog)
-                    .await
-                    .ok()
-                    .flatten();
+                let picked = run_sta_dialog(pick_quick_link_dialog).await.flatten();
                 self.state.lock().is_modal_dialog_open = false;
                 if let Some(item) = picked {
                     self.post_to_web(json!({
@@ -1947,14 +2941,17 @@ impl AppCore {
                 let append = msg.get("append").and_then(Value::as_bool).unwrap_or(false);
                 let slot = msg.get("slot").and_then(Value::as_i64).unwrap_or(-1) as i32;
                 self.state.lock().is_modal_dialog_open = true;
-                let chosen =
-                    tauri::async_runtime::spawn_blocking(move || pick_photo_files_dialog(slot >= 0))
-                        .await
-                        .unwrap_or_default();
+                let chosen = run_sta_dialog(move || pick_photo_files_dialog(slot >= 0))
+                    .await
+                    .unwrap_or_default();
                 self.state.lock().is_modal_dialog_open = false;
 
                 if !chosen.is_empty() {
-                    let mut current = self.native_data.get_referenced_photo_files();
+                    let mut current = if (0..24).contains(&slot) || append {
+                        self.native_data.get_effective_photo_slots()
+                    } else {
+                        self.native_data.get_referenced_photo_files()
+                    };
                     if (0..24).contains(&slot) {
                         let idx = slot as usize;
                         while current.len() <= idx {
@@ -2001,6 +2998,13 @@ impl AppCore {
                     }));
                 }
             }
+            "copyText" => {
+                if let Some(txt) = msg.get("text").and_then(Value::as_str) {
+                    if !txt.is_empty() {
+                        let _ = self.clipboard.copy_plain_text_suppressed(txt, 800);
+                    }
+                }
+            }
             "pinClipboardItem" => {
                 if let Some(id) = msg.get("id").and_then(Value::as_str) {
                     let items = self.clipboard.toggle_pin(id);
@@ -2031,14 +3035,13 @@ impl AppCore {
             "fileDropPickDir" => {
                 let cur = self.file_drop.receive_directory();
                 self.state.lock().is_modal_dialog_open = true;
-                let picked = tauri::async_runtime::spawn_blocking(move || {
+                let picked = run_sta_dialog(move || {
                     rfd::FileDialog::new()
                         .set_title("选择局域网快传文件接收目录")
                         .set_directory(cur)
                         .pick_folder()
                 })
                 .await
-                .ok()
                 .flatten();
                 self.state.lock().is_modal_dialog_open = false;
 
@@ -2069,7 +3072,7 @@ impl AppCore {
                     .to_string();
                 if !fp.is_empty() {
                     self.state.lock().is_modal_dialog_open = true;
-                    let picked = tauri::async_runtime::spawn_blocking(|| {
+                    let picked = run_sta_dialog(|| {
                         rfd::FileDialog::new()
                             .set_title("选择要发送给局域网设备的文件")
                             .pick_files()
@@ -2192,12 +3195,21 @@ impl AppCore {
                         .map(ToString::to_string);
                     let seek = msg.get("seekSec").and_then(Value::as_f64);
                     let nd = self.native_data.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        nd.control_media(&action, app_id.as_deref(), seek);
+                    if let Ok(media) = tauri::async_runtime::spawn_blocking(move || {
+                        nd.control_media(&action, app_id.as_deref(), seek)
                     })
-                    .await;
-                    tokio::time::sleep(Duration::from_millis(180)).await;
-                    self.push_live_telemetry(true).await;
+                    .await
+                    {
+                        self.post_to_web(json!({
+                            "type": "telemetry",
+                            "media": media
+                        }));
+                    }
+                    let c_follow = self.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(260)).await;
+                        c_follow.push_live_telemetry(true).await;
+                    });
                 }
             }
             "searchWeatherCity" => {
@@ -2455,12 +3467,16 @@ unsafe extern "system" fn sidebar_subclass_proc(
                 }
             }
             WM_CLIPBOARDUPDATE_MSG => {
-                if let Some(items) = core.clipboard.on_clipboard_updated() {
-                    core.post_to_web(json!({
-                        "type": "clipboardUpdated",
-                        "items": items
-                    }));
-                }
+                Arc::increment_strong_count(core_ptr);
+                let arc_core = Arc::from_raw(core_ptr);
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Some(items) = arc_core.clipboard.on_clipboard_updated() {
+                        arc_core.post_to_web(json!({
+                            "type": "clipboardUpdated",
+                            "items": items
+                        }));
+                    }
+                });
             }
             WM_ACTIVATE => {
                 let active_state = wparam.0 & 0xFFFF;
@@ -2477,6 +3493,23 @@ unsafe extern "system" fn sidebar_subclass_proc(
         }
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// Run native Windows file/folder pickers (`rfd` / `IFileOpenDialog`) on a fresh OS thread
+/// with no prior COM MTA initialization, avoiding `RPC_E_CHANGED_MODE` on Tokio blocking threads.
+async fn run_sta_dialog<T, F>(f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = std::thread::Builder::new()
+        .name("m1-sta-dialog".to_string())
+        .spawn(move || {
+            let res = f();
+            let _ = tx.send(res);
+        });
+    rx.await.ok()
 }
 
 fn sync_referenced_photos(nd: &NativeDataService, cfg_opt: Option<&Value>) {
@@ -2530,42 +3563,136 @@ pub fn launch_external_target(target: &str) {
     if t.is_empty() {
         return;
     }
-    // Security guard matching AGENT.md §4.7: forbid launching raw script interpreters via ctx.launch
+    // Security guard matching AGENT.md §4.7: forbid launching script runners or parameterized shell commands
     let low = t.to_ascii_lowercase();
     for blocked in [
-        "cmd.exe",
-        "powershell.exe",
-        "pwsh.exe",
         "wscript.exe",
         "cscript.exe",
         "mshta.exe",
         "rundll32.exe",
+        "regsvr32.exe",
     ] {
-        if low == blocked || low.ends_with(&format!("\\{blocked}")) {
-            crate::log::warn(format!("已拦截受限解释器启动请求：{t}"));
+        if low == blocked || low.ends_with(&format!("\\{blocked}")) || low.ends_with(&format!("/{blocked}")) {
+            crate::log::warn(format!("已拦截受限脚本宿主启动请求：{t}"));
+            return;
+        }
+    }
+    for ext in [".vbs", ".vbe", ".wsf", ".wsh", ".hta"] {
+        if low.ends_with(ext) {
+            crate::log::warn(format!("已拦截受限脚本文件启动请求：{t}"));
+            return;
+        }
+    }
+    // Reject parameterized command-interpreter invocations (e.g. "cmd.exe /c ...", "powershell -enc ..."),
+    // while allowing bare interactive terminal presets ("cmd.exe", "powershell.exe", "pwsh.exe") with NULL params.
+    for shell_bin in ["cmd.exe", "cmd", "powershell.exe", "powershell", "pwsh.exe", "pwsh"] {
+        if low.starts_with(&format!("{shell_bin} ")) || low.contains(&format!("\\{shell_bin} ")) {
+            crate::log::warn(format!("已拦截带参命令解释器启动请求：{t}"));
             return;
         }
     }
 
+    let resolved = resolve_launch_target(t);
+    if try_shell_execute(&resolved) {
+        return;
+    }
+
+    // Built-in QuickLinks fallbacks for machines without Windows Terminal or legacy SnippingTool
+    if low == "wt.exe" {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let ps = format!("{sys_root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let cmd = format!("{sys_root}\\System32\\cmd.exe");
+        if (Path::new(&ps).is_file() && try_shell_execute(&ps))
+            || (Path::new(&cmd).is_file() && try_shell_execute(&cmd))
+        {
+            return;
+        }
+    } else if low == "snippingtool.exe" && try_shell_execute("ms-screenclip:") {
+        return;
+    }
+
+    crate::log::warn(format!("启动外部目标失败：{t}"));
+}
+
+fn resolve_launch_target(t: &str) -> String {
+    let low = t.to_ascii_lowercase();
+    let has_sep = t.contains('\\') || t.contains('/');
+    let has_scheme = t.contains(':');
+
+    if !has_sep && !has_scheme {
+        if low.ends_with(".exe") || low.ends_with(".msc") || low.ends_with(".cpl") {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+            let sys32 = PathBuf::from(&sys_root).join("System32").join(t);
+            if sys32.is_file() {
+                return sys32.to_string_lossy().to_string();
+            }
+            if low == "powershell.exe" {
+                let ps = PathBuf::from(&sys_root)
+                    .join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+                if ps.is_file() {
+                    return ps.to_string_lossy().to_string();
+                }
+            }
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                let win_apps = PathBuf::from(local_app)
+                    .join("Microsoft\\WindowsApps")
+                    .join(t);
+                if win_apps.exists() {
+                    return win_apps.to_string_lossy().to_string();
+                }
+            }
+        } else if t.contains('.') && !t.contains(' ') && !Path::new(t).exists() {
+            return format!("https://{t}");
+        }
+    } else if !has_scheme && !t.starts_with("\\\\") && !Path::new(t).exists() {
+        let first_seg = t.split('/').next().unwrap_or("");
+        if first_seg.contains('.') && !first_seg.contains(' ') {
+            return format!("https://{t}");
+        }
+    }
+
+    t.to_string()
+}
+
+fn try_shell_execute(target: &str) -> bool {
     unsafe {
         use windows::core::PCWSTR;
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+        let work_dir = Path::new(target)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                std::env::var("USERPROFILE")
+                    .ok()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+            });
+
         let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let mut file: Vec<u16> = t.encode_utf16().collect();
+        let mut file: Vec<u16> = target.encode_utf16().collect();
         file.push(0);
+        let dir_wide: Option<Vec<u16>> = work_dir.map(|d| {
+            let mut v: Vec<u16> = d.to_string_lossy().encode_utf16().collect();
+            v.push(0);
+            v
+        });
+        let dir_ptr = dir_wide
+            .as_ref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or(PCWSTR::null());
+
         let res = ShellExecuteW(
             HWND::default(),
             PCWSTR(op.as_ptr()),
             PCWSTR(file.as_ptr()),
             PCWSTR::null(),
-            PCWSTR::null(),
+            dir_ptr,
             SW_SHOWNORMAL,
         );
-        if (res.0 as isize) <= 32 {
-            crate::log::warn(format!("启动外部目标失败：{t} (code={})", res.0 as isize));
-        }
+        (res.0 as isize) > 32
     }
 }
 
@@ -2642,4 +3769,65 @@ fn read_recent_sanitized_log_lines(path: &Path, max_bytes: u64, max_lines: usize
         .collect();
     let skip = all.len().saturating_sub(max_lines);
     all.into_iter().skip(skip).collect()
+}
+
+fn query_self_working_set_mb() -> Option<u64> {
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let mut pmc = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        if K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut pmc,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .as_bool()
+        {
+            Some((pmc.WorkingSetSize as u64) / (1024 * 1024))
+        } else {
+            None
+        }
+    }
+}
+
+fn normalize_notification_category(category: &str) -> String {
+    let raw = category.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "" => "default".to_string(),
+        "plugin.shortcuts" => "shortcuts".to_string(),
+        "plugin.reminders" => "reminder".to_string(),
+        "plugin.filedrop" => "filedrop".to_string(),
+        "plugin.clipboard" => "clipboard".to_string(),
+        "plugin.music" => "music".to_string(),
+        _ => raw,
+    }
+}
+
+fn resolve_notification_category_label(category: &str, custom_label: Option<&str>) -> String {
+    if let Some(lbl) = custom_label {
+        let trimmed = lbl.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    match category {
+        "shortcuts" | "plugin.shortcuts" => "快捷开关",
+        "focus" => "专注计时",
+        "reminder" | "plugin.reminders" => "提醒事项",
+        "filedrop" | "plugin.filedrop" => "局域网快传",
+        "clipboard" | "plugin.clipboard" => "剪切板",
+        "music" | "plugin.music" => "正在播放",
+        "weather" => "天气",
+        "clock" => "时钟",
+        "calendar" => "日历",
+        "sysmon" => "系统占用",
+        "battery" => "电量",
+        "notes" => "随手记",
+        "system" => "系统通知",
+        _ => "通知提醒",
+    }
+    .to_string()
 }

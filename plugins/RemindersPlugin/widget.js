@@ -104,11 +104,16 @@ export function mount(el, ctx) {
 
   root.querySelector(".rm-add-btn").addEventListener("click", e => {
     e.stopPropagation();
+    if (ctx.isEditing?.()) return;
     addItem();
   });
 
+  inTxt.addEventListener("click", e => e.stopPropagation());
+  inTime.addEventListener("click", e => e.stopPropagation());
+
   inTxt.addEventListener("keydown", e => {
     e.stopPropagation();
+    if (ctx.isEditing?.()) return;
     if (e.key === "Enter") addItem();
   });
 

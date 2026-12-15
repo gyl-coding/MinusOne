@@ -1,0 +1,13 @@
+{
+  "id": "plugin.focus",
+  "name": "专注计时",
+  "description": "交互式番茄专注计时器（左键开始/暂停，右键重置），支持多轮循环与到期通知",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://github.com/gyl-coding/MinusOne",
+  "defaultSize": "Small",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

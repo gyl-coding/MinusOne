@@ -43,23 +43,21 @@
 - **禁止打包苹果版权资源**：严禁将 `SF Pro`、`PingFang` 等字体文件或苹果官方图标打包进项目。
 - **命名与文案中性化**：代码、界面文案、商店描述中不使用 `macOS`、`Apple`、`iOS` 等商标词；字体使用 Windows 原生 `Segoe UI Variable` / `Microsoft YaHei UI` 或免费商用开源字体（如 `Inter`、`MiSans`）。
 
-### 2.5 调试日志
-- 统一走 `MinusOne.Services.Log`，**不要直接用 `File.AppendAllText` 写日志**。
-- 位置：优先 `<安装目录>\MinusOne.log`；安装目录不可写（MSIX `WindowsApps` / Program Files）时自动回退到 `IStorageService.DataDirectory`。
+### 2.5 错误与异常日志规范（强制只记异常与风险，严禁流水账）
+- 统一走 `crate::log`（仅开放 `warn` / `error`，**严禁恢复或新增 `info` 流水账接口**），不要直接手写文件追加日志。
+- **按需懒落盘（正常无异常 = 0 写入）**：`log::initialize()` 仅解析可写路径，不提前写入启动横幅；仅当进程首次触发 `WARN` / `ERROR` 时才自动前置写入版本与 PID 会话头并落盘。
+- 位置：优先 `<安装目录>\MinusOne.log`；安装目录不可写（MSIX `WindowsApps` / Program Files）时自动回退到 `StorageService.data_directory()` 或 `%LOCALAPPDATA%\MinusOne\`。
 - 体积：单文件硬上限 **3MB**。超限时丢弃前半段、保留最近约 1.5MB（对齐行首，不会切断 UTF-8 字符），磁盘占用恒定不超过 3MB，不产生 `.1/.old` 备份文件。
 - 任何写入异常都静默丢弃，日志**绝不允许影响主流程**；同理，日志只用于排障，不得作为业务状态来源。
-- 已接入（面向排障，不是流水账）：
-  - 启动/退出、PID、命令行参数、安装目录与数据目录
-  - **单实例拦截**（第二个进程也会写日志 —— 否则"点了没反应"完全无从查起）与唤醒失败原因
-  - 插件发现：总数、清单解析失败、缺 `id`、`webEntry` 文件缺失
-  - 授权加载结果与失败原因、激活成功/失败
-  - WebView2 初始化失败、壁纸目录挂载失败、启动外部目标失败
-  - `OnWebMessageReceived` 处理失败（"某功能点了没反应"的常见根因）
-  - 三处全局异常兜底：UI 线程 / 应用域 / 未观察任务
-- **WebUI 侧异常也要落日志**：`app.js` 的 `window.onerror` 与 `unhandledrejection` 通过
-  `postHost({type:"clientError"})` 回传，C# 侧 `LogClientError()` 统一写入；插件 `import()` 失败也会带上插件 id 上报。
-  上报做去重（同一条 5 秒内只报一次）并限制总条数（50），避免报错刷屏把日志撑爆。
-- 托盘菜单「打开日志文件」直接在资源管理器中定位该文件，便于让用户导出。
+- **严格准入范围（仅以下六类场景才允许写日志，严禁记录正常启动目录、握手、心跳、菜单点击、常规开关操作等正常流程）**：
+  1. **异常与崩溃**：Rust 全局 Panic 钩子、WebUI `window.onerror` / `unhandledrejection` / 插件 `import()` 与 `mount()` 异常（经 `clientError` 回传，5 秒同错去重、单会话上限 50 条）。
+  2. **功能错误**：Tauri / WebView2 启动或悬浮窗创建失败、单实例互斥量创建失败、授权文件或配置 JSON 原子落盘失败。
+  3. **警告与安全拦截**：插件清单解析失败 / 缺 `id` / 缺 `webEntry` / 零插件发现、授权校验或激活失败、系统通知接管权限被拒或不可用、受限脚本启动拦截与外部目标启动失败。
+  4. **资源报警**：下发 WebUI 消息体积超过 `256 KB`、主进程物理工作集内存异常飙升（如 `≥ 250 MB`，需按 10 分钟冷却期节流）。
+  5. **卡顿与超时兜底**：遥测推送耗时 `> 1500ms`、单阶段采样耗时 `> 800ms`、首屏 `firstPaint` 超时（`2500ms`）兜底、全屏浮层预唤醒超时（`600ms`）兜底。
+  6. **各种可能导致异常问题的风险点**：单实例唤醒事件创建或唤醒失败、系统时间回拨检测、WebUI `eval` 下发失败、剪贴板监听注册失败、局域网快传端口绑定失败或默认端口冲突回退。
+- **高频检测点必须去重或冷却节流**，禁止在循环或事件风暴中重复刷屏。
+- 托盘菜单「打开日志文件」直接在资源管理器中定位该文件（若尚未产生异常文件则按需生成空文件后定位），便于用户导出。
 - `MinusOne.log*` 已在 `.gitignore` 中，`pack.ps1` 打包前也会从产物里删除。
 
 ---
@@ -109,7 +107,14 @@
      - `ctx.instance`：当前组件实例（含 `id`、`size`）；
      - `ctx.getPluginConfig()` / `ctx.savePluginConfig(data)`：读写本插件专属独立配置文件 **`<安装目录>\Data\Plugins\<pluginId>\config.json`**；
      - `ctx.readCache(key)` / `ctx.writeCache(key, text)`：异步读写本插件专属缓存目录 **`<安装目录>\Data\Plugins\<pluginId>\cache\<key>`**；
-     - `ctx.notify({ title, body, category })`：调用项目全局通用通知窗口弹出右上角/右下角通知（自动受全局通知开关、停留时长与隐私详情开关管控）；
+     - `ctx.notify({ title, body, category, categoryLabel, appIcon?, appId? })`：调用项目全局通用通知系统弹出通知（自动复用同一套卡片模板与抽出窗口悬浮层能力，统一受全局通知开关、停留时长与隐私详情开关管控）。**凡需发送通知的插件、内置组件与系统接管服务，统一按「通知五要素」注入数据**：
+       1. **分类（`category` / `categoryLabel`）**：来源组件名或系统应用名（插件默认由宿主按 `plugin.json` 的 `id`/`name` 注入，系统通知自动填入来源应用名，严禁归类到无关分组）；
+       2. **标题（`title`）**：组件内具体动作/功能名或通知子标题（如 `清理内存`、`专注 25 分钟`、`待办提醒`、`收到文件`；单行系统通知无独立标题时可留空避免与应用名重复）；
+       3. **正文（`body`）**：通知的具体结果消息（单行展示，超长严格 `...` 省略，绝不撑宽卡片）；
+       4. **图标（`appIcon`，可选）**：来源进程/应用的 PNG DataURL 图标（系统通知自动提取，缺省自动回退至 `category` 内置矢量图标）；
+       5. **关联进程 / 目标（`appId`，可选）**：点击通知时用于唤醒或打开的关联进程/应用标识（系统通知自动绑定 AUMID / 可执行路径并在点击后清理系统残留通知）。
+       - 示例：`快捷开关 › 清理内存 › 释放 585 MB 内存，系统运行更加流畅`。
+       - 视觉层级：字体大小由大到小严格为 **分类 (`13.5px`) → 标题 (`12.5px`) → 正文 (`11.5px`)**，且分类与标题必须使用主文本色（`var(--text)`），严禁置灰；卡片宽度、圆角（`var(--r-widget)`）与毛玻璃材质在窗口内与独立悬浮层中均与现有小组件保持 100% 一致。
      - `ctx.getTelemetry()` / `ctx.getPhotos()`：只读获取宿主已采集的系统遥测或相册列表；
      - `ctx.launch(target)`：由用户点击触发打开受控外部程序、路径或 URL；
      - `ctx.mediaControl(action, extra)`：系统媒体播放与音源会话切换控制。
@@ -285,7 +290,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 
 - **组件内文排版**：标题 11~12px + 次要色，正文 12px，辅助信息 9~10px；组件内边距 12~16；`1×1` 卡片可用高度约 120 DIP，任何内容不得溢出卡片圆角。
 - **视觉基准**：所有尺寸/字号/圆角/配色以 `design/index.html` 为唯一来源（面板 28、卡片 22、时钟 40、天气温度 46、系统环 46、电量环 74、专注环 82 + 3px 描边、日历 12.5/10.5/8.5/9.5）。改样式前先对照该文件，不要凭手感调。
-- **默认桌面布局**（11 卡，3 列）与设计稿一致：时钟 → 天气 → 系统占用 → 日历 → 正在播放 → 电量 → 回忆 → 专注计时 → 快捷开关 → 提醒事项 → 备忘录（后四个为插件）。**新增/删除组件只需改 `AppSettings.CreateDefault()`**；已有用户的 `settings.json` 不会被覆盖。
+- **默认桌面布局**（6 卡，2 列）：第 1 行「时钟-细 + 快捷开关-细」，第 2 行「天气-中」，第 3 行「日历-中」，第 4 行「正在播放-中」，第 5 行「系统占用-中」，其余组件默认不激活（留在编辑模式组件库中）。**新增/删除默认组件只需改 `AppSettings::default_widgets()`**；已有用户的 `settings.json` 不会被覆盖（旧版内置组件 `typeId` 会自动迁移至 `plugin.*`）。
 
 ---
 
@@ -295,21 +300,28 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 ├── AGENT.md                              # 本规范文档
 ├── README.md                             # 面向用户的产品与安装说明
 ├── design\                               # 视觉设计稿（preview.png / index.html）
-├── webui\                                # 完整保留的 WebUI 渲染层（index.html / styles.css / app.js / builtins.js / assets）
+├── webui\                                # 完整保留的 WebUI 渲染层（index.html / styles.css / app.js / ntf-template.js / notify.html / assets）
 ├── packaging\
 │   ├── Package.appxmanifest.template     # MSIX 商店打包清单模板
 │   ├── SetupStub.cs                      # 免运行库图形化一键安装向导
 │   ├── pack.ps1                          # 一键编译与打包
 │   ├── publish-release.ps1               # 双仓代码与发行版同步发布
 │   └── sign-license.ps1                  # 激活码签发（私钥不入库）
-├── plugins\                              # 独立 Web 小组件插件源码目录（按需加载，零 DLL）
+├── plugins\                              # 全部 14 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
+│   ├── BatteryPlugin\                    # 电量（本机电源 + 蓝牙外设）
+│   ├── CalendarPlugin\                   # 日历（农历/节气/休班/.ics 订阅）
 │   ├── ClipboardPlugin\                  # 剪贴板历史
+│   ├── ClockPlugin\                      # 时钟（数字/表盘/世界时钟/秒表）
 │   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）
+│   ├── FocusPlugin\                      # 专注计时（番茄钟 + 到期通知）
 │   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话 + 同步歌词）
+│   ├── NotesPlugin\                      # 随手记（桌面便签）
 │   ├── PhotosPlugin\                     # 回忆相册（缩略图缓存）
 │   ├── QuickLinksPlugin\                 # 快捷启动
 │   ├── RemindersPlugin\                  # 提醒事项
-│   └── ShortcutsPlugin\                  # 快捷开关（系统音量/Wi-Fi/蓝牙/防休眠/内存清理等）
+│   ├── ShortcutsPlugin\                  # 快捷开关（系统音量/Wi-Fi/蓝牙/防休眠/内存清理等）
+│   ├── SysMonPlugin\                     # 系统占用（CPU/GPU/内存/磁盘/网速）
+│   └── WeatherPlugin\                    # 天气（实时天气 + 逐时/5 日预报 + 搜城）
 └── src-tauri\                            # Rust + Tauri v2 原生桌面宿主
     ├── Cargo.toml                        # MinusOne 主程序 + license-signer 离线签发工具
     ├── tauri.conf.json                   # Tauri 配置（frontendDist = "../webui"）

@@ -22,20 +22,24 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, GetAsyncKeyState, SetFocus, KEYEVENTF_KEYUP, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorInfo, GetCursorPos,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    SystemParametersInfoW, CURSORINFO, CURSOR_SHOWING, GWL_EXSTYLE, GWLP_HWNDPARENT, HWND_BOTTOM,
-    HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETDESKWALLPAPER, SPI_GETWORKAREA, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    BringWindowToTop, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorInfo,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsChild, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, CURSORINFO, CURSOR_SHOWING,
+    GWL_EXSTYLE, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETDESKWALLPAPER,
+    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 #[repr(C)]
@@ -89,6 +93,7 @@ pub struct ScreenMetricsDip {
     pub work_right_dip: f64,
     pub work_bottom_dip: f64,
     pub screen_right_px: i32,
+    pub screen_bottom_px: i32,
     pub work_top_px: i32,
     pub work_bottom_px: i32,
 }
@@ -99,6 +104,41 @@ impl ScreenMetricsDip {
     }
     pub fn work_height_dip(&self) -> f64 {
         (self.work_bottom_dip - self.work_top_dip).max(480.0)
+    }
+    /// Effective vertical band `(top_dip, bottom_dip)` for the sidebar panel, accounting for
+    /// auto-hidden horizontal Windows taskbars (`Shell_TrayWnd`) where `rcWork` equals `rcMonitor`.
+    pub fn panel_vertical_band_dip(&self) -> (f64, f64) {
+        let mut top_band = self.work_top_dip;
+        let mut bottom_band = self.work_bottom_dip;
+        let bottom_reserved = self.screen_h_dip - bottom_band;
+        let top_reserved = top_band;
+
+        if bottom_reserved < 20.0 && top_reserved < 20.0 {
+            unsafe {
+                let cls: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+                if let Ok(tray) = FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) {
+                    if !tray.0.is_null() {
+                        let mut tr = RECT::default();
+                        if GetWindowRect(tray, &mut tr).is_ok() {
+                            let tw = tr.right - tr.left;
+                            let th = tr.bottom - tr.top;
+                            if tw > th * 2 && th > 0 {
+                                let tray_h_dip = ((th as f64) / self.scale_y).clamp(36.0, 60.0);
+                                let near_top_px = (120.0 * self.scale_y).round() as i32;
+                                if tr.bottom <= near_top_px && tr.top <= 8 {
+                                    top_band = top_band.max(tray_h_dip);
+                                } else {
+                                    bottom_band = bottom_band.min(self.screen_h_dip - tray_h_dip);
+                                }
+                            } else {
+                                bottom_band = bottom_band.min(self.screen_h_dip - 48.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (top_band, bottom_band)
     }
 }
 
@@ -136,6 +176,7 @@ pub fn primary_screen_metrics() -> ScreenMetricsDip {
                 work_right_dip: (mi.rcWork.right as f64) / scale_x,
                 work_bottom_dip: (mi.rcWork.bottom as f64) / scale_y,
                 screen_right_px: mi.rcMonitor.right,
+                screen_bottom_px: mi.rcMonitor.bottom,
                 work_top_px: mi.rcWork.top,
                 work_bottom_px: mi.rcWork.bottom,
             }
@@ -167,6 +208,7 @@ pub fn primary_screen_metrics() -> ScreenMetricsDip {
                 work_right_dip: (wr as f64) / scale_x,
                 work_bottom_dip: (wb as f64) / scale_y,
                 screen_right_px: wr,
+                screen_bottom_px: wb + 40,
                 work_top_px: work.top,
                 work_bottom_px: wb,
             }
@@ -348,7 +390,38 @@ pub fn is_window_foreground(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         return false;
     }
-    unsafe { GetForegroundWindow() == hwnd }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        if fg == hwnd || IsChild(hwnd, fg).as_bool() {
+            return true;
+        }
+        // WebView2 popup menus / <input type="time"> flyouts may create an owned or same-tree window
+        let owner = HWND(GetWindowLongPtrW(fg, GWLP_HWNDPARENT) as *mut c_void);
+        if owner == hwnd {
+            return true;
+        }
+        let mut fg_pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == std::process::id() {
+            let cls = get_class_name(fg);
+            if cls != "MinusOneEdgeTriggerWnd" && cls != "MinusOneNotifyBannerWnd" {
+                let mut title_buf = [0u16; 64];
+                let tlen = GetWindowTextW(fg, &mut title_buf);
+                let title = if tlen > 0 {
+                    String::from_utf16_lossy(&title_buf[..tlen as usize])
+                } else {
+                    String::new()
+                };
+                if title != "MinusOneNotify" {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 pub fn activate_window(hwnd: HWND) {
@@ -356,7 +429,46 @@ pub fn activate_window(hwnd: HWND) {
         return;
     }
     unsafe {
+        let fg = GetForegroundWindow();
+        if fg == hwnd {
+            return;
+        }
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let attached = if fg_tid != 0 && fg_tid != cur_tid {
+            AttachThreadInput(cur_tid, fg_tid, true).as_bool()
+        } else {
+            false
+        };
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+
+        // Fallback if Windows Foreground Lock still kept an F11 fullscreen window in foreground
+        // (while a fullscreen window holds foreground, DWM renders it above all HWND_TOPMOST windows):
+        // emit an unassigned virtual key (0xFF) key-up to release foreground lock cleanly with zero side effects.
+        if GetForegroundWindow() != hwnd {
+            keybd_event(0xFF, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = BringWindowToTop(hwnd);
+        }
     }
 }
 
@@ -509,6 +621,34 @@ pub fn move_to_docked_topmost(hwnd: HWND, left_dip: f64, top_dip: f64, width_dip
     }
 }
 
+pub fn show_notify_overlay_topmost(
+    hwnd: HWND,
+    left_dip: f64,
+    top_dip: f64,
+    width_dip: f64,
+    height_dip: f64,
+) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let m = primary_screen_metrics();
+    let x_px = (left_dip * m.scale_x).round() as i32;
+    let y_px = (top_dip * m.scale_y).round() as i32;
+    let w_px = ((width_dip * m.scale_x).round() as i32).max(64);
+    let h_px = ((height_dip * m.scale_y).round() as i32).max(64);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x_px,
+            y_px,
+            w_px,
+            h_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
 pub fn move_to_docked_desktop_bottom(
     hwnd: HWND,
     left_dip: f64,
@@ -525,8 +665,9 @@ pub fn move_to_docked_desktop_bottom(
     let w_px = ((width_dip * m.scale_x).round() as i32).max(64);
     let h_px = ((height_dip * m.scale_y).round() as i32).max(64);
     unsafe {
-        // 必须先以 HWND_NOTOPMOST 清除 WS_EX_TOPMOST 位，再挂接 Progman 并压入 HWND_BOTTOM，
-        // 否则已被置顶过的窗口无法退出 Topmost Z 序带，会一直盖在普通窗口上方。
+        // 先解除旧 owner，再以 HWND_NOTOPMOST 清除 WS_EX_TOPMOST 位，随后挂接 Progman 并压入 HWND_BOTTOM，
+        // 避免已被置顶或被 SetForegroundWindow 激活过的窗口残留于普通/全屏应用窗口上方。
+        let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
         let _ = SetWindowPos(
             hwnd,
             HWND_NOTOPMOST,
@@ -546,6 +687,26 @@ pub fn move_to_docked_desktop_bottom(
             h_px,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+    }
+}
+
+pub fn reassert_desktop_bottom(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        set_desktop_owner(hwnd, true);
+        send_to_desktop_bottom(hwnd);
     }
 }
 
@@ -639,12 +800,16 @@ const NON_GAME_PROCESSES: &[&str] = &[
     "antigravity", "workbuddy-app", "code", "cursor", "windsurf", "devenv", "rider64", "idea64",
     "pycharm64", "webstorm64", "clion64", "goland64", "rustrover64", "studio64",
     "windowsterminal", "powershell", "pwsh", "cmd", "termius",
-    "vlc", "potplayermini64", "mpv", "capcut", "obs64",
-    "wps", "winword", "excel", "powerpnt", "typora", "obsidian", "notion", "xmind",
-    "photoshop", "illustrator", "afterfx", "premiere",
+    "vlc", "potplayermini64", "potplayer", "mpv", "capcut", "obs64",
+    "sodamusic", "cloudmusic", "qqmusic", "kugou", "kuwo", "spotify", "lx-music-desktop", "musicbee", "foobar2000",
+    "bilibili", "douyin", "baidunetdisk", "quark", "thunder",
+    "wps", "wpp", "et", "winword", "excel", "powerpnt", "onenote", "acrobat", "sumatrapdf", "foxitreader",
+    "typora", "obsidian", "notion", "xmind",
+    "photoshop", "illustrator", "afterfx", "premiere", "honeyview", "bandiview", "snipaste", "pixpin",
     "hbuilderx", "apifox", "postman", "navicat", "datagrip64",
     "mstsc", "todesk", "sunloginclient",
-    "wechat", "weixin", "qq", "tim", "dingtalk", "feishu", "lark", "telegram", "slack", "discord",
+    "wechat", "weixin", "wechatappex", "qq", "tim", "dingtalk", "feishu", "lark", "wemeetapp", "zoom", "teams",
+    "telegram", "slack", "discord",
     "minusone",
 ];
 
@@ -660,9 +825,14 @@ const DESKTOP_UI_CLASS_PREFIXES: &[&str] = &[
     "SunAwtFrame",
     "HwndWrapper[",
     "WinUIDesktopWin32WindowClass",
+    "Qt5",
+    "Qt6",
+    "WRY",
+    "Tauri",
     "XLMAIN",
     "OpusApp",
     "PPTFrameClass",
+    "screenClass",
 ];
 
 const KNOWN_GAME_WINDOW_CLASSES: &[&str] = &[

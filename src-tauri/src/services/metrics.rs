@@ -24,38 +24,56 @@ use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTAT
 use windows::Win32::System::Threading::GetSystemTimes;
 
 const DRIVE_FIXED: u32 = 3;
+const PDH_MORE_DATA_CODE: u32 = 0x8000_07D2;
 
 struct PdhState {
-    query: isize,
+    gpu_query: isize,
     gpu_counter: isize,
+    gpu_primed: bool,
+
+    disk_query: isize,
     disk_read_counter: isize,
     disk_write_counter: isize,
+    disk_primed: bool,
+
+    thermal_query: isize,
     thermal_counter: isize,
+
     initialized: bool,
-    primed: bool,
+    last_collect: Option<Instant>,
 }
 
 impl Default for PdhState {
     fn default() -> Self {
         Self {
-            query: 0,
+            gpu_query: 0,
             gpu_counter: 0,
+            gpu_primed: false,
+            disk_query: 0,
             disk_read_counter: 0,
             disk_write_counter: 0,
+            disk_primed: false,
+            thermal_query: 0,
             thermal_counter: 0,
             initialized: false,
-            primed: false,
+            last_collect: None,
         }
     }
 }
 
 impl Drop for PdhState {
     fn drop(&mut self) {
-        if self.query != 0 {
-            unsafe {
-                let _ = PdhCloseQuery(self.query);
+        unsafe {
+            for q in [
+                &mut self.gpu_query,
+                &mut self.disk_query,
+                &mut self.thermal_query,
+            ] {
+                if *q != 0 {
+                    let _ = PdhCloseQuery(*q);
+                    *q = 0;
+                }
             }
-            self.query = 0;
         }
     }
 }
@@ -79,6 +97,8 @@ struct MetricsInner {
 
     last_disks_time: Option<Instant>,
     cached_disks: Vec<DiskUsageItem>,
+
+    last_full_sample: Option<(Instant, MetricsSnapshot)>,
 }
 
 pub struct SystemMetricsService {
@@ -97,44 +117,27 @@ impl SystemMetricsService {
             .name("m1-pdh-worker".to_string())
             .spawn(move || {
                 let mut pdh = PdhState::default();
-                let mut last_gpu_t: Option<Instant> = None;
                 while pdh_rx.recv().is_ok() {
                     ensure_pdh_initialized(&mut pdh);
-                    if pdh.query != 0 {
-                        let now = Instant::now();
-                        let need_gpu = last_gpu_t
-                            .map(|t| now.duration_since(t).as_secs_f64() >= 2.6)
+                    collect_pdh_once(&mut pdh, &aux_clone);
+
+                    // If newly initialized or waking after a long sleep (>6s), take a second
+                    // sample after 450ms so rate counters (GPU & Disk I/O) reflect current load immediately.
+                    let need_fast_prime = !pdh.gpu_primed
+                        || !pdh.disk_primed
+                        || pdh
+                            .last_collect
+                            .map(|t| t.elapsed() > Duration::from_secs(6))
                             .unwrap_or(true);
-                        unsafe {
-                            if PdhCollectQueryData(pdh.query) == 0 {
-                                if !pdh.primed {
-                                    pdh.primed = true;
-                                } else {
-                                    let mut snap = *aux_clone.lock();
-                                    if need_gpu && pdh.gpu_counter != 0 {
-                                        snap.gpu = read_gpu_utilization(pdh.gpu_counter);
-                                        last_gpu_t = Some(now);
-                                    }
-                                    if pdh.disk_read_counter != 0 {
-                                        snap.disk_read_bps =
-                                            read_single_pdh_double(pdh.disk_read_counter)
-                                                .unwrap_or(0.0);
-                                    }
-                                    if pdh.disk_write_counter != 0 {
-                                        snap.disk_write_bps =
-                                            read_single_pdh_double(pdh.disk_write_counter)
-                                                .unwrap_or(0.0);
-                                    }
-                                    if pdh.thermal_counter != 0 {
-                                        snap.thermal_c =
-                                            read_thermal_celsius(pdh.thermal_counter);
-                                    }
-                                    *aux_clone.lock() = snap;
-                                }
-                            }
-                        }
+                    pdh.last_collect = Some(Instant::now());
+
+                    if need_fast_prime {
+                        std::thread::sleep(Duration::from_millis(450));
+                        collect_pdh_once(&mut pdh, &aux_clone);
+                        pdh.last_collect = Some(Instant::now());
                     }
-                    std::thread::sleep(Duration::from_millis(2000));
+
+                    std::thread::sleep(Duration::from_millis(850));
                 }
             });
 
@@ -148,11 +151,12 @@ impl SystemMetricsService {
                 prev_tx: 0,
                 last_disks_time: None,
                 cached_disks: Vec::new(),
+                last_full_sample: None,
             }),
             aux_pdh,
             pdh_wake,
         };
-        // Prime baseline CPU & net counters so first open panel reading has valid delta
+        // Prime baseline CPU, network & PDH counters so first visible panel reading has valid deltas
         let _ = svc.sample();
         svc
     }
@@ -162,6 +166,25 @@ impl SystemMetricsService {
 
         let mut st = self.inner.lock();
         let now = Instant::now();
+
+        // Guard against rapid back-to-back sample() calls (<750ms apart, e.g. after mediaControl or firstPaint),
+        // which would otherwise observe 0 GetSystemTimes ticks / <0.1s network window and flash 0% CPU & 0 B/s.
+        if let Some((last_t, ref prev_snap)) = st.last_full_sample {
+            if now.duration_since(last_t) < Duration::from_millis(750) {
+                let aux = *self.aux_pdh.lock();
+                let (battery, is_charging, has_battery, battery_remaining_sec) = sample_battery();
+                let mut cloned = prev_snap.clone();
+                cloned.gpu = aux.gpu;
+                cloned.disk_read_bps = aux.disk_read_bps;
+                cloned.disk_write_bps = aux.disk_write_bps;
+                cloned.thermal_temp_c = aux.thermal_c;
+                cloned.battery = battery;
+                cloned.is_charging = is_charging;
+                cloned.has_battery = has_battery;
+                cloned.battery_remaining_sec = battery_remaining_sec;
+                return cloned;
+            }
+        }
 
         let cpu = sample_cpu(&mut st);
         let (ram, ram_used_gb, ram_total_gb) = sample_memory();
@@ -177,11 +200,9 @@ impl SystemMetricsService {
             st.last_disks_time = Some(now);
         }
         let disks = st.cached_disks.clone();
-        drop(st);
-
         let aux = *self.aux_pdh.lock();
 
-        MetricsSnapshot {
+        let snap = MetricsSnapshot {
             cpu,
             ram,
             ram_used_gb,
@@ -197,7 +218,34 @@ impl SystemMetricsService {
             is_charging,
             has_battery,
             battery_remaining_sec,
+        };
+        if st.prev_net_time.is_some() && (snap.cpu > 0.0 || st.last_full_sample.is_some()) {
+            st.last_full_sample = Some((now, snap.clone()));
         }
+        snap
+    }
+}
+
+pub fn is_wifi_interface_up() -> bool {
+    unsafe {
+        let mut table: *mut MIB_IF_TABLE2 = null_mut();
+        if GetIfTable2(&mut table).is_err() || table.is_null() {
+            return false;
+        }
+        let count = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+        let mut wifi_up = false;
+        for row in rows {
+            if row.OperStatus == IfOperStatusUp
+                && row.Type == IF_TYPE_IEEE80211
+                && (row.InterfaceAndOperStatusFlags._bitfield & 0x02) == 0
+            {
+                wifi_up = true;
+                break;
+            }
+        }
+        FreeMibTable(table as *const _);
+        wifi_up
     }
 }
 
@@ -209,22 +257,26 @@ pub fn is_wifi_connected() -> bool {
         }
         let count = (*table).NumEntries as usize;
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+        let mut hw_up = false;
         let mut wifi_up = false;
-        let mut any_up = false;
         for row in rows {
-            if row.OperStatus == IfOperStatusUp
-                && row.Type != IF_TYPE_SOFTWARE_LOOPBACK
-                && row.Type != IF_TYPE_TUNNEL
+            if row.OperStatus != IfOperStatusUp
+                || row.Type == IF_TYPE_SOFTWARE_LOOPBACK
+                || row.Type == IF_TYPE_TUNNEL
+                || (row.InterfaceAndOperStatusFlags._bitfield & 0x02) != 0
             {
-                any_up = true;
-                if row.Type == IF_TYPE_IEEE80211 {
-                    wifi_up = true;
-                    break;
-                }
+                continue;
+            }
+            if row.Type == IF_TYPE_IEEE80211 {
+                wifi_up = true;
+                break;
+            }
+            if (row.InterfaceAndOperStatusFlags._bitfield & 0x01) != 0 {
+                hw_up = true;
             }
         }
         FreeMibTable(table as *const _);
-        wifi_up || any_up
+        wifi_up || hw_up
     }
 }
 
@@ -291,9 +343,13 @@ fn sample_network(st: &mut MetricsInner, now: Instant) -> (f64, f64, bool) {
         }
         let count = (*table).NumEntries as usize;
         let rows: &[MIB_IF_ROW2] = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
-        let mut rx_total: u64 = 0;
-        let mut tx_total: u64 = 0;
+        let mut rx_hw: u64 = 0;
+        let mut tx_hw: u64 = 0;
+        let mut has_hw = false;
+        let mut rx_virt: u64 = 0;
+        let mut tx_virt: u64 = 0;
         let mut wifi_up = false;
+
         for row in rows {
             if row.OperStatus != IfOperStatusUp {
                 continue;
@@ -301,17 +357,33 @@ fn sample_network(st: &mut MetricsInner, now: Instant) -> (f64, f64, bool) {
             if row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL {
                 continue;
             }
-            if row.InterfaceAndOperStatusFlags._bitfield & 0x04 != 0 {
-                // FilterInterface
+            let flags = row.InterfaceAndOperStatusFlags._bitfield;
+            // Bit 1 (0x02) = FilterInterface (WFP / QoS / Npcap lightweight filters).
+            // NOTE: Bit 2 (0x04) is ConnectorPresent (true on all real Wi-Fi/Ethernet NICs) — must NOT skip 0x04!
+            if (flags & 0x02) != 0 {
                 continue;
             }
             if row.Type == IF_TYPE_IEEE80211 {
                 wifi_up = true;
             }
-            rx_total = rx_total.saturating_add(row.InOctets);
-            tx_total = tx_total.saturating_add(row.OutOctets);
+            // Bit 0 (0x01) = HardwareInterface. Prefer physical NICs so TUN/VPN virtual adapters
+            // (e.g. Clash Meta Tunnel / Wintun / Sing-box) do not double-count physical traffic.
+            if (flags & 0x01) != 0 {
+                has_hw = true;
+                rx_hw = rx_hw.saturating_add(row.InOctets);
+                tx_hw = tx_hw.saturating_add(row.OutOctets);
+            } else {
+                rx_virt = rx_virt.saturating_add(row.InOctets);
+                tx_virt = tx_virt.saturating_add(row.OutOctets);
+            }
         }
         FreeMibTable(table as *const _);
+
+        let (rx_total, tx_total) = if has_hw {
+            (rx_hw, tx_hw)
+        } else {
+            (rx_virt, tx_virt)
+        };
 
         let (down, up) = if let Some(prev_t) = st.prev_net_time {
             let dt = now.duration_since(prev_t).as_secs_f64();
@@ -414,17 +486,83 @@ fn ensure_pdh_initialized(pdh: &mut PdhState) {
     }
     pdh.initialized = true;
     unsafe {
-        let mut q: isize = 0;
-        if PdhOpenQueryW(PCWSTR::null(), 0, &mut q) != 0 || q == 0 {
-            return;
+        // Use separate PDH queries so an unsupported counter (e.g. Thermal Zone on laptops/desktops
+        // without ACPI thermal zones) never causes PdhCollectQueryData to fail for GPU or Disk I/O.
+        let mut gq: isize = 0;
+        if PdhOpenQueryW(PCWSTR::null(), 0, &mut gq) == 0 && gq != 0 {
+            let gc = add_pdh_counter(gq, "\\GPU Engine(*)\\Utilization Percentage");
+            if gc != 0 {
+                pdh.gpu_query = gq;
+                pdh.gpu_counter = gc;
+            } else {
+                let _ = PdhCloseQuery(gq);
+            }
         }
-        pdh.query = q;
-        pdh.gpu_counter = add_pdh_counter(q, "\\GPU Engine(*)\\Utilization Percentage");
-        pdh.disk_read_counter = add_pdh_counter(q, "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec");
-        pdh.disk_write_counter = add_pdh_counter(q, "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec");
-        pdh.thermal_counter = add_pdh_counter(q, "\\Thermal Zone Information(*)\\Temperature");
-        let _ = PdhCollectQueryData(q);
+
+        let mut dq: isize = 0;
+        if PdhOpenQueryW(PCWSTR::null(), 0, &mut dq) == 0 && dq != 0 {
+            let rc = add_pdh_counter(dq, "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec");
+            let wc = add_pdh_counter(dq, "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec");
+            if rc != 0 || wc != 0 {
+                pdh.disk_query = dq;
+                pdh.disk_read_counter = rc;
+                pdh.disk_write_counter = wc;
+            } else {
+                let _ = PdhCloseQuery(dq);
+            }
+        }
+
+        let mut tq: isize = 0;
+        if PdhOpenQueryW(PCWSTR::null(), 0, &mut tq) == 0 && tq != 0 {
+            let tc = add_pdh_counter(tq, "\\Thermal Zone Information(*)\\Temperature");
+            if tc != 0 {
+                pdh.thermal_query = tq;
+                pdh.thermal_counter = tc;
+            } else {
+                let _ = PdhCloseQuery(tq);
+            }
+        }
     }
+}
+
+fn collect_pdh_once(pdh: &mut PdhState, aux_out: &Mutex<AuxPdhSnapshot>) {
+    let mut snap = *aux_out.lock();
+    unsafe {
+        if pdh.gpu_query != 0 && pdh.gpu_counter != 0 && PdhCollectQueryData(pdh.gpu_query) == 0 {
+            if !pdh.gpu_primed {
+                pdh.gpu_primed = true;
+            } else if let Some(g) = read_gpu_utilization(pdh.gpu_counter) {
+                snap.gpu = g;
+            }
+        }
+
+        if pdh.disk_query != 0 && PdhCollectQueryData(pdh.disk_query) == 0 {
+            if !pdh.disk_primed {
+                pdh.disk_primed = true;
+            } else {
+                if pdh.disk_read_counter != 0 {
+                    if let Some(r) = read_single_pdh_double(pdh.disk_read_counter) {
+                        snap.disk_read_bps = r;
+                    }
+                }
+                if pdh.disk_write_counter != 0 {
+                    if let Some(w) = read_single_pdh_double(pdh.disk_write_counter) {
+                        snap.disk_write_bps = w;
+                    }
+                }
+            }
+        }
+
+        if pdh.thermal_query != 0
+            && pdh.thermal_counter != 0
+            && PdhCollectQueryData(pdh.thermal_query) == 0
+        {
+            if let Some(t) = read_thermal_celsius(pdh.thermal_counter) {
+                snap.thermal_c = Some(t);
+            }
+        }
+    }
+    *aux_out.lock() = snap;
 }
 
 unsafe fn add_pdh_counter(query: isize, path: &str) -> isize {
@@ -441,7 +579,9 @@ unsafe fn add_pdh_counter(query: isize, path: &str) -> isize {
 unsafe fn read_single_pdh_double(counter: isize) -> Option<f64> {
     let mut ty: u32 = 0;
     let mut val = PDH_FMT_COUNTERVALUE::default();
-    if PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, Some(&mut ty), &mut val) == 0 {
+    if PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, Some(&mut ty), &mut val) == 0
+        && val.CStatus <= 1
+    {
         let v = val.Anonymous.doubleValue;
         if v.is_finite() && v >= 0.0 {
             return Some(v);
@@ -450,36 +590,54 @@ unsafe fn read_single_pdh_double(counter: isize) -> Option<f64> {
     None
 }
 
-unsafe fn read_gpu_utilization(counter: isize) -> f64 {
+unsafe fn query_pdh_counter_array(counter: isize) -> Option<(Vec<u8>, usize)> {
     let mut buf_size: u32 = 0;
     let mut count: u32 = 0;
-    let _ = PdhGetFormattedCounterArrayW(
-        counter,
-        PDH_FMT_DOUBLE,
-        &mut buf_size,
-        &mut count,
-        None,
-    );
-    if buf_size == 0 || count == 0 {
-        return 0.0;
-    }
-    let mut buf = vec![0u8; buf_size as usize];
-    let items_ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-    if PdhGetFormattedCounterArrayW(
-        counter,
-        PDH_FMT_DOUBLE,
-        &mut buf_size,
-        &mut count,
-        Some(items_ptr),
-    ) != 0
-    {
-        return 0.0;
+    let st = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut buf_size, &mut count, None);
+    if (st != PDH_MORE_DATA_CODE && st != 0) || buf_size == 0 {
+        return None;
     }
 
-    let items = std::slice::from_raw_parts(items_ptr, count as usize);
+    // Add headroom in case new GPU engine instances spawn between sizing and reading
+    let mut alloc_bytes = (buf_size as usize) + 32 * std::mem::size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    for _ in 0..2 {
+        let mut cap_u32 = alloc_bytes as u32;
+        let mut item_count: u32 = 0;
+        let mut buf = vec![0u8; alloc_bytes];
+        let items_ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        let res = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &mut cap_u32,
+            &mut item_count,
+            Some(items_ptr),
+        );
+        if res == 0 {
+            return Some((buf, item_count as usize));
+        }
+        if res == PDH_MORE_DATA_CODE && cap_u32 as usize > alloc_bytes {
+            alloc_bytes = (cap_u32 as usize) + 4096;
+            continue;
+        }
+        break;
+    }
+    None
+}
+
+unsafe fn read_gpu_utilization(counter: isize) -> Option<f64> {
+    let (buf, count) = query_pdh_counter_array(counter)?;
+    if count == 0 {
+        return Some(0.0);
+    }
+    let items_ptr = buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
+    let items = std::slice::from_raw_parts(items_ptr, count);
     let (mut b_3d, mut b_vid, mut b_copy, mut b_comp, mut b_other) = (0.0, 0.0, 0.0, 0.0, 0.0);
 
     for item in items {
+        // PDH_CSTATUS_VALID_DATA (0) or PDH_CSTATUS_NEW_DATA (1)
+        if item.FmtValue.CStatus > 1 {
+            continue;
+        }
         let v = item.FmtValue.Anonymous.doubleValue;
         if !v.is_finite() || v <= 0.0 {
             continue;
@@ -509,38 +667,21 @@ unsafe fn read_gpu_utilization(counter: isize) -> f64 {
     }
 
     let max_b = b_3d.max(b_vid).max(b_copy).max(b_comp).max(b_other);
-    ((max_b.clamp(0.0, 100.0)) * 10.0).round() / 10.0
+    Some(((max_b.clamp(0.0, 100.0)) * 10.0).round() / 10.0)
 }
 
 unsafe fn read_thermal_celsius(counter: isize) -> Option<i32> {
-    let mut buf_size: u32 = 0;
-    let mut count: u32 = 0;
-    let _ = PdhGetFormattedCounterArrayW(
-        counter,
-        PDH_FMT_DOUBLE,
-        &mut buf_size,
-        &mut count,
-        None,
-    );
-    if buf_size == 0 || count == 0 {
+    let (buf, count) = query_pdh_counter_array(counter)?;
+    if count == 0 {
         return None;
     }
-    let mut buf = vec![0u8; buf_size as usize];
-    let items_ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-    if PdhGetFormattedCounterArrayW(
-        counter,
-        PDH_FMT_DOUBLE,
-        &mut buf_size,
-        &mut count,
-        Some(items_ptr),
-    ) != 0
-    {
-        return None;
-    }
-
-    let items = std::slice::from_raw_parts(items_ptr, count as usize);
+    let items_ptr = buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
+    let items = std::slice::from_raw_parts(items_ptr, count);
     let mut best: Option<i32> = None;
     for item in items {
+        if item.FmtValue.CStatus > 1 {
+            continue;
+        }
         let mut v = item.FmtValue.Anonymous.doubleValue;
         if !v.is_finite() || v <= 0.0 {
             continue;

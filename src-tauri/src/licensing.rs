@@ -534,6 +534,10 @@ impl LicenseService {
         let effective_now = if record.last_seen_utc > 0
             && now_sec < record.last_seen_utc - CLOCK_ROLLBACK_TOLERANCE_SECONDS
         {
+            crate::log::warn(format!(
+                "检测到系统时间回拨（当前 {} < 上次记录 {}），已按记录时间校验授权",
+                now_sec, record.last_seen_utc
+            ));
             record.last_seen_utc
         } else {
             now_sec
@@ -559,11 +563,6 @@ impl LicenseService {
         }
 
         let status = build_status(&payload, &res.normalized_code, record.activated_at_utc, None);
-        crate::log::info(format!(
-            "授权加载成功：{}（SN: {}）",
-            status.plan_name,
-            status.serial.as_deref().unwrap_or("-")
-        ));
         *self.current.write() = status;
     }
 
@@ -605,11 +604,6 @@ impl LicenseService {
             now_sec,
             Some(res.message.clone()),
         );
-        crate::log::info(format!(
-            "激活成功：SN={} Pro={}",
-            payload.serial_text(),
-            payload.is_pro()
-        ));
         *self.current.write() = status.clone();
         (true, res.message, status)
     }

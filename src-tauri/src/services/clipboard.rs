@@ -72,8 +72,13 @@ impl ClipboardHistoryService {
             return;
         }
         unsafe {
-            if AddClipboardFormatListener(hwnd).is_ok() {
-                self.inner.lock().attached_hwnd = hwnd.0 as isize;
+            match AddClipboardFormatListener(hwnd) {
+                Ok(()) => {
+                    self.inner.lock().attached_hwnd = hwnd.0 as isize;
+                }
+                Err(e) => {
+                    crate::log::warn(format!("剪贴板监听器注册失败：{e}"));
+                }
             }
         }
     }
@@ -108,17 +113,23 @@ impl ClipboardHistoryService {
             if seq == st.last_seq {
                 return None;
             }
-            st.last_seq = seq;
             if let Some(until) = st.suppress_until {
                 if Instant::now() < until {
+                    st.last_seq = seq;
                     return None;
                 }
                 st.suppress_until = None;
             }
         }
 
-        let captured = self.capture_from_os_clipboard()?;
+        let (captured_opt, opened_ok) = self.capture_from_os_clipboard();
+        if !opened_ok {
+            // Clipboard remained locked after retries; keep last_seq unchanged so next check can capture it.
+            return None;
+        }
         let mut st = self.inner.lock();
+        st.last_seq = seq;
+        let captured = captured_opt?;
 
         let mut inherited_pin = false;
         if captured.kind == "text" {
@@ -211,9 +222,12 @@ impl ClipboardHistoryService {
     }
 
     pub fn copy_item_to_system_clipboard(&self, id: &str) -> bool {
-        let item = {
+        let (item, owner) = {
             let st = self.inner.lock();
-            st.items.iter().find(|i| i.id == id).cloned()
+            (
+                st.items.iter().find(|i| i.id == id).cloned(),
+                HWND(st.attached_hwnd as *mut _),
+            )
         };
         let Some(it) = item else {
             return false;
@@ -221,7 +235,7 @@ impl ClipboardHistoryService {
 
         self.suppress_next_capture(800);
         match it.kind.as_str() {
-            "text" => set_clipboard_unicode_text(&it.text),
+            "text" => set_clipboard_unicode_text(owner, &it.text),
             "files" => {
                 let existing: Vec<String> = it
                     .files
@@ -230,17 +244,17 @@ impl ClipboardHistoryService {
                     .into_iter()
                     .filter(|p| PathBuf::from(p).exists())
                     .collect();
-                if !existing.is_empty() && set_clipboard_file_drop_list(&existing) {
+                if !existing.is_empty() && set_clipboard_file_drop_list(owner, &existing) {
                     true
                 } else {
-                    set_clipboard_unicode_text(&it.text)
+                    set_clipboard_unicode_text(owner, &it.text)
                 }
             }
             "image" => {
                 if let Some(cf) = &it.cache_file {
                     let path = self.storage.get_plugin_cache_directory(SCOPE_ID).join(cf);
                     if let Ok(img) = image::open(&path) {
-                        return set_clipboard_dib_image(&img.to_rgba8());
+                        return set_clipboard_dib_image(owner, &img.to_rgba8());
                     }
                 }
                 false
@@ -250,8 +264,9 @@ impl ClipboardHistoryService {
     }
 
     pub fn copy_plain_text_suppressed(&self, text: &str, suppress_ms: u64) -> bool {
+        let owner = HWND(self.inner.lock().attached_hwnd as *mut _);
         self.suppress_next_capture(suppress_ms);
-        set_clipboard_unicode_text(text)
+        set_clipboard_unicode_text(owner, text)
     }
 
     fn persist(&self, items: &[ClipboardRecordItem]) {
@@ -268,14 +283,15 @@ impl ClipboardHistoryService {
         }
     }
 
-    fn capture_from_os_clipboard(&self) -> Option<ClipboardRecordItem> {
+    /// Returns `(captured_item, opened_clipboard_ok)`.
+    fn capture_from_os_clipboard(&self) -> (Option<ClipboardRecordItem>, bool) {
         let now_ms = Utc::now().timestamp_millis();
         let rand_hex = format!("{:04x}", (now_ms as u32) ^ std::process::id());
         let id = format!("cb_{now_ms}_{rand_hex}");
 
         unsafe {
-            if OpenClipboard(HWND::default()).is_err() {
-                return None;
+            if !open_clipboard_with_retry(HWND::default()) {
+                return (None, false);
             }
 
             // 1) CF_UNICODETEXT
@@ -295,21 +311,24 @@ impl ClipboardHistoryService {
                         let _ = CloseClipboard();
 
                         if raw_str.trim().is_empty() {
-                            return None;
+                            return (None, true);
                         }
                         let text: String = raw_str.chars().take(32768).collect();
                         let preview = collapse_preview(&text, 140);
-                        return Some(ClipboardRecordItem {
-                            id,
-                            kind: "text".to_string(),
-                            text,
-                            preview,
-                            thumb_data_url: None,
-                            cache_file: None,
-                            files: None,
-                            pinned: false,
-                            time_ms: now_ms,
-                        });
+                        return (
+                            Some(ClipboardRecordItem {
+                                id,
+                                kind: "text".to_string(),
+                                text,
+                                preview,
+                                thumb_data_url: None,
+                                cache_file: None,
+                                files: None,
+                                pinned: false,
+                                time_ms: now_ms,
+                            }),
+                            true,
+                        );
                     }
                 }
             }
@@ -341,19 +360,22 @@ impl ClipboardHistoryService {
                         } else {
                             format!("[文件] {first_name} 等 {} 项", files.len())
                         };
-                        return Some(ClipboardRecordItem {
-                            id,
-                            kind: "files".to_string(),
-                            text: files.join("\n"),
-                            preview,
-                            thumb_data_url: None,
-                            cache_file: None,
-                            files: Some(files),
-                            pinned: false,
-                            time_ms: now_ms,
-                        });
+                        return (
+                            Some(ClipboardRecordItem {
+                                id,
+                                kind: "files".to_string(),
+                                text: files.join("\n"),
+                                preview,
+                                thumb_data_url: None,
+                                cache_file: None,
+                                files: Some(files),
+                                pinned: false,
+                                time_ms: now_ms,
+                            }),
+                            true,
+                        );
                     }
-                    return None;
+                    return (None, true);
                 }
             }
 
@@ -398,25 +420,28 @@ impl ClipboardHistoryService {
                                 None
                             };
 
-                            return Some(ClipboardRecordItem {
-                                id,
-                                kind: "image".to_string(),
-                                text: format!("[图片 {w}×{h}]"),
-                                preview: format!("图片截图 ({w}×{h})"),
-                                thumb_data_url: thumb_url,
-                                cache_file: Some(cache_file),
-                                files: None,
-                                pinned: false,
-                                time_ms: now_ms,
-                            });
+                            return (
+                                Some(ClipboardRecordItem {
+                                    id,
+                                    kind: "image".to_string(),
+                                    text: format!("[图片 {w}×{h}]"),
+                                    preview: format!("图片截图 ({w}×{h})"),
+                                    thumb_data_url: thumb_url,
+                                    cache_file: Some(cache_file),
+                                    files: None,
+                                    pinned: false,
+                                    time_ms: now_ms,
+                                }),
+                                true,
+                            );
                         }
                     }
-                    return None;
+                    return (None, true);
                 }
             }
 
             let _ = CloseClipboard();
-            None
+            (None, true)
         }
     }
 }
@@ -510,9 +535,24 @@ fn decode_cf_dib(dib: &[u8]) -> Option<RgbaImage> {
     RgbaImage::from_raw(w as u32, h as u32, rgba)
 }
 
-fn set_clipboard_unicode_text(text: &str) -> bool {
+unsafe fn open_clipboard_with_retry(owner: HWND) -> bool {
+    for attempt in 0..8 {
+        if OpenClipboard(owner).is_ok() {
+            return true;
+        }
+        if !owner.0.is_null() && OpenClipboard(HWND::default()).is_ok() {
+            return true;
+        }
+        if attempt < 7 {
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    }
+    false
+}
+
+fn set_clipboard_unicode_text(owner: HWND, text: &str) -> bool {
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if !open_clipboard_with_retry(owner) {
             return false;
         }
         let _ = EmptyClipboard();
@@ -536,9 +576,9 @@ fn set_clipboard_unicode_text(text: &str) -> bool {
     }
 }
 
-fn set_clipboard_file_drop_list(files: &[String]) -> bool {
+fn set_clipboard_file_drop_list(owner: HWND, files: &[String]) -> bool {
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if !open_clipboard_with_retry(owner) {
             return false;
         }
         let _ = EmptyClipboard();
@@ -576,7 +616,7 @@ fn set_clipboard_file_drop_list(files: &[String]) -> bool {
     }
 }
 
-fn set_clipboard_dib_image(img: &RgbaImage) -> bool {
+fn set_clipboard_dib_image(owner: HWND, img: &RgbaImage) -> bool {
     let w = img.width() as i32;
     let h = img.height() as i32;
     if w <= 0 || h <= 0 {
@@ -596,7 +636,7 @@ fn set_clipboard_dib_image(img: &RgbaImage) -> bool {
     let total = hdr_size + (w as usize) * (h as usize) * 4;
 
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        if !open_clipboard_with_retry(owner) {
             return false;
         }
         let _ = EmptyClipboard();

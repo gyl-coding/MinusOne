@@ -191,11 +191,17 @@ export function mount(el, ctx) {
     const copyEl = e.target.closest("[data-copy]");
     if (copyEl && copyEl.dataset.copy) {
       e.stopPropagation();
-      navigator.clipboard?.writeText(copyEl.dataset.copy).then(() => {
-        const orig = copyEl.textContent;
+      const urlToCopy = copyEl.dataset.copy;
+      if (ctx.copyText) {
+        ctx.copyText(urlToCopy);
+      } else {
+        navigator.clipboard?.writeText(urlToCopy).catch(() => {});
+      }
+      const orig = copyEl.textContent;
+      if (orig !== "已复制局域网地址") {
         copyEl.textContent = "已复制局域网地址";
         setTimeout(() => { if (copyEl.isConnected) copyEl.textContent = orig; }, 1200);
-      }).catch(() => {});
+      }
       return;
     }
 

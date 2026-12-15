@@ -123,8 +123,6 @@ export function mount(el, ctx) {
   let managing = false;
   let pendingConfirmId = "";
   let confirmTimer = null;
-  let statusText = "";
-  let statusTimer = null;
 
   const root = document.createElement("div");
   root.className = "sc-wrap";
@@ -133,7 +131,6 @@ export function mount(el, ctx) {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
     <div class="sc-grid"></div>
-    <div class="sc-toast"></div>
     <div class="sc-mgr">
       <div class="sc-mgr-head">
         <b>选择快捷开关（点击勾选 / ↑前移）</b>
@@ -143,21 +140,8 @@ export function mount(el, ctx) {
     </div>`;
 
   const grid = root.querySelector(".sc-grid");
-  const toastEl = root.querySelector(".sc-toast");
   const mgrEl = root.querySelector(".sc-mgr");
   const mgrList = root.querySelector(".sc-mgr-list");
-
-  function showToast(msg) {
-    statusText = msg || "";
-    toastEl.textContent = statusText;
-    toastEl.classList.toggle("show", !!statusText);
-    if (statusTimer) clearTimeout(statusTimer);
-    if (statusText) {
-      statusTimer = setTimeout(() => {
-        toastEl.classList.remove("show");
-      }, 2500);
-    }
-  }
 
   function render() {
     const sw = ctx.getSwitches?.() || {};
@@ -180,7 +164,7 @@ export function mount(el, ctx) {
       ].filter(Boolean).join(" ");
       const label = confirming ? "再点确认" : (sz === "Large" ? def.name : def.short);
       const sub = confirming ? "3秒后取消" : def.sub(sw);
-      return `<button type="button" class="${cls}" data-act="${def.id}" title="${def.name}">
+      return `<button type="button" class="${cls}" data-act="${def.id}"${sz === "Slim" ? ` title="${def.name}"` : ""}>
         <span class="sc-ic">${def.svg}</span>
         <span class="sc-txt">
           <b>${label}</b>
@@ -281,8 +265,7 @@ export function mount(el, ctx) {
     updateTelemetry() {
       render();
     },
-    onSwitchesUpdated(_sw, msg) {
-      if (msg?.message) showToast(msg.message);
+    onSwitchesUpdated() {
       render();
     },
     onResize() {
@@ -290,7 +273,6 @@ export function mount(el, ctx) {
     },
     unmount() {
       if (confirmTimer) clearTimeout(confirmTimer);
-      if (statusTimer) clearTimeout(statusTimer);
       root.remove();
     }
   };

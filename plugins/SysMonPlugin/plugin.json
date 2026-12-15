@@ -1,0 +1,13 @@
+{
+  "id": "plugin.sysmon",
+  "name": "系统占用",
+  "description": "零内核驱动监控 CPU、GPU、内存、磁盘占用与实时网络磁盘读写速率",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://github.com/gyl-coding/MinusOne",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

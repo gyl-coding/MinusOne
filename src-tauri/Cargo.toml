@@ -39,6 +39,7 @@ parking_lot = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "ico"] }
 rfd = "0.15"
 urlencoding = "2"
+flate2 = "1"
 
 [dependencies.windows]
 version = "0.58"
@@ -48,6 +49,8 @@ features = [
   "ApplicationModel",
   "Media_Control",
   "Storage_Streams",
+  "UI_Notifications",
+  "UI_Notifications_Management",
   "Devices_Radios",
   "Devices_Bluetooth",
   "Devices_Bluetooth_Advertisement",

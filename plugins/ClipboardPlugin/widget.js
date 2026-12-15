@@ -140,6 +140,13 @@ export function mount(el, ctx) {
     onClipboardUpdated() {
       render();
     },
+    onClipboardCopied(msg) {
+      if (msg && msg.id === copiedId && msg.ok === false) {
+        copiedId = "";
+        if (copiedTimer) { clearTimeout(copiedTimer); copiedTimer = null; }
+        render();
+      }
+    },
     onResize() {
       render();
     },

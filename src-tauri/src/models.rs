@@ -10,12 +10,21 @@ pub const FREE_MAX_COLS: i32 = 3;
 pub const MAX_COLS: i32 = 64;
 
 pub const EDGE_MARGIN_RIGHT: f64 = 12.0;
-pub const EDGE_MARGIN_TOP: f64 = 20.0;
-pub const EDGE_MARGIN_BOTTOM: f64 = 12.0;
+pub const EDGE_MARGIN_TOP: f64 = 48.0;
+pub const EDGE_MARGIN_BOTTOM: f64 = 10.0;
 
 pub fn calculate_panel_width(cols: i32) -> f64 {
     let c = cols.clamp(MIN_COLS, MAX_COLS) as f64;
     c * UNIT + (c - 1.0) * GAP + PAD * 2.0
+}
+
+/// Snap panel height down to an integer multiple of widget half-rows (66px + 16px gap)
+/// starting directly at y = 0 so top and bottom edges align flush with widget boundaries.
+pub fn calculate_panel_height(work_height_dip: f64) -> f64 {
+    let avail = (work_height_dip - EDGE_MARGIN_TOP - EDGE_MARGIN_BOTTOM).max(420.0);
+    let step = HALF_ROW_UNIT + GAP;
+    let half_rows = ((avail + GAP) / step).floor().max(4.0);
+    half_rows * HALF_ROW_UNIT + (half_rows - 1.0) * GAP
 }
 
 pub fn calculate_max_columns_for_screen(work_area_width_dip: f64) -> i32 {
@@ -128,6 +137,12 @@ pub struct WidgetInstance {
     pub order: i32,
     #[serde(default)]
     pub config: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_id: Option<String>,
+    #[serde(default)]
+    pub stack_order: i32,
+    #[serde(default)]
+    pub stack_active: bool,
 }
 
 impl WidgetInstance {
@@ -138,12 +153,15 @@ impl WidgetInstance {
             size,
             order,
             config: HashMap::new(),
+            stack_id: None,
+            stack_order: 0,
+            stack_active: false,
         }
     }
 }
 
 fn default_columns() -> i32 {
-    3
+    2
 }
 fn default_true() -> bool {
     true
@@ -165,6 +183,30 @@ fn default_notify_pos() -> String {
 }
 fn default_notify_dur() -> i32 {
     5
+}
+fn default_notify_stack_groups() -> i32 {
+    2
+}
+fn default_notify_expand_mode() -> String {
+    "single".to_string()
+}
+fn default_metrics_refresh_sec() -> i32 {
+    2
+}
+fn default_bottom_bar_mode() -> String {
+    "always".to_string()
+}
+fn default_edit_trigger_mode() -> String {
+    "button".to_string()
+}
+fn default_widget_resize_mode() -> String {
+    "toggle".to_string()
+}
+fn default_auto_hide_delay_ms() -> i32 {
+    400
+}
+fn default_settings_section_mode() -> String {
+    "always".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +232,20 @@ pub struct AppSettings {
     pub transparent_background: bool,
     #[serde(default = "default_true")]
     pub auto_hide_on_mouse_leave: bool,
+    #[serde(default = "default_auto_hide_delay_ms")]
+    pub auto_hide_delay_ms: i32,
+    #[serde(default = "default_metrics_refresh_sec")]
+    pub metrics_refresh_interval_sec: i32,
+    #[serde(default = "default_bottom_bar_mode")]
+    pub bottom_bar_mode: String,
+    #[serde(default = "default_edit_trigger_mode")]
+    pub edit_trigger_mode: String,
+    #[serde(default = "default_widget_resize_mode")]
+    pub widget_resize_mode: String,
+    #[serde(default)]
+    pub widget_stacking_enabled: bool,
+    #[serde(default = "default_settings_section_mode")]
+    pub settings_section_mode: String,
     #[serde(default)]
     pub widget_transparent: bool,
     #[serde(default)]
@@ -204,10 +260,16 @@ pub struct AppSettings {
     pub update_check_interval_hours: i32,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub takeover_system_notifications: bool,
     #[serde(default = "default_notify_pos")]
     pub notification_position: String,
     #[serde(default = "default_notify_dur")]
     pub notification_duration_seconds: i32,
+    #[serde(default = "default_notify_stack_groups")]
+    pub notification_max_stack_groups: i32,
+    #[serde(default = "default_notify_expand_mode")]
+    pub notification_expand_mode: String,
     #[serde(default = "default_true")]
     pub notification_show_details: bool,
     #[serde(default)]
@@ -217,24 +279,19 @@ pub struct AppSettings {
 impl AppSettings {
     pub fn default_widgets() -> Vec<WidgetInstance> {
         vec![
-            WidgetInstance::new("w-clock", "clock", WidgetSize::Small, 0),
-            WidgetInstance::new("w-weather", "weather", WidgetSize::Medium, 1),
-            WidgetInstance::new("w-sysmon", "sysmon", WidgetSize::Medium, 2),
-            WidgetInstance::new("w-calendar", "calendar", WidgetSize::Small, 3),
+            WidgetInstance::new("w-clock", "plugin.clock", WidgetSize::Slim, 0),
+            WidgetInstance::new("w-shortcuts", "plugin.shortcuts", WidgetSize::Slim, 1),
+            WidgetInstance::new("w-weather", "plugin.weather", WidgetSize::Medium, 2),
+            WidgetInstance::new("w-calendar", "plugin.calendar", WidgetSize::Medium, 3),
             WidgetInstance::new("w-music", "plugin.music", WidgetSize::Medium, 4),
-            WidgetInstance::new("w-battery", "battery", WidgetSize::Small, 5),
-            WidgetInstance::new("w-photos", "plugin.photos", WidgetSize::Large, 6),
-            WidgetInstance::new("w-focus", "focus", WidgetSize::Small, 7),
-            WidgetInstance::new("w-shortcuts", "plugin.shortcuts", WidgetSize::Small, 8),
-            WidgetInstance::new("w-reminders", "plugin.reminders", WidgetSize::Medium, 9),
-            WidgetInstance::new("w-notes", "notes", WidgetSize::Medium, 10),
+            WidgetInstance::new("w-sysmon", "plugin.sysmon", WidgetSize::Medium, 5),
         ]
     }
 
     pub fn create_default() -> Self {
         Self {
             config_version: 5,
-            columns: 3,
+            columns: 2,
             theme: ThemeMode::System,
             pin_mode: PinMode::DesktopLayer,
             desktop_always_visible: true,
@@ -243,6 +300,13 @@ impl AppSettings {
             game_mode_enabled: true,
             transparent_background: true,
             auto_hide_on_mouse_leave: true,
+            auto_hide_delay_ms: default_auto_hide_delay_ms(),
+            metrics_refresh_interval_sec: default_metrics_refresh_sec(),
+            bottom_bar_mode: default_bottom_bar_mode(),
+            edit_trigger_mode: default_edit_trigger_mode(),
+            widget_resize_mode: default_widget_resize_mode(),
+            widget_stacking_enabled: false,
+            settings_section_mode: default_settings_section_mode(),
             widget_transparent: false,
             widget_transparency: 0,
             weather_location_id: default_weather_loc(),
@@ -250,8 +314,11 @@ impl AppSettings {
             weather_parent_city: default_weather_city(),
             update_check_interval_hours: 1,
             notifications_enabled: true,
+            takeover_system_notifications: false,
             notification_position: default_notify_pos(),
             notification_duration_seconds: 5,
+            notification_max_stack_groups: default_notify_stack_groups(),
+            notification_expand_mode: default_notify_expand_mode(),
             notification_show_details: true,
             widgets: Self::default_widgets(),
         }
@@ -558,6 +625,8 @@ pub struct MediaSnapshot {
     pub title: String,
     pub artist: String,
     pub album: String,
+    #[serde(default)]
+    pub track_id: Option<String>,
     pub is_playing: bool,
     pub position_sec: f64,
     pub duration_sec: f64,
@@ -577,6 +646,7 @@ impl Default for MediaSnapshot {
             title: "未在播放".to_string(),
             artist: "打开音乐播放器即可联动".to_string(),
             album: String::new(),
+            track_id: None,
             is_playing: false,
             position_sec: 0.0,
             duration_sec: 0.0,

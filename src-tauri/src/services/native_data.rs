@@ -1,6 +1,7 @@
 use crate::models::{
     CalendarIcsEvent, LyricLine, MediaSessionItem, MediaSnapshot, PickedAppShortcut,
 };
+use crate::services::lyrics_native;
 use crate::storage::StorageService;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, Utc};
@@ -13,10 +14,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
@@ -32,37 +35,165 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, I
 
 enum SmtcCmd {
     Refresh(Option<SyncSender<MediaSnapshot>>),
+    EventTriggered,
     Control {
         action: String,
         app_id: Option<String>,
         seek_sec: Option<f64>,
+        done: Option<SyncSender<MediaSnapshot>>,
     },
+}
+
+struct WatchedSessionTokens {
+    sess: GlobalSystemMediaTransportControlsSession,
+    pb_tok: Option<EventRegistrationToken>,
+    mp_tok: Option<EventRegistrationToken>,
+    tl_tok: Option<EventRegistrationToken>,
+}
+
+#[derive(Default)]
+struct SmtcEventWatcher {
+    mgr: Option<GlobalSystemMediaTransportControlsSessionManager>,
+    bound_ids: Vec<String>,
+    watched: Vec<WatchedSessionTokens>,
+}
+
+impl SmtcEventWatcher {
+    fn sync_subscriptions(
+        &mut self,
+        fresh_mgr: &GlobalSystemMediaTransportControlsSessionManager,
+        sessions: &[GlobalSystemMediaTransportControlsSession],
+        tx: &Sender<SmtcCmd>,
+    ) {
+        if self.mgr.is_none() {
+            let tx_s = tx.clone();
+            let _ = fresh_mgr.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_s.send(SmtcCmd::EventTriggered);
+                Ok(())
+            }));
+            let tx_c = tx.clone();
+            let _ = fresh_mgr.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_c.send(SmtcCmd::EventTriggered);
+                Ok(())
+            }));
+            self.mgr = Some(fresh_mgr.clone());
+        }
+
+        let ids: Vec<String> = sessions
+            .iter()
+            .map(|s| {
+                s.SourceAppUserModelId()
+                    .map(|h| h.to_string_lossy())
+                    .unwrap_or_default()
+            })
+            .collect();
+
+        if ids == self.bound_ids && self.watched.len() == sessions.len() {
+            return;
+        }
+
+        for w in self.watched.drain(..) {
+            if let Some(t) = w.pb_tok {
+                let _ = w.sess.RemovePlaybackInfoChanged(t);
+            }
+            if let Some(t) = w.mp_tok {
+                let _ = w.sess.RemoveMediaPropertiesChanged(t);
+            }
+            if let Some(t) = w.tl_tok {
+                let _ = w.sess.RemoveTimelinePropertiesChanged(t);
+            }
+        }
+
+        self.bound_ids = ids;
+        for s in sessions {
+            let tx1 = tx.clone();
+            let pb_tok = s
+                .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = tx1.send(SmtcCmd::EventTriggered);
+                    Ok(())
+                }))
+                .ok();
+            let tx2 = tx.clone();
+            let mp_tok = s
+                .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = tx2.send(SmtcCmd::EventTriggered);
+                    Ok(())
+                }))
+                .ok();
+            let tx3 = tx.clone();
+            let tl_tok = s
+                .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                    let _ = tx3.send(SmtcCmd::EventTriggered);
+                    Ok(())
+                }))
+                .ok();
+            self.watched.push(WatchedSessionTokens {
+                sess: s.clone(),
+                pb_tok,
+                mp_tok,
+                tl_tok,
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct SmtcTimelineTracker {
+    track_key: String,
+    track_changed_at: Option<Instant>,
+    prev_pos_ticks: i64,
+    prev_end_ticks: i64,
+    prev_upd_time: i64,
+    updates_pos_without_timestamp: bool,
+}
+
+pub struct LyricsLookupReq {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_sec: f64,
+    pub app_id: String,
+    pub track_id: String,
+    pub force: bool,
 }
 
 pub struct NativeDataService {
     preferred_app_id: Arc<Mutex<Option<String>>>,
     cached_media: Arc<Mutex<MediaSnapshot>>,
-    smtc_tx: SyncSender<SmtcCmd>,
+    on_media_changed: Arc<Mutex<Option<Arc<dyn Fn(MediaSnapshot) + Send + Sync>>>>,
+    is_panel_open: Arc<Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>>,
+    smtc_tx: Sender<SmtcCmd>,
     referenced_photos: Mutex<Option<Vec<String>>>,
+    lyrics_req_seq: AtomicU64,
+    active_lyrics_sig: Mutex<String>,
     http: reqwest::Client,
 }
 
 impl NativeDataService {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) MinusOne/0.3")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MinusOne/0.3")
             .timeout(Duration::from_secs(8))
             .build()
             .unwrap_or_default();
 
         let preferred_app_id = Arc::new(Mutex::new(None));
+        let last_active_app_id = Arc::new(Mutex::new(None::<String>));
         let cover_cache = Arc::new(Mutex::new(HashMap::<String, Option<String>>::new()));
         let cached_media = Arc::new(Mutex::new(MediaSnapshot::default()));
-        let (smtc_tx, smtc_rx) = sync_channel::<SmtcCmd>(2);
+        let on_media_changed: Arc<Mutex<Option<Arc<dyn Fn(MediaSnapshot) + Send + Sync>>>> =
+            Arc::new(Mutex::new(None));
+        let is_panel_open: Arc<Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>> =
+            Arc::new(Mutex::new(None));
+        let (smtc_tx, smtc_rx) = channel::<SmtcCmd>();
 
         let pref_w = preferred_app_id.clone();
+        let active_w = last_active_app_id.clone();
         let cover_w = cover_cache.clone();
         let cache_w = cached_media.clone();
+        let cb_w = on_media_changed.clone();
+        let open_w = is_panel_open.clone();
+        let tx_w = smtc_tx.clone();
 
         let _ = std::thread::Builder::new()
             .name("m1-smtc-worker".to_string())
@@ -70,23 +201,89 @@ impl NativeDataService {
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
-                while let Ok(cmd) = smtc_rx.recv() {
-                    match cmd {
-                        SmtcCmd::Refresh(reply) => {
-                            let snap = collect_media_snapshot_mta(&pref_w, &cover_w);
-                            *cache_w.lock() = snap.clone();
-                            if let Some(tx) = reply {
-                                let _ = tx.try_send(snap);
+                let mut watcher = SmtcEventWatcher::default();
+                let mut tl_tracker = SmtcTimelineTracker::default();
+                while let Ok(first_cmd) = smtc_rx.recv() {
+                    if matches!(first_cmd, SmtcCmd::EventTriggered) {
+                        // Coalesce rapid SMTC event bursts (e.g. PlaybackInfo + Timeline + MediaProperties)
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                    let mut pending = vec![first_cmd];
+                    while let Ok(next_cmd) = smtc_rx.try_recv() {
+                        pending.push(next_cmd);
+                    }
+
+                    let mut refresh_waiters: Vec<SyncSender<MediaSnapshot>> = Vec::new();
+                    let mut need_refresh = false;
+                    let mut event_push = false;
+
+                    for cmd in pending {
+                        match cmd {
+                            SmtcCmd::Refresh(reply) => {
+                                need_refresh = true;
+                                if let Some(tx) = reply {
+                                    refresh_waiters.push(tx);
+                                }
+                            }
+                            SmtcCmd::EventTriggered => {
+                                let panel_open = open_w
+                                    .lock()
+                                    .as_ref()
+                                    .map(|f| f())
+                                    .unwrap_or(true);
+                                if panel_open {
+                                    need_refresh = true;
+                                    event_push = true;
+                                }
+                            }
+                            SmtcCmd::Control {
+                                action,
+                                app_id,
+                                seek_sec,
+                                done,
+                            } => {
+                                control_media_mta(
+                                    &pref_w,
+                                    &active_w,
+                                    &action,
+                                    app_id.as_deref(),
+                                    seek_sec,
+                                );
+                                let snap = collect_media_snapshot_mta(
+                                    &mut watcher,
+                                    &mut tl_tracker,
+                                    &tx_w,
+                                    &pref_w,
+                                    &active_w,
+                                    &cover_w,
+                                );
+                                *cache_w.lock() = snap.clone();
+                                if let Some(tx) = done {
+                                    let _ = tx.try_send(snap);
+                                }
+                                need_refresh = false;
+                                event_push = false;
                             }
                         }
-                        SmtcCmd::Control {
-                            action,
-                            app_id,
-                            seek_sec,
-                        } => {
-                            control_media_mta(&pref_w, &action, app_id.as_deref(), seek_sec);
-                            let snap = collect_media_snapshot_mta(&pref_w, &cover_w);
-                            *cache_w.lock() = snap;
+                    }
+
+                    if need_refresh || !refresh_waiters.is_empty() {
+                        let snap = collect_media_snapshot_mta(
+                            &mut watcher,
+                            &mut tl_tracker,
+                            &tx_w,
+                            &pref_w,
+                            &active_w,
+                            &cover_w,
+                        );
+                        *cache_w.lock() = snap.clone();
+                        for tx in refresh_waiters {
+                            let _ = tx.try_send(snap.clone());
+                        }
+                        if event_push {
+                            if let Some(cb) = cb_w.lock().clone() {
+                                cb(snap);
+                            }
                         }
                     }
                 }
@@ -95,174 +292,937 @@ impl NativeDataService {
         Self {
             preferred_app_id,
             cached_media,
+            on_media_changed,
+            is_panel_open,
             smtc_tx,
             referenced_photos: Mutex::new(None),
+            lyrics_req_seq: AtomicU64::new(0),
+            active_lyrics_sig: Mutex::new(String::new()),
             http,
         }
     }
 
+    pub fn set_media_listener(
+        &self,
+        is_open: impl Fn() -> bool + Send + Sync + 'static,
+        on_changed: impl Fn(MediaSnapshot) + Send + Sync + 'static,
+    ) {
+        *self.is_panel_open.lock() = Some(Arc::new(is_open));
+        *self.on_media_changed.lock() = Some(Arc::new(on_changed));
+        let _ = self.smtc_tx.send(SmtcCmd::EventTriggered);
+    }
+
     pub fn get_media_snapshot(&self) -> MediaSnapshot {
         let (tx, rx) = sync_channel(1);
-        if self.smtc_tx.try_send(SmtcCmd::Refresh(Some(tx))).is_ok() {
-            if let Ok(fresh) = rx.recv_timeout(Duration::from_millis(450)) {
+        if self.smtc_tx.send(SmtcCmd::Refresh(Some(tx))).is_ok() {
+            if let Ok(fresh) = rx.recv_timeout(Duration::from_millis(1500)) {
                 return fresh;
             }
         }
         self.cached_media.lock().clone()
     }
 
-    pub fn control_media(&self, action: &str, app_id: Option<&str>, seek_sec: Option<f64>) {
+    pub fn control_media(&self, action: &str, app_id: Option<&str>, seek_sec: Option<f64>) -> MediaSnapshot {
         if action == "selectSession" {
             *self.preferred_app_id.lock() = app_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
-            let _ = self.smtc_tx.try_send(SmtcCmd::Refresh(None));
-            return;
+            return self.get_media_snapshot();
         }
 
-        let _ = self.smtc_tx.try_send(SmtcCmd::Control {
-            action: action.to_string(),
-            app_id: app_id.map(ToString::to_string),
-            seek_sec,
-        });
+        let (tx, rx) = sync_channel(1);
+        if self
+            .smtc_tx
+            .send(SmtcCmd::Control {
+                action: action.to_string(),
+                app_id: app_id.map(ToString::to_string),
+                seek_sec,
+                done: Some(tx),
+            })
+            .is_ok()
+        {
+            if let Ok(fresh) = rx.recv_timeout(Duration::from_millis(1200)) {
+                return fresh;
+            }
+        }
+        self.cached_media.lock().clone()
+    }
+
+    fn is_lyrics_req_superseded(&self, req_seq: u64, req_sig: &str) -> bool {
+        if self.lyrics_req_seq.load(Ordering::SeqCst) == req_seq {
+            return false;
+        }
+        // Only abort if a *different* track (or meaningfully updated duration) superseded us
+        self.active_lyrics_sig.lock().as_str() != req_sig
     }
 
     pub async fn get_lyrics(
         &self,
         storage: &StorageService,
-        raw_title: &str,
-        raw_artist: &str,
-        duration_sec: f64,
-    ) -> Vec<LyricLine> {
-        let clean_title = strip_trailing_brackets(raw_title);
-        if clean_title.is_empty() || clean_title == "未在播放" {
-            return Vec::new();
+        req: LyricsLookupReq,
+    ) -> Option<(Vec<LyricLine>, Option<f64>)> {
+        let raw_title_trim = req.title.trim();
+        let clean_title = strip_trailing_brackets(raw_title_trim);
+        if clean_title.is_empty()
+            || matches!(clean_title.as_str(), "未在播放" | "未命名曲目" | "正在播放" | "未知曲目")
+        {
+            return Some((Vec::new(), None));
         }
-        let clean_artist = if matches!(raw_artist.trim(), "系统媒体会话" | "系统媒体")
-            || raw_artist.contains("联动")
+        let clean_artist = if matches!(req.artist.trim(), "系统媒体会话" | "系统媒体")
+            || req.artist.contains("联动")
         {
             ""
         } else {
-            raw_artist.trim()
+            req.artist.trim()
+        };
+        let duration_sec = req.duration_sec;
+        let dur_bucket = if duration_sec > 5.0 {
+            (duration_sec / 2.0).round() as i64
+        } else {
+            0
+        };
+        let req_sig = format!(
+            "{}|{}|{}|{}",
+            raw_title_trim,
+            clean_artist,
+            dur_bucket,
+            req.track_id.trim()
+        );
+        let req_seq = {
+            let mut active = self.active_lyrics_sig.lock();
+            *active = req_sig.clone();
+            self.lyrics_req_seq.fetch_add(1, Ordering::SeqCst) + 1
         };
 
-        let hash = short_hash(&format!("{clean_title}|{clean_artist}"));
         let cache_dir = storage.get_plugin_cache_directory("plugin.music");
-        let cache_path = cache_dir.join(format!("lyrics_{hash}.lrc"));
+        let _ = fs::create_dir_all(&cache_dir);
+        let cache_key = if dur_bucket > 0 {
+            format!("{}|{}|{}", clean_title, clean_artist, dur_bucket)
+        } else {
+            format!("{}|{}", clean_title, clean_artist)
+        };
+        let cache_path_v3 = cache_dir.join(format!("lyrics_v3_{}.lrc", short_hash(&cache_key)));
+        let cache_path_v2 = cache_dir.join(format!("lyrics_v2_{}.lrc", short_hash(&cache_key)));
+        let legacy_path = cache_dir.join(format!(
+            "lyrics_{}.lrc",
+            short_hash(&format!("{clean_title}|{clean_artist}"))
+        ));
 
-        if let Ok(cached) = fs::read_to_string(&cache_path) {
-            if !cached.trim().starts_with("#NONE") {
-                let parsed = parse_lrc(&cached);
-                if !parsed.is_empty() {
-                    return parsed;
-                }
-            }
-        }
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
 
-        // 2) Local %USERPROFILE%\Music\*.lrc
+        // 1) Local %USERPROFILE%\Music\*.lrc (highest priority)
         if let Ok(profile) = std::env::var("USERPROFILE") {
             let music_dir = PathBuf::from(profile).join("Music");
             if music_dir.is_dir() {
                 let mut candidates = Vec::new();
                 if !clean_artist.is_empty() {
-                    candidates.push(format!("{clean_artist} - {}.lrc", raw_title.trim()));
+                    candidates.push(format!("{clean_artist} - {raw_title_trim}.lrc"));
+                    candidates.push(format!("{raw_title_trim} - {clean_artist}.lrc"));
                     candidates.push(format!("{clean_artist} - {clean_title}.lrc"));
+                    candidates.push(format!("{clean_title} - {clean_artist}.lrc"));
                 }
-                candidates.push(format!("{}.lrc", raw_title.trim()));
+                candidates.push(format!("{raw_title_trim}.lrc"));
                 candidates.push(format!("{clean_title}.lrc"));
                 for name in candidates {
                     let p = music_dir.join(name);
                     if let Ok(lrc) = fs::read_to_string(&p) {
-                        let parsed = parse_lrc(&lrc);
+                        let parsed = parse_lrc_clean(&lrc, duration_sec);
                         if !parsed.is_empty() {
-                            return parsed;
+                            return Some((parsed, None));
                         }
                     }
                 }
             }
         }
 
-        let query = if clean_artist.is_empty() {
-            clean_title.clone()
-        } else {
-            format!("{clean_title} {clean_artist}")
-        };
-
-        // 3) NetEase Cloud Music public API
-        if let Some(lrc_text) = self.fetch_netease_lrc(&query).await {
-            let parsed = parse_lrc(&lrc_text);
-            if !parsed.is_empty() {
-                let _ = fs::write(&cache_path, &lrc_text);
-                return parsed;
+        // 2) Native read-only client caches (SodaMusic LMDB / KuGou KRC / LX Music local API)
+        let app_low = req.app_id.to_ascii_lowercase();
+        if lyrics_native::is_lx_music_app(&app_low) {
+            if let Some((raw_lrc, src_dur)) =
+                lyrics_native::fetch_lx_local_lyrics(raw_title_trim, duration_sec).await
+            {
+                let parsed = parse_lrc_clean(&raw_lrc, src_dur.unwrap_or(duration_sec));
+                if !parsed.is_empty() {
+                    return Some((parsed, src_dur));
+                }
+            }
+        }
+        if app_low.contains("soda") || app_low.contains("qishui") || req.app_id.contains("汽水") {
+            let t = raw_title_trim.to_string();
+            let a = clean_artist.to_string();
+            if let Ok(Some((raw_lrc, src_dur))) =
+                tokio::task::spawn_blocking(move || lyrics_native::read_soda_local_cache(&t, &a, duration_sec)).await
+            {
+                let parsed = parse_lrc_clean(&raw_lrc, src_dur.unwrap_or(duration_sec));
+                if !parsed.is_empty() {
+                    return Some((parsed, src_dur));
+                }
+            }
+        } else if app_low.contains("kugou") {
+            let t = raw_title_trim.to_string();
+            let a = clean_artist.to_string();
+            if let Ok(Some((raw_lrc, src_dur))) =
+                tokio::task::spawn_blocking(move || lyrics_native::read_kugou_local_cache(&t, &a, duration_sec)).await
+            {
+                let parsed = parse_lrc_clean(&raw_lrc, src_dur.unwrap_or(duration_sec));
+                if !parsed.is_empty() {
+                    return Some((parsed, src_dur));
+                }
             }
         }
 
-        // 4) LRCLIB fallback
-        if let Some(lrc_text) = self.fetch_lrclib_lrc(&query, duration_sec).await {
-            let parsed = parse_lrc(&lrc_text);
-            if !parsed.is_empty() {
-                let _ = fs::write(&cache_path, &lrc_text);
-                return parsed;
+        // 3) Scoped disk cache: reuse positive lyrics from v3/v2/legacy, ignore polluted v2/legacy #NONE
+        if !req.force {
+            if let Ok(cached) = fs::read_to_string(&cache_path_v3) {
+                let trimmed = cached.trim();
+                if let Some(ts_str) = trimmed.strip_prefix("#NONE|") {
+                    if dur_bucket > 0 {
+                        if let Ok(ts) = ts_str.trim().parse::<u64>() {
+                            if now_unix.saturating_sub(ts) < 86400 {
+                                return Some((Vec::new(), None));
+                            }
+                        }
+                    }
+                } else if !trimmed.starts_with("#NONE") {
+                    let parsed = parse_lrc_clean(&cached, duration_sec);
+                    if !parsed.is_empty() {
+                        return Some((parsed, None));
+                    }
+                }
+            }
+            for p in [&cache_path_v2, &legacy_path] {
+                if let Ok(cached) = fs::read_to_string(p) {
+                    let trimmed = cached.trim();
+                    if !trimmed.starts_with("#NONE") {
+                        let parsed = parse_lrc_clean(&cached, duration_sec);
+                        if !parsed.is_empty() {
+                            return Some((parsed, None));
+                        }
+                    }
+                }
             }
         }
 
-        Vec::new()
+        // 4) Direct exact track_id fast-path (NCM-<id> / QQ-<mid_or_id> from SMTC Genres)
+        let tid = req.track_id.trim();
+        let all_clean_no_err = AtomicBool::new(true);
+        if let Some(ncm_id) = tid.strip_prefix("NCM-").and_then(|s| s.parse::<i64>().ok()) {
+            if let Some((raw_lrc, lines)) =
+                self.fetch_netease_by_id(ncm_id, duration_sec, &all_clean_no_err).await
+            {
+                let _ = fs::write(&cache_path_v3, raw_lrc.as_bytes());
+                return Some((lines, None));
+            }
+        } else if let Some(qq_id) = tid
+            .strip_prefix("QQ-")
+            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            if let Some((raw_lrc, lines)) =
+                self.fetch_qqmusic_by_track_id(qq_id, duration_sec, &all_clean_no_err).await
+            {
+                let _ = fs::write(&cache_path_v3, raw_lrc.as_bytes());
+                return Some((lines, None));
+            }
+        }
+
+        // 5) Multi-keyword progressive search + 4-source concurrent race (Kugou / QQ / NetEase / LRCLIB)
+        let has_cjk = contains_cjk(raw_title_trim) || contains_cjk(clean_artist);
+        let keywords = build_progressive_keywords(raw_title_trim, &clean_title, clean_artist);
+
+        let mut best_overall: Option<(f64, String, Vec<LyricLine>, Option<f64>)> = None;
+
+        for (kw_title, kw_artist, kw_query) in &keywords {
+            if self.is_lyrics_req_superseded(req_seq, &req_sig) {
+                return None;
+            }
+
+            let target = LyricMatchTarget {
+                raw_title: raw_title_trim,
+                search_title: kw_title,
+                artist: if kw_artist.is_empty() {
+                    clean_artist
+                } else {
+                    kw_artist
+                },
+                album: req.album.trim(),
+                allow_title_only: kw_artist.is_empty(),
+                duration_sec,
+                has_cjk,
+            };
+
+            let (kg_res, qq_res, ne_res, lr_res) = tokio::join!(
+                self.fetch_kugou_scored(kw_query, &target, &all_clean_no_err),
+                self.fetch_qqmusic_scored(kw_query, &target, &all_clean_no_err),
+                self.fetch_netease_scored(kw_query, &target, &all_clean_no_err),
+                self.fetch_lrclib_scored(kw_query, &target, &all_clean_no_err),
+            );
+
+            if self.is_lyrics_req_superseded(req_seq, &req_sig) {
+                return None;
+            }
+
+            for cand in [kg_res, qq_res, ne_res, lr_res].into_iter().flatten() {
+                let better = best_overall
+                    .as_ref()
+                    .map(|(sc, _, _, _)| cand.0 > *sc)
+                    .unwrap_or(true);
+                if better {
+                    best_overall = Some(cand);
+                }
+            }
+
+            if let Some((sc, _, _, _)) = &best_overall {
+                if *sc >= 88.0 {
+                    break;
+                }
+            }
+        }
+
+        if self.is_lyrics_req_superseded(req_seq, &req_sig) {
+            return None;
+        }
+
+        if let Some((score, raw_lrc, lines, src_dur)) = best_overall {
+            if score >= 62.0 && !lines.is_empty() {
+                let _ = fs::write(&cache_path_v3, raw_lrc.as_bytes());
+                return Some((lines, src_dur));
+            }
+        }
+
+        // Only write 24h negative cache when duration > 5s AND every online source had zero errors
+        if duration_sec > 5.0 && all_clean_no_err.load(Ordering::Relaxed) {
+            let _ = fs::write(&cache_path_v3, format!("#NONE|{now_unix}"));
+        }
+
+        Some((Vec::new(), None))
     }
 
-    async fn fetch_netease_lrc(&self, query: &str) -> Option<String> {
+    async fn fetch_kugou_scored(
+        &self,
+        query: &str,
+        target: &LyricMatchTarget<'_>,
+        no_err: &AtomicBool,
+    ) -> Option<(f64, String, Vec<LyricLine>, Option<f64>)> {
+        // mobilecdn.kugou.com often fails TLS handshake on HTTPS; HTTP matches fly-island & Lyricify
         let search_url = format!(
-            "https://music.163.com/api/search/get/web?s={}&type=1&limit=3",
+            "http://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword={}&page=1&pagesize=20",
             urlencoding::encode(query)
         );
-        let resp = self
-            .http
-            .get(&search_url)
-            .header("Referer", "https://music.163.com/")
-            .send()
-            .await
-            .ok()?;
-        let json: Value = resp.json().await.ok()?;
-        let song_id = json
-            .get("result")?
-            .get("songs")?
-            .as_array()?
-            .first()?
-            .get("id")?
-            .as_i64()?;
-
-        let lyric_url =
-            format!("https://music.163.com/api/song/lyric?id={song_id}&lv=1&kv=1&tv=-1");
-        let lresp = self
-            .http
-            .get(&lyric_url)
-            .header("Referer", "https://music.163.com/")
-            .send()
-            .await
-            .ok()?;
-        let ljson: Value = lresp.json().await.ok()?;
-        let lrc = ljson
-            .get("lrc")?
-            .get("lyric")?
-            .as_str()?
-            .trim()
-            .to_string();
-        if lrc.is_empty() {
-            None
-        } else {
-            Some(lrc)
+        let resp = match self.http.get(&search_url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            _ => {
+                no_err.store(false, Ordering::Relaxed);
+                return None;
+            }
+        };
+        let json: Value = match resp.json().await {
+            Ok(j) => j,
+            Err(_) => {
+                no_err.store(false, Ordering::Relaxed);
+                return None;
+            }
+        };
+        if json.get("status").and_then(Value::as_i64) == Some(0)
+            || json.get("errcode").and_then(Value::as_i64).is_some_and(|c| c != 0)
+        {
+            no_err.store(false, Ordering::Relaxed);
+            return None;
         }
+        let list = json
+            .get("data")
+            .and_then(|d| d.get("info"))
+            .and_then(Value::as_array)?;
+
+        let src_bonus = if target.has_cjk { 1.5 } else { 0.0 };
+        let mut ranked: Vec<(f64, String, f64)> = Vec::new();
+        for item in list {
+            let hash = item
+                .get("hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if hash.is_empty() {
+                continue;
+            }
+            let sname = item
+                .get("songname")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let artist = item
+                .get("singername")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let album = item
+                .get("album_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let dur = item
+                .get("duration")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let sc = score_lyric_candidate(target, sname, artist, album, dur) + src_bonus;
+            if sc >= 60.0 {
+                ranked.push((sc, hash.to_string(), dur));
+            }
+        }
+        ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (sc, hash, dur_sec) in ranked.into_iter().take(3) {
+            let dur_ms = (dur_sec * 1000.0).round() as i64;
+            // Omit noisy keyword param so Kugou returns exact hash candidates
+            let lsearch = format!(
+                "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash={}&duration={}",
+                urlencoding::encode(&hash),
+                dur_ms.max(0)
+            );
+            let Ok(lresp) = self.http.get(&lsearch).send().await else {
+                no_err.store(false, Ordering::Relaxed);
+                continue;
+            };
+            let Ok(ljson) = lresp.json::<Value>().await else {
+                no_err.store(false, Ordering::Relaxed);
+                continue;
+            };
+            if ljson.get("status").and_then(Value::as_i64) == Some(0) {
+                no_err.store(false, Ordering::Relaxed);
+                continue;
+            }
+            let Some(cand) = ljson
+                .get("candidates")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+            else {
+                continue;
+            };
+            let id = cand
+                .get("id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(ToString::to_string)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            let accesskey = cand
+                .get("accesskey")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if id.is_empty() || accesskey.is_empty() {
+                continue;
+            }
+            let dur_opt = (dur_sec > 5.0).then_some(dur_sec);
+
+            // Prefer Kugou native KRC (broader catalog than LRC), fallback to fmt=lrc
+            let krc_url = format!(
+                "https://lyrics.kugou.com/download?ver=1&client=pc&id={}&accesskey={}&fmt=krc&charset=utf8",
+                urlencoding::encode(&id),
+                urlencoding::encode(accesskey)
+            );
+            if let Ok(dresp) = self.http.get(&krc_url).send().await {
+                if let Ok(djson) = dresp.json::<Value>().await {
+                    if let Some(b64) = djson.get("content").and_then(Value::as_str) {
+                        if let Some(raw_krc) = lyrics_native::decrypt_krc_base64(b64) {
+                            if let Some((lrc, krc_dur)) = lyrics_native::parse_krc_to_lrc(&raw_krc) {
+                                let lines = parse_lrc_clean(&lrc, target.duration_sec);
+                                if lines.len() >= 2 {
+                                    return Some((sc, lrc, lines, dur_opt.or(krc_dur)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let lrc_url = format!(
+                "https://lyrics.kugou.com/download?ver=1&client=pc&id={}&accesskey={}&fmt=lrc&charset=utf8",
+                urlencoding::encode(&id),
+                urlencoding::encode(accesskey)
+            );
+            let Ok(dresp) = self.http.get(&lrc_url).send().await else {
+                no_err.store(false, Ordering::Relaxed);
+                continue;
+            };
+            let Ok(djson) = dresp.json::<Value>().await else {
+                continue;
+            };
+            let Some(b64) = djson.get("content").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Ok(bytes) = BASE64.decode(b64.trim()) {
+                let text = String::from_utf8_lossy(&bytes).to_string();
+                let lines = parse_lrc_clean(&text, target.duration_sec);
+                if lines.len() >= 2 {
+                    return Some((sc, text, lines, dur_opt));
+                }
+            }
+        }
+        None
     }
 
-    async fn fetch_lrclib_lrc(&self, query: &str, duration_sec: f64) -> Option<String> {
+    async fn fetch_qqmusic_by_mid(
+        &self,
+        mid: &str,
+        target_dur_sec: f64,
+        no_err: &AtomicBool,
+    ) -> Option<(String, Vec<LyricLine>)> {
+        let lurl = format!(
+            "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={}&format=json&nobase64=1",
+            urlencoding::encode(mid)
+        );
+        let Ok(lresp) = self
+            .http
+            .get(&lurl)
+            .header("Referer", "https://y.qq.com/")
+            .send()
+            .await
+        else {
+            no_err.store(false, Ordering::Relaxed);
+            return None;
+        };
+        let Ok(raw_body) = lresp.text().await else {
+            return None;
+        };
+        let trimmed = raw_body
+            .trim()
+            .trim_start_matches("MusicJsonCallback(")
+            .trim_end_matches(')');
+        let Ok(ljson) = serde_json::from_str::<Value>(trimmed) else {
+            return None;
+        };
+        if let Some(code) = ljson.get("code").and_then(Value::as_i64) {
+            if code != 0 && code != -1901 {
+                no_err.store(false, Ordering::Relaxed);
+                return None;
+            }
+        }
+        let lfield = ljson.get("lyric").and_then(Value::as_str)?;
+        let decoded = if lfield.trim_start().starts_with('[') {
+            lfield.to_string()
+        } else {
+            BASE64
+                .decode(lfield.trim())
+                .ok()
+                .map(|b| String::from_utf8_lossy(&b).to_string())
+                .unwrap_or_else(|| lfield.to_string())
+        };
+        let lines = parse_lrc_clean(&decoded, target_dur_sec);
+        (lines.len() >= 2).then_some((decoded, lines))
+    }
+
+    async fn fetch_qqmusic_by_track_id(
+        &self,
+        qq_id: &str,
+        target_dur_sec: f64,
+        no_err: &AtomicBool,
+    ) -> Option<(String, Vec<LyricLine>)> {
+        let mid = if qq_id.bytes().all(|b| b.is_ascii_digit()) {
+            let song_id = qq_id.parse::<u64>().ok()?;
+            let data = serde_json::json!({
+                "comm": { "ct": 24, "cv": 0, "format": "json" },
+                "req": {
+                    "module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq",
+                    "param": { "song_id": song_id }
+                }
+            });
+            let url = format!(
+                "https://u.y.qq.com/cgi-bin/musicu.fcg?data={}",
+                urlencoding::encode(&data.to_string())
+            );
+            let resp = self
+                .http
+                .get(&url)
+                .header("Referer", "https://y.qq.com/")
+                .send()
+                .await
+                .ok()?;
+            let json: Value = resp.json().await.ok()?;
+            json.pointer("/req/data/track_info/mid")
+                .and_then(Value::as_str)?
+                .to_string()
+        } else {
+            qq_id.to_string()
+        };
+        self.fetch_qqmusic_by_mid(&mid, target_dur_sec, no_err).await
+    }
+
+    async fn fetch_qqmusic_scored(
+        &self,
+        query: &str,
+        target: &LyricMatchTarget<'_>,
+        no_err: &AtomicBool,
+    ) -> Option<(f64, String, Vec<LyricLine>, Option<f64>)> {
+        let mut list_opt: Option<Vec<Value>> = None;
+
+        // 1) Primary: client_search_cp (lightweight & reliable)
+        let cp_url = format!(
+            "https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w={}&format=json&p=1&n=15",
+            urlencoding::encode(query)
+        );
+        if let Ok(r) = self
+            .http
+            .get(&cp_url)
+            .header("Referer", "https://y.qq.com/")
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                if let Ok(j) = r.json::<Value>().await {
+                    if j.get("code").and_then(Value::as_i64) == Some(0) {
+                        if let Some(arr) = j
+                            .pointer("/data/song/list")
+                            .and_then(Value::as_array)
+                            .filter(|a| !a.is_empty())
+                        {
+                            list_opt = Some(arr.clone());
+                        }
+                    } else {
+                        no_err.store(false, Ordering::Relaxed);
+                    }
+                }
+            } else {
+                no_err.store(false, Ordering::Relaxed);
+            }
+        } else {
+            no_err.store(false, Ordering::Relaxed);
+        }
+
+        // 2) Fallback: musicu.fcg WITH required "comm" header
+        if list_opt.is_none() {
+            let body = serde_json::json!({
+                "comm": { "ct": 24, "cv": 0, "format": "json" },
+                "req": {
+                    "module": "music.search.SearchCgiService",
+                    "method": "DoSearchForQQMusicDesktop",
+                    "param": {
+                        "query": query,
+                        "page_num": 1,
+                        "num_per_page": 15,
+                        "search_type": 0
+                    }
+                }
+            });
+            match self
+                .http
+                .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+                .header("Referer", "https://y.qq.com/")
+                .header("Origin", "https://y.qq.com")
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(j) = r.json::<Value>().await {
+                        if j.get("code").and_then(Value::as_i64) == Some(0) {
+                            if let Some(arr) = j
+                                .pointer("/req/data/body/song/list")
+                                .and_then(Value::as_array)
+                            {
+                                list_opt = Some(arr.clone());
+                            }
+                        } else {
+                            no_err.store(false, Ordering::Relaxed);
+                        }
+                    }
+                }
+                _ => {
+                    no_err.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let list = list_opt?;
+        let src_bonus = if target.has_cjk { 0.8 } else { 0.3 };
+        let mut ranked: Vec<(f64, String, f64)> = Vec::new();
+        for item in &list {
+            let mid = item
+                .get("mid")
+                .or_else(|| item.get("songmid"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                continue;
+            }
+            let sname = item
+                .get("name")
+                .or_else(|| item.get("songname"))
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let artist = item
+                .get("singer")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| s.get("name").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let album = item
+                .get("albumname")
+                .or_else(|| item.pointer("/album/name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let dur = item
+                .get("interval")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let sc = score_lyric_candidate(target, sname, &artist, album, dur) + src_bonus;
+            if sc >= 60.0 {
+                ranked.push((sc, mid.to_string(), dur));
+            }
+        }
+        ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (sc, mid, dur_sec) in ranked.into_iter().take(3) {
+            if let Some((decoded, lines)) =
+                self.fetch_qqmusic_by_mid(&mid, target.duration_sec, no_err).await
+            {
+                return Some((sc, decoded, lines, (dur_sec > 5.0).then_some(dur_sec)));
+            }
+        }
+        None
+    }
+
+    async fn fetch_netease_by_id(
+        &self,
+        song_id: i64,
+        target_dur_sec: f64,
+        no_err: &AtomicBool,
+    ) -> Option<(String, Vec<LyricLine>)> {
+        let urls = [
+            format!("https://music.163.com/api/song/lyric/v1?id={song_id}&lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1&cp=false"),
+            format!("https://music.163.com/api/song/lyric?id={song_id}&lv=-1&kv=-1&tv=-1"),
+        ];
+        for lyric_url in &urls {
+            let Ok(lresp) = self
+                .http
+                .get(lyric_url)
+                .header("Referer", "https://music.163.com/")
+                .send()
+                .await
+            else {
+                no_err.store(false, Ordering::Relaxed);
+                continue;
+            };
+            let Ok(ljson) = lresp.json::<Value>().await else {
+                continue;
+            };
+            if ljson.get("code").and_then(Value::as_i64).is_some_and(|c| c != 200) {
+                no_err.store(false, Ordering::Relaxed);
+                continue;
+            }
+            if let Some(lrc) = ljson
+                .get("lrc")
+                .and_then(|l| l.get("lyric"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let lines = parse_lrc_clean(lrc, target_dur_sec);
+                if lines.len() >= 2 {
+                    return Some((lrc.to_string(), lines));
+                }
+            }
+            if let Some(yrc) = ljson
+                .get("yrc")
+                .and_then(|l| l.get("lyric"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(lrc) = lyrics_native::parse_yrc_to_lrc(yrc) {
+                    let lines = parse_lrc_clean(&lrc, target_dur_sec);
+                    if lines.len() >= 2 {
+                        return Some((lrc, lines));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    async fn fetch_netease_scored(
+        &self,
+        query: &str,
+        target: &LyricMatchTarget<'_>,
+        no_err: &AtomicBool,
+    ) -> Option<(f64, String, Vec<LyricLine>, Option<f64>)> {
+        let urls = [
+            format!(
+                "http://music.163.com/api/search/get/web?s={}&type=1&offset=0&limit=20",
+                urlencoding::encode(query)
+            ),
+            format!(
+                "https://music.163.com/api/cloudsearch/pc?s={}&type=1&offset=0&limit=20",
+                urlencoding::encode(query)
+            ),
+        ];
+
+        let mut songs_opt: Option<Vec<Value>> = None;
+        for u in &urls {
+            match self
+                .http
+                .get(u)
+                .header("Referer", "https://music.163.com/")
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(j) = r.json::<Value>().await {
+                        if j.get("code").and_then(Value::as_i64) != Some(200) {
+                            // Anti-bot (-460 / 406) must mark error so we never pollute negative cache
+                            no_err.store(false, Ordering::Relaxed);
+                            continue;
+                        }
+                        if let Some(arr) = j
+                            .get("result")
+                            .and_then(|res| res.get("songs"))
+                            .and_then(Value::as_array)
+                            .filter(|a| !a.is_empty())
+                        {
+                            songs_opt = Some(arr.clone());
+                            break;
+                        }
+                    } else {
+                        no_err.store(false, Ordering::Relaxed);
+                    }
+                }
+                _ => {
+                    no_err.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+        let songs = songs_opt?;
+
+        let src_bonus = if target.has_cjk { 1.1 } else { 0.9 };
+        let mut ranked: Vec<(f64, i64, f64)> = Vec::new();
+        for s in &songs {
+            let Some(id) = s.get("id").and_then(Value::as_i64) else {
+                continue;
+            };
+            let sname = s.get("name").and_then(Value::as_str).unwrap_or("");
+            let artist = s
+                .get("ar")
+                .or_else(|| s.get("artists"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.get("name").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let album = s
+                .pointer("/al/name")
+                .or_else(|| s.pointer("/album/name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let dur_sec = s
+                .get("dt")
+                .or_else(|| s.get("duration"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                / 1000.0;
+            let sc = score_lyric_candidate(target, sname, &artist, album, dur_sec) + src_bonus;
+            if sc >= 60.0 {
+                ranked.push((sc, id, dur_sec));
+            }
+        }
+        ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        for (sc, song_id, dur_sec) in ranked.into_iter().take(3) {
+            if let Some((lrc, lines)) =
+                self.fetch_netease_by_id(song_id, target.duration_sec, no_err).await
+            {
+                return Some((sc, lrc, lines, (dur_sec > 5.0).then_some(dur_sec)));
+            }
+        }
+        None
+    }
+
+    async fn fetch_lrclib_scored(
+        &self,
+        query: &str,
+        target: &LyricMatchTarget<'_>,
+        no_err: &AtomicBool,
+    ) -> Option<(f64, String, Vec<LyricLine>, Option<f64>)> {
+        let src_bonus = if target.has_cjk { 0.0 } else { 1.5 };
+
+        // 1) Fast exact endpoint when artist + duration are known
+        if !target.allow_title_only && !target.artist.is_empty() && target.duration_sec > 5.0 {
+            let exact_url = format!(
+                "https://lrclib.net/api/get?track_name={}&artist_name={}&duration={}",
+                urlencoding::encode(target.search_title),
+                urlencoding::encode(target.artist),
+                target.duration_sec.round() as i64
+            );
+            if let Ok(r) = self.http.get(&exact_url).send().await {
+                if r.status().is_success() {
+                    if let Ok(item) = r.json::<Value>().await {
+                        if let Some(synced) = item
+                            .get("syncedLyrics")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let sname = item
+                                .get("trackName")
+                                .or_else(|| item.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or(target.search_title);
+                            let artist = item
+                                .get("artistName")
+                                .and_then(Value::as_str)
+                                .unwrap_or(target.artist);
+                            let album = item
+                                .get("albumName")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let dur = item
+                                .get("duration")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(target.duration_sec);
+                            let sc = score_lyric_candidate(target, sname, artist, album, dur) + src_bonus;
+                            if sc >= 62.0 {
+                                let lines = parse_lrc_clean(synced, target.duration_sec);
+                                if lines.len() >= 2 {
+                                    return Some((sc, synced.to_string(), lines, (dur > 5.0).then_some(dur)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2) Search endpoint
         let url = format!(
             "https://lrclib.net/api/search?q={}",
             urlencoding::encode(query)
         );
-        let resp = self.http.get(&url).send().await.ok()?;
-        let arr: Vec<Value> = resp.json().await.ok()?;
-        let mut best: Option<(f64, String)> = None;
-        for item in arr {
+        let resp = match self.http.get(&url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            _ => {
+                no_err.store(false, Ordering::Relaxed);
+                return None;
+            }
+        };
+        let arr: Vec<Value> = match resp.json().await {
+            Ok(a) => a,
+            Err(_) => {
+                no_err.store(false, Ordering::Relaxed);
+                return None;
+            }
+        };
+
+        let mut best: Option<(f64, String, Vec<LyricLine>, Option<f64>)> = None;
+        for item in arr.into_iter().take(12) {
             let Some(synced) = item
                 .get("syncedLyrics")
                 .and_then(Value::as_str)
@@ -271,17 +1231,32 @@ impl NativeDataService {
             else {
                 continue;
             };
+            let sname = item
+                .get("trackName")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let artist = item
+                .get("artistName")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let album = item
+                .get("albumName")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let dur = item.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-            let diff = if duration_sec > 1.0 && dur > 1.0 {
-                (dur - duration_sec).abs()
-            } else {
-                0.0
-            };
-            if best.as_ref().map(|(d, _)| diff < *d).unwrap_or(true) {
-                best = Some((diff, synced.to_string()));
+            let sc = score_lyric_candidate(target, sname, artist, album, dur) + src_bonus;
+            if sc < 60.0 {
+                continue;
+            }
+            if best.as_ref().map(|(b, _, _, _)| sc > *b).unwrap_or(true) {
+                let lines = parse_lrc_clean(synced, target.duration_sec);
+                if lines.len() >= 2 {
+                    best = Some((sc, synced.to_string(), lines, (dur > 5.0).then_some(dur)));
+                }
             }
         }
-        best.map(|(_, s)| s)
+        best
     }
 
     pub async fn fetch_calendar_ics(
@@ -358,6 +1333,18 @@ impl NativeDataService {
             .lock()
             .clone()
             .unwrap_or_default()
+    }
+
+    pub fn get_effective_photo_slots(&self) -> Vec<String> {
+        let explicit = self.referenced_photos.lock().clone().unwrap_or_default();
+        let has_any_valid_explicit = explicit
+            .iter()
+            .any(|p| !p.trim().is_empty() && Path::new(p).is_file());
+        if has_any_valid_explicit {
+            explicit
+        } else {
+            scan_default_pictures_folder()
+        }
     }
 
     pub fn list_local_photo_urls(&self, cache_dir: &Path) -> (Vec<String>, Vec<String>) {
@@ -647,31 +1634,43 @@ fn ensure_photo_thumbnail(src: &Path, cache_dir: &Path) -> Option<String> {
     Some(name)
 }
 
+fn request_fresh_smtc_manager() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
+    let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
+    op.get().ok()
+}
+
+fn is_session_playing(sess: &GlobalSystemMediaTransportControlsSession) -> bool {
+    sess.GetPlaybackInfo()
+        .and_then(|p| p.PlaybackStatus())
+        .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        .unwrap_or(false)
+}
+
 fn collect_media_snapshot_mta(
+    watcher: &mut SmtcEventWatcher,
+    tl_tracker: &mut SmtcTimelineTracker,
+    smtc_tx: &Sender<SmtcCmd>,
     preferred_app_id: &Mutex<Option<String>>,
+    last_active_app_id: &Mutex<Option<String>>,
     cover_cache: &Mutex<HashMap<String, Option<String>>>,
 ) -> MediaSnapshot {
-    let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
-        return MediaSnapshot::default();
-    };
-    let Ok(mgr) = op.get() else {
+    let Some(mgr) = request_fresh_smtc_manager() else {
         return MediaSnapshot::default();
     };
     let Ok(sessions_vec) = mgr.GetSessions() else {
         return MediaSnapshot::default();
     };
     let count = sessions_vec.Size().unwrap_or(0);
-    if count == 0 {
-        return MediaSnapshot::default();
-    }
-
     let mut all: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
     for i in 0..count {
         if let Ok(s) = sessions_vec.GetAt(i) {
             all.push(s);
         }
     }
+    watcher.sync_subscriptions(&mgr, &all, smtc_tx);
+
     if all.is_empty() {
+        *last_active_app_id.lock() = None;
         return MediaSnapshot::default();
     }
 
@@ -685,19 +1684,41 @@ fn collect_media_snapshot_mta(
                 .map(|h| h.to_string_lossy())
                 .unwrap_or_default();
             if id.eq_ignore_ascii_case(p) {
-                selected = Some(s.clone());
+                if is_session_playing(s) || !all.iter().any(is_session_playing) {
+                    selected = Some(s.clone());
+                } else {
+                    // Another player started playing actively; release stale manual pin so active music syncs
+                    *preferred_app_id.lock() = None;
+                }
                 break;
             }
         }
     }
     if selected.is_none() {
-        selected = mgr.GetCurrentSession().ok();
+        let current_opt = mgr.GetCurrentSession().ok();
+        if let Some(ref cur) = current_opt {
+            if is_session_playing(cur) {
+                selected = Some(cur.clone());
+            }
+        }
+        if selected.is_none() {
+            if let Some(playing_sess) = all.iter().find(|s| is_session_playing(s)) {
+                selected = Some(playing_sess.clone());
+            } else {
+                selected = current_opt;
+            }
+        }
     }
     let active = selected.unwrap_or_else(|| all[0].clone());
     let active_id = active
         .SourceAppUserModelId()
         .map(|h| h.to_string_lossy())
         .unwrap_or_default();
+    *last_active_app_id.lock() = if active_id.is_empty() {
+        None
+    } else {
+        Some(active_id.clone())
+    };
 
     let mut session_items = Vec::new();
     for s in &all {
@@ -711,7 +1732,7 @@ fn collect_media_snapshot_mta(
             .and_then(|p| p.PlaybackStatus())
             .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
             .unwrap_or(false);
-        let (stitle, sartist, _) = read_session_props(s);
+        let (stitle, sartist, _, _) = read_session_props(s);
         session_items.push(MediaSessionItem {
             is_selected: sid.eq_ignore_ascii_case(&active_id),
             app_id: sid,
@@ -726,21 +1747,30 @@ fn collect_media_snapshot_mta(
         });
     }
 
-    let is_playing = active
-        .GetPlaybackInfo()
-        .and_then(|p| p.PlaybackStatus())
+    let pb_info = active.GetPlaybackInfo().ok();
+    let is_playing = pb_info
+        .as_ref()
+        .and_then(|p| p.PlaybackStatus().ok())
         .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
         .unwrap_or(false);
+    let playback_rate = pb_info
+        .as_ref()
+        .and_then(|p| p.PlaybackRate().ok())
+        .and_then(|r| r.Value().ok())
+        .filter(|r| r.is_finite() && *r > 0.1 && *r <= 4.0)
+        .unwrap_or(1.0);
 
-    let (raw_title, raw_artist, album) = read_session_props(&active);
+    let (raw_title, raw_artist, album, track_id) = read_session_props(&active);
     let title = if raw_title.trim().is_empty() {
         "正在播放".to_string()
     } else {
         raw_title.trim().to_string()
     };
-    let artist = raw_artist.trim().to_string();
+    let artist = clean_smtc_artist(raw_artist.trim(), album.trim());
 
-    let (pos_sec, dur_sec) = read_timeline(&active, is_playing);
+    let track_key = format!("{active_id}|{title}|{artist}");
+    let (pos_sec, dur_sec) =
+        read_timeline(&active, is_playing, playback_rate, &track_key, tl_tracker);
     let ratio = if dur_sec > 0.1 {
         (pos_sec / dur_sec).clamp(0.0, 1.0)
     } else {
@@ -749,16 +1779,18 @@ fn collect_media_snapshot_mta(
 
     let cache_key = format!("{active_id}|{title}|{artist}");
     let cover_data_url = {
-        let existing = cover_cache.lock().get(&cache_key).cloned();
-        if let Some(cached) = existing {
-            cached
+        let existing = cover_cache.lock().get(&cache_key).cloned().flatten();
+        if existing.is_some() {
+            existing
         } else {
             let loaded = read_session_cover_data_url(&active);
-            let mut guard = cover_cache.lock();
-            if guard.len() > 24 {
-                guard.clear();
+            if loaded.is_some() {
+                let mut guard = cover_cache.lock();
+                if guard.len() > 24 {
+                    guard.clear();
+                }
+                guard.insert(cache_key, loaded.clone());
             }
-            guard.insert(cache_key, loaded.clone());
             loaded
         }
     };
@@ -770,6 +1802,7 @@ fn collect_media_snapshot_mta(
         title,
         artist,
         album,
+        track_id,
         is_playing,
         position_sec: pos_sec,
         duration_sec: dur_sec,
@@ -783,14 +1816,12 @@ fn collect_media_snapshot_mta(
 
 fn control_media_mta(
     preferred_app_id: &Mutex<Option<String>>,
+    last_active_app_id: &Mutex<Option<String>>,
     action: &str,
     app_id: Option<&str>,
     seek_sec: Option<f64>,
 ) {
-    let Ok(op) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync() else {
-        return;
-    };
-    let Ok(mgr) = op.get() else {
+    let Some(mgr) = request_fresh_smtc_manager() else {
         return;
     };
 
@@ -798,7 +1829,8 @@ fn control_media_mta(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .or_else(|| preferred_app_id.lock().clone());
+        .or_else(|| preferred_app_id.lock().clone())
+        .or_else(|| last_active_app_id.lock().clone());
 
     let mut session: Option<GlobalSystemMediaTransportControlsSession> = None;
     if let (Some(tid), Ok(list)) = (&target_id, mgr.GetSessions()) {
@@ -818,9 +1850,13 @@ fn control_media_mta(
     }
     if session.is_none() {
         session = mgr.GetCurrentSession().ok().or_else(|| {
-            mgr.GetSessions()
-                .ok()
-                .and_then(|l| if l.Size().unwrap_or(0) > 0 { l.GetAt(0).ok() } else { None })
+            mgr.GetSessions().ok().and_then(|l| {
+                if l.Size().unwrap_or(0) > 0 {
+                    l.GetAt(0).ok()
+                } else {
+                    None
+                }
+            })
         });
     }
     let Some(sess) = session else {
@@ -829,26 +1865,98 @@ fn control_media_mta(
 
     match action {
         "playPause" | "toggle" => {
-            if let Ok(op) = sess.TryTogglePlayPauseAsync() {
-                let _ = op.get();
+            let pb = sess.GetPlaybackInfo().ok();
+            let currently_playing = pb
+                .as_ref()
+                .and_then(|p| p.PlaybackStatus().ok())
+                .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                .unwrap_or(false);
+            let ctrls = pb.as_ref().and_then(|p| p.Controls().ok());
+
+            let mut used_toggle = false;
+            let mut handled = false;
+            if currently_playing {
+                let can_pause = ctrls
+                    .as_ref()
+                    .and_then(|c| c.IsPauseEnabled().ok())
+                    .unwrap_or(true);
+                if can_pause {
+                    if let Ok(op) = sess.TryPauseAsync() {
+                        handled = op.get().unwrap_or(false);
+                    }
+                }
+            } else {
+                let can_play = ctrls
+                    .as_ref()
+                    .and_then(|c| c.IsPlayEnabled().ok())
+                    .unwrap_or(true);
+                if can_play {
+                    if let Ok(op) = sess.TryPlayAsync() {
+                        handled = op.get().unwrap_or(false);
+                    }
+                }
+            }
+
+            if !handled {
+                used_toggle = true;
+                if let Ok(op) = sess.TryTogglePlayPauseAsync() {
+                    let _ = op.get();
+                }
+            }
+
+            // Wait up to 360ms for Electron/Chromium players (e.g. SodaMusic/NetEase/QQMusic) to transition PlaybackStatus
+            for step in 0..8 {
+                std::thread::sleep(Duration::from_millis(45));
+                if is_session_playing(&sess) != currently_playing {
+                    break;
+                }
+                if step == 3 && !used_toggle {
+                    used_toggle = true;
+                    if let Ok(op) = sess.TryTogglePlayPauseAsync() {
+                        let _ = op.get();
+                    }
+                }
             }
         }
         "next" => {
+            let (old_title, _, _, _) = read_session_props(&sess);
             if let Ok(op) = sess.TrySkipNextAsync() {
                 let _ = op.get();
             }
+            for _ in 0..7 {
+                std::thread::sleep(Duration::from_millis(55));
+                let (new_title, _, _, _) = read_session_props(&sess);
+                if !new_title.is_empty() && new_title != old_title {
+                    break;
+                }
+            }
         }
         "prev" => {
+            let (old_title, _, _, _) = read_session_props(&sess);
             if let Ok(op) = sess.TrySkipPreviousAsync() {
                 let _ = op.get();
+            }
+            for _ in 0..7 {
+                std::thread::sleep(Duration::from_millis(55));
+                let (new_title, _, _, _) = read_session_props(&sess);
+                if !new_title.is_empty() && new_title != old_title {
+                    break;
+                }
             }
         }
         "seek" => {
             if let Some(sec) = seek_sec {
-                let ticks = (sec.max(0.0) * 10_000_000.0).round() as i64;
+                let start_ticks = sess
+                    .GetTimelineProperties()
+                    .ok()
+                    .and_then(|tl| tl.StartTime().ok())
+                    .map(|t| t.Duration)
+                    .unwrap_or(0);
+                let ticks = start_ticks + (sec.max(0.0) * 10_000_000.0).round() as i64;
                 if let Ok(op) = sess.TryChangePlaybackPositionAsync(ticks) {
                     let _ = op.get();
                 }
+                std::thread::sleep(Duration::from_millis(60));
             }
         }
         _ => {}
@@ -857,12 +1965,12 @@ fn control_media_mta(
 
 fn read_session_props(
     sess: &GlobalSystemMediaTransportControlsSession,
-) -> (String, String, String) {
+) -> (String, String, String, Option<String>) {
     let Ok(op) = sess.TryGetMediaPropertiesAsync() else {
-        return (String::new(), String::new(), String::new());
+        return (String::new(), String::new(), String::new(), None);
     };
     let Ok(props) = op.get() else {
-        return (String::new(), String::new(), String::new());
+        return (String::new(), String::new(), String::new(), None);
     };
     let title = props.Title().map(|h| h.to_string_lossy()).unwrap_or_default();
     let artist = props.Artist().map(|h| h.to_string_lossy()).unwrap_or_default();
@@ -870,12 +1978,43 @@ fn read_session_props(
         .AlbumTitle()
         .map(|h| h.to_string_lossy())
         .unwrap_or_default();
-    (title, artist, album)
+    let mut track_id = None;
+    if let Ok(genres) = props.Genres() {
+        let n = genres.Size().unwrap_or(0);
+        for i in 0..n {
+            if let Ok(g) = genres.GetAt(i) {
+                let s = g.to_string_lossy();
+                let t = s.trim();
+                if t.starts_with("NCM-") || t.starts_with("QQ-") {
+                    track_id = Some(t.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    (title, artist, album, track_id)
+}
+
+fn clean_smtc_artist(raw_artist: &str, album: &str) -> String {
+    // Strip Apple Music / player "Artist — Album" concatenation
+    for sep in [" — ", " – ", " - "] {
+        if let Some((left, right)) = raw_artist.split_once(sep) {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && (!album.is_empty() && r.eq_ignore_ascii_case(album)) {
+                return l.to_string();
+            }
+        }
+    }
+    raw_artist.to_string()
 }
 
 fn read_timeline(
     sess: &GlobalSystemMediaTransportControlsSession,
     is_playing: bool,
+    playback_rate: f64,
+    track_key: &str,
+    tracker: &mut SmtcTimelineTracker,
 ) -> (f64, f64) {
     let Ok(tl) = sess.GetTimelineProperties() else {
         return (0.0, 0.0);
@@ -883,19 +2022,63 @@ fn read_timeline(
     let start_ticks = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
     let end_ticks = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
     let pos_ticks = tl.Position().map(|t| t.Duration).unwrap_or(0);
+    let last_upd_ut = tl.LastUpdatedTime().map(|t| t.UniversalTime).unwrap_or(0);
 
-    let dur_sec = ((end_ticks - start_ticks).max(0) as f64) / 10_000_000.0;
-    let mut pos_sec = ((pos_ticks - start_ticks).max(0) as f64) / 10_000_000.0;
+    let mut dur_sec = ((end_ticks - start_ticks).max(0) as f64) / 10_000_000.0;
+    let raw_pos_sec = ((pos_ticks - start_ticks).max(0) as f64) / 10_000_000.0;
 
-    if is_playing {
-        if let Ok(last_upd) = tl.LastUpdatedTime() {
-            // Windows::Foundation::DateTime UniversalTime is 100-ns intervals since 1601-01-01 UTC
-            const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
-            if last_upd.UniversalTime > EPOCH_DIFF_100NS {
-                let upd_unix_ms = (last_upd.UniversalTime - EPOCH_DIFF_100NS) / 10_000;
-                let now_ms = Utc::now().timestamp_millis();
-                let elapsed_sec = ((now_ms - upd_unix_ms) as f64) / 1000.0;
-                if elapsed_sec > 0.0 && elapsed_sec < 600.0 {
+    let now_inst = Instant::now();
+    if tracker.track_key != track_key {
+        let same_stale_sample = !tracker.track_key.is_empty()
+            && pos_ticks == tracker.prev_pos_ticks
+            && end_ticks == tracker.prev_end_ticks
+            && last_upd_ut == tracker.prev_upd_time
+            && raw_pos_sec > 3.0;
+        tracker.track_key = track_key.to_string();
+        tracker.track_changed_at = Some(now_inst);
+        tracker.updates_pos_without_timestamp = false;
+        if same_stale_sample {
+            return (0.0, 0.0);
+        }
+    } else {
+        // Suppress lingering stale sample right after a track switch (<1.2s)
+        if let Some(changed_at) = tracker.track_changed_at {
+            if changed_at.elapsed() < Duration::from_millis(1200)
+                && pos_ticks == tracker.prev_pos_ticks
+                && end_ticks == tracker.prev_end_ticks
+                && last_upd_ut == tracker.prev_upd_time
+                && raw_pos_sec > 5.0
+            {
+                return (0.0, 0.0);
+            }
+        }
+        // Detect players (e.g. Electron/Chromium players) that advance Position without updating LastUpdatedTime
+        if is_playing
+            && pos_ticks != tracker.prev_pos_ticks
+            && last_upd_ut > 0
+            && (last_upd_ut - tracker.prev_upd_time).abs() < 100_000
+        {
+            tracker.updates_pos_without_timestamp = true;
+        } else if last_upd_ut != tracker.prev_upd_time && pos_ticks == tracker.prev_pos_ticks {
+            tracker.updates_pos_without_timestamp = false;
+        }
+    }
+
+    tracker.prev_pos_ticks = pos_ticks;
+    tracker.prev_end_ticks = end_ticks;
+    tracker.prev_upd_time = last_upd_ut;
+
+    let mut pos_sec = raw_pos_sec;
+    if is_playing && !tracker.updates_pos_without_timestamp {
+        const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+        if last_upd_ut > EPOCH_DIFF_100NS {
+            let upd_unix_ms = (last_upd_ut - EPOCH_DIFF_100NS) / 10_000;
+            let now_ms = Utc::now().timestamp_millis();
+            let elapsed_sec = ((now_ms - upd_unix_ms) as f64 / 1000.0) * playback_rate;
+            if elapsed_sec > 0.0 && elapsed_sec < 600.0 {
+                // Guard against players that haven't tripped updates_pos_without_timestamp yet
+                // where adding elapsed_sec would overshoot song duration
+                if dur_sec <= 1.0 || raw_pos_sec + elapsed_sec <= dur_sec + 2.0 {
                     pos_sec += elapsed_sec;
                 }
             }
@@ -904,6 +2087,8 @@ fn read_timeline(
 
     if dur_sec > 0.0 {
         pos_sec = pos_sec.clamp(0.0, dur_sec);
+    } else {
+        dur_sec = 0.0;
     }
     (pos_sec, dur_sec)
 }
@@ -943,7 +2128,7 @@ fn friendly_player_name(app_id: &str) -> String {
         "QQ 音乐"
     } else if low.contains("cloudmusic") || low.contains("netease") {
         "网易云音乐"
-    } else if low.contains("soda") || low.contains("qishui") {
+    } else if low.contains("soda") || low.contains("qishui") || app_id.contains("汽水") {
         "汽水音乐"
     } else if low.contains("kugou") {
         "酷狗音乐"
@@ -1016,13 +2201,374 @@ fn strip_trailing_brackets(title: &str) -> String {
     }
 }
 
-fn parse_lrc(raw: &str) -> Vec<LyricLine> {
+struct LyricMatchTarget<'a> {
+    raw_title: &'a str,
+    search_title: &'a str,
+    artist: &'a str,
+    album: &'a str,
+    allow_title_only: bool,
+    duration_sec: f64,
+    has_cjk: bool,
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        let u = c as u32;
+        (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u)
+    })
+}
+
+fn trad_to_simp_char(c: char) -> char {
+    match c {
+        '愛' => '爱', '與' => '与', '邊' => '边', '緣' => '缘', '風' => '风', '純' => '纯',
+        '樂' => '乐', '夢' => '梦', '戀' => '恋', '淚' => '泪', '涙' => '泪', '傷' => '伤',
+        '聽' => '听', '說' => '说', '時' => '时', '間' => '间', '雲' => '云', '飛' => '飞',
+        '歸' => '归', '華' => '华', '陳' => '陈', '張' => '张', '劉' => '刘', '黃' => '黄',
+        '鄧' => '邓', '鄭' => '郑', '謝' => '谢', '鍾' => '钟', '羅' => '罗', '蘇' => '苏',
+        '蕭' => '萧', '倫' => '伦', '傑' => '杰', '學' => '学', '國' => '国', '語' => '语',
+        '粵' => '粤', '歲' => '岁', '紅' => '红', '綠' => '绿', '藍' => '蓝', '讓' => '让',
+        '誰' => '谁', '為' => '为', '無' => '无', '開' => '开', '關' => '关', '門' => '门',
+        '問' => '问', '見' => '见', '觀' => '观', '歡' => '欢', '離' => '离', '難' => '难',
+        '願' => '愿', '顧' => '顾', '顏' => '颜', '類' => '类', '顯' => '显', '驚' => '惊',
+        '驛' => '驿', '驕' => '骄', '體' => '体', '髮' => '发', '發' => '发', '點' => '点',
+        '齊' => '齐', '龍' => '龙', '龜' => '龟', '東' => '东', '車' => '车', '馬' => '马',
+        '鳥' => '鸟', '魚' => '鱼', '麥' => '麦', '麵' => '面', '麗' => '丽', '書' => '书',
+        '買' => '买', '賣' => '卖', '親' => '亲', '億' => '亿', '優' => '优', '兒' => '儿',
+        '兩' => '两', '凍' => '冻', '別' => '别', '動' => '动', '務' => '务', '勝' => '胜',
+        '區' => '区', '協' => '协', '單' => '单', '卻' => '却', '歷' => '历', '雙' => '双',
+        '葉' => '叶', '號' => '号', '嘆' => '叹', '團' => '团', '園' => '园', '場' => '场',
+        '壞' => '坏', '夠' => '够', '頭' => '头', '奪' => '夺', '奮' => '奋', '婦' => '妇',
+        '媽' => '妈', '實' => '实', '寧' => '宁', '寶' => '宝', '對' => '对', '導' => '导',
+        '將' => '将', '尋' => '寻', '盡' => '尽', '層' => '层', '嶼' => '屿', '嶺' => '岭',
+        '帶' => '带', '師' => '师', '廣' => '广', '從' => '从', '復' => '复', '後' => '后',
+        '憶' => '忆', '懷' => '怀', '態' => '态', '總' => '总', '戰' => '战', '戲' => '戏',
+        '擁' => '拥', '擇' => '择', '擊' => '击', '敗' => '败', '數' => '数', '斷' => '断',
+        '舊' => '旧', '會' => '会', '條' => '条', '極' => '极', '樓' => '楼', '樣' => '样',
+        '樹' => '树', '橋' => '桥', '殘' => '残', '氣' => '气', '決' => '决', '沒' => '没',
+        '滄' => '沧', '淺' => '浅', '溫' => '温', '灣' => '湾', '滿' => '满', '漸' => '渐',
+        '燈' => '灯', '燒' => '烧', '熱' => '热', '獨' => '独', '現' => '现', '瑤' => '瑶',
+        '畫' => '画', '異' => '异', '當' => '当', '瘋' => '疯', '著' => '着', '禮' => '礼',
+        '種' => '种', '節' => '节', '簡' => '简', '約' => '约', '紙' => '纸', '細' => '细',
+        '終' => '终', '經' => '经', '結' => '结', '絕' => '绝', '統' => '统', '絲' => '丝',
+        '網' => '网', '緊' => '紧', '線' => '线', '聲' => '声', '膚' => '肤', '臉' => '脸',
+        '蒼' => '苍', '處' => '处', '裡' => '里', '補' => '补', '裝' => '装', '覺' => '觉',
+        '記' => '记', '許' => '许', '設' => '设', '訴' => '诉', '詞' => '词', '試' => '试',
+        '詩' => '诗', '話' => '话', '該' => '该', '詳' => '详', '認' => '认', '誠' => '诚',
+        '誤' => '误', '調' => '调', '談' => '谈', '請' => '请', '諸' => '诸', '諾' => '诺',
+        '讀' => '读', '變' => '变', '貝' => '贝', '負' => '负', '財' => '财', '責' => '责',
+        '貴' => '贵', '費' => '费', '賀' => '贺', '跡' => '迹', '轉' => '转', '輕' => '轻',
+        '辭' => '辞', '農' => '农', '連' => '连', '週' => '周', '進' => '进', '遊' => '游',
+        '運' => '运', '過' => '过', '達' => '达', '違' => '违', '遙' => '遥', '遠' => '远',
+        '適' => '适', '選' => '选', '遺' => '遗', '還' => '还', '鄉' => '乡', '銀' => '银',
+        '錯' => '错', '錶' => '表', '鎮' => '镇', '鏡' => '镜', '長' => '长', '閃' => '闪',
+        '閉' => '闭', '閒' => '闲', '閣' => '阁', '陽' => '阳', '陰' => '阴', '陣' => '阵',
+        '際' => '际', '隨' => '随', '險' => '险', '隱' => '隐', '隻' => '只', '電' => '电',
+        '霧' => '雾', '靜' => '静', '響' => '响', '頁' => '页', '頂' => '顶', '頃' => '顷',
+        '項' => '项', '順' => '顺', '須' => '须', '頑' => '顽', '頓' => '顿', '頗' => '颇',
+        '領' => '领', '頻' => '频', '顆' => '颗', '題' => '题', '額' => '额', '飄' => '飘',
+        '飯' => '饭', '飲' => '饮', '飽' => '饱', '飾' => '饰', '餘' => '余', '館' => '馆',
+        '駐' => '驻', '駕' => '驾', '駛' => '驶', '驗' => '验', '鮮' => '鲜', '鳳' => '凤',
+        '鳴' => '鸣', '鴻' => '鸿', '齒' => '齿', '龐' => '庞',
+        _ => c,
+    }
+}
+
+fn normalize_for_match(input: &str) -> String {
+    static NOISE_RE: OnceLock<Regex> = OnceLock::new();
+    let noise_re = NOISE_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(feat\.?|ft\.?|remastered|remaster|deluxe|explicit|bonus\s*track|anniversary|official\s*(audio|video)|hd|hq|sq)\b").unwrap()
+    });
+    let mut s = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let half = match ch {
+            '\u{3000}' => ' ',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+            _ => ch,
+        };
+        let simp = trad_to_simp_char(half);
+        for lc in simp.to_lowercase() {
+            s.push(lc);
+        }
+    }
+    let cleaned = noise_re.replace_all(&s, " ");
+    let mut out = String::with_capacity(cleaned.len());
+    let mut prev_space = true;
+    for ch in cleaned.chars() {
+        if ch.is_alphanumeric() || contains_cjk_char(ch) {
+            out.push(ch);
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn contains_cjk_char(c: char) -> bool {
+    let u = c as u32;
+    (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u)
+}
+
+fn jaro_winkler_sim(a: &str, b: &str) -> f64 {
+    if a == b {
+        return if a.is_empty() { 0.0 } else { 1.0 };
+    }
+    let ca: Vec<char> = a.chars().collect();
+    let cb: Vec<char> = b.chars().collect();
+    if ca.is_empty() || cb.is_empty() {
+        return 0.0;
+    }
+    let la = ca.len();
+    let lb = cb.len();
+    let match_dist = (la.max(lb) / 2).saturating_sub(1);
+
+    let mut a_matches = vec![false; la];
+    let mut b_matches = vec![false; lb];
+    let mut matches = 0usize;
+
+    for i in 0..la {
+        let start = i.saturating_sub(match_dist);
+        let end = (i + match_dist + 1).min(lb);
+        for j in start..end {
+            if !b_matches[j] && ca[i] == cb[j] {
+                a_matches[i] = true;
+                b_matches[j] = true;
+                matches += 1;
+                break;
+            }
+        }
+    }
+    if matches == 0 {
+        return 0.0;
+    }
+
+    let mut k = 0usize;
+    let mut transpositions = 0usize;
+    for i in 0..la {
+        if !a_matches[i] {
+            continue;
+        }
+        while !b_matches[k] {
+            k += 1;
+        }
+        if ca[i] != cb[k] {
+            transpositions += 1;
+        }
+        k += 1;
+    }
+
+    let m = matches as f64;
+    let jaro = (m / la as f64 + m / lb as f64 + (m - (transpositions as f64) / 2.0) / m) / 3.0;
+    let prefix = ca
+        .iter()
+        .zip(cb.iter())
+        .take(4)
+        .take_while(|(x, y)| x == y)
+        .count() as f64;
+    jaro + prefix * 0.1 * (1.0 - jaro)
+}
+
+fn split_artists(raw: &str) -> Vec<String> {
+    static SPLIT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SPLIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*(?:/|、|&|,|，|;|；|×|\bfeat\.?\b|\bft\.?\b|\bwith\b|\bvs\.?\b|[\(\[（【]|[\)\]）】])\s*").unwrap()
+    });
+    re.split(raw)
+        .map(normalize_for_match)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn has_version_kw(raw: &str, kws: &[&str]) -> bool {
+    let low = normalize_for_match(raw);
+    kws.iter().any(|k| low.contains(k))
+}
+
+fn score_lyric_candidate(
+    target: &LyricMatchTarget<'_>,
+    cand_raw_title: &str,
+    cand_raw_artist: &str,
+    cand_raw_album: &str,
+    cand_dur_sec: f64,
+) -> f64 {
+    // 1) Strict duration constraint (>8s mismatch -> immediate reject)
+    let has_dur = target.duration_sec > 5.0 && cand_dur_sec > 5.0;
+    let dur_sim = if has_dur {
+        let diff = (target.duration_sec - cand_dur_sec).abs();
+        if diff > 8.0 {
+            return 0.0;
+        } else if diff <= 1.5 {
+            1.0
+        } else if diff <= 3.5 {
+            1.0 - ((diff - 1.5) / 2.0) * 0.2
+        } else {
+            0.8 * (1.0 - (diff - 3.5) / 4.5)
+        }
+    } else {
+        0.0
+    };
+
+    // 2) Title similarity (also compare non-version stripped titles so "身份 (副歌名句)" matches "身份")
+    let cand_t_norm = normalize_for_match(cand_raw_title);
+    let cand_t_stripped = normalize_for_match(&strip_trailing_brackets(cand_raw_title));
+    let t_raw_norm = normalize_for_match(target.raw_title);
+    let t_raw_stripped = normalize_for_match(&strip_trailing_brackets(target.raw_title));
+    let t_search_norm = normalize_for_match(target.search_title);
+
+    let title_sim = jaro_winkler_sim(&t_raw_norm, &cand_t_norm)
+        .max(jaro_winkler_sim(&t_raw_stripped, &cand_t_stripped))
+        .max(jaro_winkler_sim(&t_raw_stripped, &cand_t_norm))
+        .max(jaro_winkler_sim(&t_search_norm, &cand_t_stripped))
+        .max(jaro_winkler_sim(&t_search_norm, &cand_t_norm));
+    if title_sim < 0.50 {
+        return 0.0;
+    }
+
+    // 3) Artist similarity (order-independent multi-artist & alias pairing)
+    let target_artists = split_artists(target.artist);
+    let cand_artists = split_artists(cand_raw_artist);
+    let has_artist = !target.allow_title_only && !target_artists.is_empty() && !cand_artists.is_empty();
+    let mut artist_sim = 0.0_f64;
+    if !target_artists.is_empty() && !cand_artists.is_empty() {
+        let mut matched_sum = 0.0_f64;
+        for ta in &target_artists {
+            let best_for_ta = cand_artists
+                .iter()
+                .map(|ca| jaro_winkler_sim(ta, ca))
+                .fold(0.0_f64, f64::max);
+            matched_sum += best_for_ta;
+            artist_sim = artist_sim.max(best_for_ta);
+        }
+        let avg_cov = matched_sum / (target_artists.len() as f64);
+        artist_sim = artist_sim.max(avg_cov);
+    }
+
+    // 4) Weighted combination
+    let mut score = if has_artist && has_dur {
+        (title_sim * 0.40 + artist_sim * 0.25 + dur_sim * 0.35) * 100.0
+    } else if has_dur {
+        if target.allow_title_only && (title_sim < 0.85 || dur_sim < 0.72) {
+            return 0.0;
+        }
+        (title_sim * 0.62 + dur_sim * 0.38) * 96.0
+    } else if has_artist {
+        (title_sim * 0.60 + artist_sim * 0.40) * 95.0
+    } else {
+        title_sim * 82.0
+    };
+
+    // Album tie-breaker (+3 pts)
+    if !target.album.is_empty()
+        && !cand_raw_album.trim().is_empty()
+        && normalize_for_match(target.album) == normalize_for_match(cand_raw_album)
+    {
+        score += 3.0;
+    }
+
+    // 5) Version tag mismatch penalty (-40 pts; instrumental mismatch -60 pts)
+    let inst_kws = ["伴奏", "instrumental", "纯音乐", "karaoke", "卡拉ok"];
+    if has_version_kw(target.raw_title, &inst_kws) != has_version_kw(cand_raw_title, &inst_kws) {
+        score -= 60.0;
+    }
+    for group in [
+        &["live", "现场", "演唱会"][..],
+        &["remix", "混音版", "混音"][..],
+        &["dj", "dj版"][..],
+        &["acoustic", "不插电"][..],
+        &["翻唱", "cover"][..],
+        &["粤语", "cantonese"][..],
+    ] {
+        if has_version_kw(target.raw_title, group) != has_version_kw(cand_raw_title, group) {
+            score -= 40.0;
+        }
+    }
+
+    score.clamp(0.0, 100.0)
+}
+
+fn build_progressive_keywords(
+    raw_title: &str,
+    clean_title: &str,
+    clean_artist: &str,
+) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut seen = HashSet::new();
+    let primary_artist = split_artists(clean_artist)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+
+    let mut push_kw = |t: &str, a: &str| {
+        let tt = t.trim();
+        let aa = a.trim();
+        if tt.is_empty() {
+            return;
+        }
+        let q = if aa.is_empty() {
+            tt.to_string()
+        } else {
+            format!("{tt} {aa}")
+        };
+        let norm_key = q.to_lowercase();
+        if seen.insert(norm_key) {
+            out.push((tt.to_string(), aa.to_string(), q));
+        }
+    };
+
+    let dash_stripped = clean_title
+        .split(" - ")
+        .next()
+        .unwrap_or(clean_title)
+        .trim();
+
+    // 1) Exact raw title + artist
+    if !clean_artist.is_empty() {
+        push_kw(raw_title, clean_artist);
+    }
+    // 2) Stripped title (without subtitle brackets / "- version") + full artist
+    if !clean_artist.is_empty() && dash_stripped != raw_title {
+        push_kw(dash_stripped, clean_artist);
+    }
+    // 3) Stripped title + primary artist (rescues multi-artist formatting differences like "何洁, 苏醒" vs "何洁/苏醒")
+    if !primary_artist.is_empty() {
+        push_kw(dash_stripped, &primary_artist);
+    }
+    // 4) Title-only fallback (gated by strict title + duration in scorer)
+    push_kw(dash_stripped, "");
+    if dash_stripped != raw_title {
+        push_kw(raw_title, "");
+    }
+
+    out.truncate(4);
+    out
+}
+
+fn parse_lrc_clean(raw: &str, target_dur_sec: f64) -> Vec<LyricLine> {
     static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static INLINE_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static CREDIT_RE: OnceLock<Regex> = OnceLock::new();
+
     let re = TAG_RE.get_or_init(|| {
         Regex::new(r"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]").unwrap()
     });
+    let inline_re = INLINE_TAG_RE.get_or_init(|| {
+        Regex::new(r"<\d{1,2}:\d{2}(?:[\.:]\d{1,3})?>|<\d+,\d+(?:,\d+)?>").unwrap()
+    });
+    let credit_re = CREDIT_RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*(作词|作曲|编曲|制作人?|混音|母带|录音|监制|统筹|出品|发行|演唱|原唱|词|曲|编|和声|吉他|贝斯|鼓|弦乐|录音棚|op|sp)\s*[:：/丨｜]").unwrap()
+    });
+
+    let unescaped = raw
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&#32;", " ")
+        .replace("&amp;", "&");
+
     let mut out = Vec::new();
-    for line in raw.lines() {
+    for line in unescaped.lines() {
         let mut last_end = 0usize;
         let mut times = Vec::new();
         for cap in re.captures_iter(line) {
@@ -1040,14 +2586,19 @@ fn parse_lrc(raw: &str) -> Vec<LyricLine> {
             times.push(min * 60.0 + sec + frac);
         }
         if !times.is_empty() {
-            let text = line[last_end..].trim().to_string();
-            if !text.is_empty() {
-                for t in times {
-                    out.push(LyricLine {
-                        time_sec: t,
-                        text: text.clone(),
-                    });
-                }
+            let raw_txt = inline_re.replace_all(&line[last_end..], "");
+            let text = raw_txt.trim().to_string();
+            if text.is_empty() || text == "//" {
+                continue;
+            }
+            if credit_re.is_match(&text) {
+                continue;
+            }
+            for t in times {
+                out.push(LyricLine {
+                    time_sec: t,
+                    text: text.clone(),
+                });
             }
         }
     }
@@ -1056,6 +2607,15 @@ fn parse_lrc(raw: &str) -> Vec<LyricLine> {
             .partial_cmp(&b.time_sec)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    // Reject severely overrun recordings (last lyric > song duration + 15s)
+    if target_dur_sec > 15.0 {
+        if let Some(last) = out.last() {
+            if last.time_sec > target_dur_sec + 15.0 {
+                return Vec::new();
+            }
+        }
+    }
     out
 }
 

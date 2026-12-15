@@ -1,5 +1,5 @@
 use crate::models::SystemSwitchesState;
-use crate::services::metrics::is_wifi_connected;
+use crate::services::metrics::is_wifi_interface_up;
 use crate::services::theme::is_system_apps_light_theme;
 use parking_lot::Mutex;
 use std::os::windows::process::CommandExt;
@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{CloseHandle, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Power::{
     SetSuspendState, SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
@@ -63,6 +63,10 @@ impl SystemControlService {
         }
     }
 
+    pub fn set_keep_awake_flag(&self, enable: bool) {
+        self.inner.lock().keep_awake = enable;
+    }
+
     pub fn set_keep_awake_on_calling_thread(&self, enable: bool) {
         self.inner.lock().keep_awake = enable;
         unsafe {
@@ -81,17 +85,18 @@ impl SystemControlService {
 
     pub fn get_state(&self, force_radios: bool) -> SystemSwitchesState {
         let (muted, vol) = get_audio_mute_and_volume().unwrap_or((false, 60));
-        let need_radios = {
+        let (need_radios, prev_radios) = {
             let st = self.inner.lock();
-            force_radios
+            let need = force_radios
                 || st
                     .last_radio_probe
                     .map(|t| t.elapsed().as_secs() >= 12)
-                    .unwrap_or(true)
+                    .unwrap_or(true);
+            (need, (st.bt_avail, st.bt_on, st.wifi_avail, st.wifi_on))
         };
 
         if need_radios {
-            let (bt_avail, bt_on, wifi_avail, wifi_on) = probe_radios();
+            let (bt_avail, bt_on, wifi_avail, wifi_on) = probe_radios(prev_radios);
             let mut st = self.inner.lock();
             st.bt_avail = bt_avail;
             st.bt_on = bt_on;
@@ -142,12 +147,24 @@ impl SystemControlService {
                 None => (false, "未找到音频输出设备".to_string(), false),
             },
             "bluetooth" => {
-                let (ok, m) = toggle_radio(RadioKind::Bluetooth, "蓝牙");
-                (ok, m, true)
+                let (ok, new_on, m) = toggle_radio(RadioKind::Bluetooth, "蓝牙");
+                if ok {
+                    let mut st = self.inner.lock();
+                    st.bt_avail = true;
+                    st.bt_on = new_on;
+                    st.last_radio_probe = Some(Instant::now());
+                }
+                (ok, m, !ok)
             }
             "wifi" => {
-                let (ok, m) = toggle_radio(RadioKind::WiFi, "Wi-Fi");
-                (ok, m, true)
+                let (ok, new_on, m) = toggle_radio(RadioKind::WiFi, "Wi-Fi");
+                if ok {
+                    let mut st = self.inner.lock();
+                    st.wifi_avail = true;
+                    st.wifi_on = new_on;
+                    st.last_radio_probe = Some(Instant::now());
+                }
+                (ok, m, !ok)
             }
             "systemDark" => {
                 let target_dark = is_system_apps_light_theme();
@@ -232,14 +249,21 @@ impl Drop for SystemControlService {
 
 fn with_endpoint_volume<R>(f: impl FnOnce(&IAudioEndpointVolume) -> Option<R>) -> Option<R> {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)
-            .ok()?;
-        let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
-        f(&vol)
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr.is_ok();
+        let res = (|| {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .ok()?;
+            let vol: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+            f(&vol)
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        res
     }
 }
 
@@ -274,8 +298,8 @@ fn set_audio_volume(pct: i32) -> bool {
     .is_some()
 }
 
-fn probe_radios() -> (bool, bool, bool, bool) {
-    let fallback_wifi = is_wifi_connected();
+fn probe_radios(prev: (bool, bool, bool, bool)) -> (bool, bool, bool, bool) {
+    let fallback_wifi = is_wifi_interface_up();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let _ = std::thread::Builder::new()
         .name("m1-radio-probe".to_string())
@@ -287,9 +311,11 @@ fn probe_radios() -> (bool, bool, bool, bool) {
             let mut bt_on = false;
             let mut wifi_avail = false;
             let mut wifi_on = fallback_wifi;
+            let mut enumerated_ok = false;
 
             if let Ok(op) = Radio::GetRadiosAsync() {
                 if let Ok(radios) = op.get() {
+                    enumerated_ok = true;
                     let count = radios.Size().unwrap_or(0);
                     for i in 0..count {
                         if let Ok(r) = radios.GetAt(i) {
@@ -302,32 +328,45 @@ fn probe_radios() -> (bool, bool, bool, bool) {
                                 }
                             } else if kind == RadioKind::WiFi {
                                 wifi_avail = true;
-                                wifi_on = state == RadioState::On;
+                                if state == RadioState::On {
+                                    wifi_on = true;
+                                } else if !wifi_avail {
+                                    wifi_on = fallback_wifi;
+                                } else {
+                                    wifi_on = false;
+                                }
                             }
                         }
                     }
                 }
             }
-            let _ = tx.send((bt_avail, bt_on, wifi_avail || wifi_on, wifi_on));
+            if enumerated_ok {
+                let _ = tx.send((bt_avail, bt_on, wifi_avail || fallback_wifi, wifi_on));
+            } else {
+                let _ = tx.send((prev.0, prev.1, prev.2, fallback_wifi));
+            }
         });
 
-    rx.recv_timeout( std::time::Duration::from_millis(400) )
-        .unwrap_or((true, true, true, fallback_wifi))
+    rx.recv_timeout(std::time::Duration::from_millis(1500))
+        .unwrap_or(prev)
 }
 
-fn toggle_radio(kind: RadioKind, label: &str) -> (bool, String) {
+fn toggle_radio(kind: RadioKind, label: &str) -> (bool, bool, String) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
     let Ok(access_op) = Radio::RequestAccessAsync() else {
-        return (false, format!("请求{label}控制权限失败"));
+        return (false, false, format!("请求{label}控制权限失败"));
     };
     if access_op.get().unwrap_or(RadioAccessStatus::Unspecified) != RadioAccessStatus::Allowed {
-        return (false, format!("系统拒绝了{label}开关访问权限"));
+        return (false, false, format!("系统拒绝了{label}开关访问权限"));
     }
 
     let Ok(list_op) = Radio::GetRadiosAsync() else {
-        return (false, format!("获取{label}适配器失败"));
+        return (false, false, format!("获取{label}适配器失败"));
     };
     let Ok(radios) = list_op.get() else {
-        return (false, format!("读取{label}适配器失败"));
+        return (false, false, format!("读取{label}适配器失败"));
     };
 
     let count = radios.Size().unwrap_or(0);
@@ -344,7 +383,7 @@ fn toggle_radio(kind: RadioKind, label: &str) -> (bool, String) {
         }
     }
     if matched.is_empty() {
-        return (false, format!("本机未检测到{label}硬件"));
+        return (false, false, format!("本机未检测到{label}硬件"));
     }
 
     let desired = if any_on {
@@ -361,20 +400,15 @@ fn toggle_radio(kind: RadioKind, label: &str) -> (bool, String) {
         }
     }
 
+    let now_on = desired == RadioState::On;
     if changed {
         (
             true,
-            format!(
-                "{label}已{}",
-                if desired == RadioState::On {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-            ),
+            now_on,
+            format!("{label}已{}", if now_on { "开启" } else { "关闭" }),
         )
     } else {
-        (false, format!("切换{label}状态未生效"))
+        (false, any_on, format!("切换{label}状态未生效"))
     }
 }
 
@@ -426,6 +460,7 @@ fn is_hibernate_available() -> bool {
 
 fn clean_working_sets_mb() -> u64 {
     let before = avail_phys_bytes();
+    let self_pid = std::process::id();
     unsafe {
         let mut pids = vec![0u32; 2048];
         let mut needed: u32 = 0;
@@ -438,7 +473,7 @@ fn clean_working_sets_mb() -> u64 {
         {
             let count = (needed as usize / std::mem::size_of::<u32>()).min(pids.len());
             for &pid in &pids[..count] {
-                if pid <= 4 {
+                if pid <= 4 || pid == self_pid {
                     continue;
                 }
                 if let Ok(h) = OpenProcess(

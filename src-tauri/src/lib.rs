@@ -10,7 +10,6 @@ pub mod storage;
 pub mod win32;
 
 use crate::licensing::LicenseService;
-use crate::models::{calculate_panel_width, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_TOP};
 use crate::plugins::WidgetPluginManager;
 use crate::services::device_register::spawn_device_register_if_needed;
 use crate::sidebar::AppCore;
@@ -30,39 +29,28 @@ use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
 #[tauri::command]
 async fn host_message(core: State<'_, Arc<AppCore>>, msg: Value) -> Result<(), String> {
-    core.handle_web_message(msg).await;
+    let c = core.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        c.handle_web_message(msg).await;
+    });
     Ok(())
 }
 
 pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_raw: isize) {
     let storage = StorageService::new();
     log::initialize(Some(storage.data_directory()));
-    log::info(format!("安装目录 {}", storage.exe_directory().display()));
-    if let Some(lp) = log::file_path() {
-        log::info(format!("日志文件 {}", lp.display()));
-    }
-    log::info(format!("数据目录 {}", storage.data_directory().display()));
 
     let settings = storage.load_and_migrate_settings();
     let license = Arc::new(LicenseService::new(storage.clone()));
-    if license.current().is_pro {
-        log::info(format!(
-            "授权状态 {} 序列号 {}",
-            license.current().plan_name,
-            license.current().serial.unwrap_or_default()
-        ));
-    } else if let Some(reason) = license.current().message {
-        if !reason.is_empty() {
-            log::warn(format!("授权状态异常：{reason}"));
+    if !license.current().is_pro {
+        if let Some(reason) = license.current().message {
+            if !reason.is_empty() {
+                log::warn(format!("授权状态异常：{reason}"));
+            }
         }
     }
 
     let plugins = Arc::new(WidgetPluginManager::new(&storage));
-    log::info(format!(
-        "插件发现完成：{} 个（内置 {}）",
-        plugins.get_discovered_plugins().len(),
-        plugins.active_builtin_root().display()
-    ));
 
     let storage_for_protocol = storage.clone();
     let plugins_for_protocol = plugins.clone();
@@ -94,9 +82,7 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
 
             // Compute initial prewarmed geometry
             let m = primary_screen_metrics();
-            let width_dip = calculate_panel_width(core.state.lock().settings.columns);
-            let height_dip =
-                (m.work_height_dip() - EDGE_MARGIN_TOP - EDGE_MARGIN_BOTTOM).max(420.0);
+            let (_, _, width_dip, height_dip) = core.panel_bounds_dip();
             let w_px = ((width_dip * m.scale_x).round() as i32).max(64);
             let h_px = ((height_dip * m.scale_y).round() as i32).max(64);
             let (wake_x_px, wake_y_px) = compute_invisible_wakeup_position_px(w_px, h_px);
@@ -106,7 +92,7 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
 
             let win = WebviewWindowBuilder::new(app, "sidebar", WebviewUrl::App("index.html".into()))
                 .title("MinusOne")
-                .data_directory(webview_data_dir)
+                .data_directory(webview_data_dir.clone())
                 .inner_size(width_dip, height_dip)
                 .position((wake_x_px as f64) / m.scale_x, (wake_y_px as f64) / m.scale_y)
                 .decorations(false)
@@ -136,6 +122,50 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
 
             if let Ok(raw_hwnd) = win.hwnd() {
                 core.attach_hwnd_and_init(HWND(raw_hwnd.0), start_minimized);
+            }
+
+            // Dedicated lightweight transparent WebView2 overlay for standalone/fullscreen notifications
+            // sharing the exact same .ntf-card template and panel geometry as the sidebar window.
+            match WebviewWindowBuilder::new(
+                app,
+                "notify_overlay",
+                WebviewUrl::App("notify.html".into()),
+            )
+            .title("MinusOneNotify")
+            .data_directory(webview_data_dir)
+            .inner_size(width_dip, 96.0)
+            .position((wake_x_px as f64) / m.scale_x, (wake_y_px as f64) / m.scale_y)
+            .decorations(false)
+            .transparent(true)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .skip_taskbar(true)
+            .focused(false)
+            .shadow(false)
+            .visible(false)
+            .browser_extensions_enabled(false)
+            .build()
+            {
+                Ok(notify_win) => {
+                    let _ = notify_win.with_webview(|wv| unsafe {
+                        if let Ok(core_wv) = wv.controller().CoreWebView2() {
+                            if let Ok(s) = core_wv.Settings() {
+                                let _ = s.SetAreDefaultContextMenusEnabled(false);
+                                let _ = s.SetIsZoomControlEnabled(false);
+                                let _ = s.SetIsStatusBarEnabled(false);
+                                #[cfg(not(debug_assertions))]
+                                let _ = s.SetAreDevToolsEnabled(false);
+                            }
+                        }
+                    });
+                    if let Ok(raw_notify_hwnd) = notify_win.hwnd() {
+                        core.attach_notify_overlay_hwnd(HWND(raw_notify_hwnd.0));
+                    }
+                }
+                Err(e) => {
+                    log::warn(format!("独立通知悬浮窗创建失败：{e}"));
+                }
             }
 
             setup_tray_icon(app.handle(), core.clone())?;
@@ -191,7 +221,8 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
         .tooltip("MinusOne 灵动负一屏")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+        .on_menu_event(move |app_handle, event| {
+            match event.id().as_ref() {
             "toggle" => c_menu.toggle_open(),
             "edit" => c_menu.toggle_edit_mode(),
             "settings" => c_menu.open_settings_modal(),
@@ -202,6 +233,7 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
                 app_handle.exit(0);
             }
             _ => {}
+            }
         })
         .on_tray_icon_event(move |_tray, event| {
             if let TrayIconEvent::Click {
@@ -225,21 +257,22 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
 
     let tray = tray_builder.build(app)?;
     app.manage(tray);
-    log::info("系统托盘图标初始化完成");
     Ok(())
 }
 
 fn open_log_file_in_explorer() {
     let Some(path) = log::file_path() else {
-        log::warn("日志文件尚未生成");
         return;
     };
     if !path.exists() {
-        log::warn("日志文件尚未生成");
-        return;
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&path, b"");
     }
+    use std::os::windows::process::CommandExt;
     let _ = Command::new("explorer.exe")
-        .arg(format!("/select,\"{}\"", path.display()))
+        .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn();
 }
 

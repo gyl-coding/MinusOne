@@ -1,5 +1,6 @@
 use crate::win32::{
-    get_cursor_pos_px, primary_screen_metrics, promote_topmost, set_click_through,
+    get_cursor_pos_px, is_mouse_button_down, primary_screen_metrics, promote_topmost,
+    set_click_through,
 };
 use parking_lot::Mutex;
 use std::ffi::c_void;
@@ -15,11 +16,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetWindowLongPtrW, KillTimer, LoadCursorW, RegisterClassExW,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, IDC_HAND, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, KillTimer, LoadCursorW,
+    RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_HAND, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_HOVER: usize = 1;
@@ -34,12 +35,14 @@ struct EdgeState {
     cursor_at_edge_active: bool,
     hover_timer_active: bool,
     suppressed: bool,
+    last_fg_hwnd: isize,
+    prev_cx: i32,
     win_x: i32,
     win_y: i32,
     win_w: i32,
     win_h: i32,
-    should_suppress: Box<dyn Fn() -> bool + Send + Sync>,
-    on_triggered: Box<dyn Fn() + Send + Sync>,
+    should_suppress: Arc<dyn Fn() -> bool + Send + Sync>,
+    on_triggered: Arc<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -63,12 +66,14 @@ impl EdgeTriggerWindow {
             cursor_at_edge_active: false,
             hover_timer_active: false,
             suppressed: false,
+            last_fg_hwnd: 0,
+            prev_cx: 0,
             win_x: 0,
             win_y: 0,
             win_w: 8,
             win_h: 400,
-            should_suppress: Box::new(should_suppress),
-            on_triggered: Box::new(on_triggered),
+            should_suppress: Arc::new(should_suppress),
+            on_triggered: Arc::new(on_triggered),
         }));
 
         unsafe {
@@ -127,7 +132,7 @@ impl EdgeTriggerWindow {
         self.refresh_suppression_state();
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = SetTimer(hwnd, TIMER_GUARD, 180, None);
+            let _ = SetTimer(hwnd, TIMER_GUARD, 75, None);
         }
     }
 
@@ -152,17 +157,12 @@ impl EdgeTriggerWindow {
 
     pub fn reposition(&self) {
         let m = primary_screen_metrics();
-        let top_safe_dip = 46.0;
-        let width_dip = 8.0;
-        let screen_right_dip = m.work_right_dip.max(m.screen_w_dip);
-        let top_dip = m.work_top_dip + top_safe_dip;
-        let height_dip = (m.work_height_dip() - top_safe_dip).max(120.0);
-        let left_dip = screen_right_dip - width_dip;
-
-        let x_px = (left_dip * m.scale_x).round() as i32;
-        let y_px = (top_dip * m.scale_y).round() as i32;
-        let w_px = ((width_dip * m.scale_x).round() as i32).max(6);
-        let h_px = ((height_dip * m.scale_y).round() as i32).max(120);
+        let top_safe_px = (44.0 * m.scale_y).round() as i32;
+        let w_px = ((10.0 * m.scale_x).round() as i32).max(10);
+        let x_px = m.screen_right_px - w_px;
+        let y_px = m.work_top_px + top_safe_px;
+        let bottom_px = m.work_bottom_px.max(m.screen_bottom_px - (6.0 * m.scale_y).round() as i32);
+        let h_px = (bottom_px - y_px).max(120);
 
         let (hwnd, suppressed, hovered) = {
             let mut st = self.inner.lock();
@@ -182,7 +182,7 @@ impl EdgeTriggerWindow {
                     y_px,
                     w_px,
                     h_px,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
             paint_pill_layered(hwnd, x_px, y_px, w_px, h_px, m.scale_x, hovered, suppressed);
@@ -190,17 +190,23 @@ impl EdgeTriggerWindow {
     }
 
     pub fn refresh_suppression_state(&self) {
-        let (hwnd, visible, suppress, delay_ms) = {
+        let (hwnd, visible, delay_ms, sup_fn) = {
             let st = self.inner.lock();
             if st.hwnd == 0 || !st.visible {
                 return;
             }
-            let sup = (st.should_suppress)();
-            (HWND(st.hwnd as *mut c_void), st.visible, sup, st.delay_ms)
+            (
+                HWND(st.hwnd as *mut c_void),
+                st.visible,
+                st.delay_ms,
+                st.should_suppress.clone(),
+            )
         };
         if !visible {
             return;
         }
+        // Evaluate outside self.inner.lock() to prevent lock-order inversion or reentrancy deadlocks
+        let suppress = sup_fn();
 
         let m = primary_screen_metrics();
         if suppress {
@@ -225,18 +231,38 @@ impl EdgeTriggerWindow {
             return;
         }
 
+        let cur_fg = unsafe { GetForegroundWindow().0 as isize };
+        let need_promote = {
+            let mut st = self.inner.lock();
+            let fg_changed = cur_fg != 0 && cur_fg != st.last_fg_hwnd;
+            if cur_fg != 0 {
+                st.last_fg_hwnd = cur_fg;
+            }
+            st.suppressed || fg_changed
+        };
         set_click_through(hwnd, false);
-        promote_topmost(hwnd);
+        if need_promote {
+            promote_topmost(hwnd);
+        }
 
         let (cx, cy) = get_cursor_pos_px();
-        let min_y = m.work_top_px + (46.0 * m.scale_y).round() as i32;
-        let max_y = m.work_bottom_px;
-        let at_right_edge =
-            cx >= m.screen_right_px - 4 && cx <= m.screen_right_px && cy >= min_y && cy <= max_y;
+        let min_y = m.work_top_px + (44.0 * m.scale_y).round() as i32;
+        let max_y = m.work_bottom_px.max(m.screen_bottom_px - (4.0 * m.scale_y).round() as i32);
+        let edge_tol_px = ((10.0 * m.scale_x).round() as i32).max(10);
+        let leave_tol_px = ((36.0 * m.scale_x).round() as i32).max(36);
+        let swipe_delta_px = ((10.0 * m.scale_x).round() as i32).max(10);
+        let mouse_down = is_mouse_button_down();
+        let at_right_edge = !mouse_down
+            && cx >= m.screen_right_px - edge_tol_px
+            && cx <= m.screen_right_px + 4
+            && cy >= min_y
+            && cy <= max_y;
 
         let mut repaint: Option<(i32, i32, i32, i32, bool)> = None;
         {
             let mut st = self.inner.lock();
+            let dx = cx - st.prev_cx;
+            st.prev_cx = cx;
             if st.suppressed {
                 st.suppressed = false;
                 repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.hovered));
@@ -246,12 +272,18 @@ impl EdgeTriggerWindow {
                     st.cursor_at_edge_active = true;
                     st.hovered = true;
                     st.hover_timer_active = true;
+                    // Fast trigger on intentional rightward swipe, normal delay on slow hover
+                    let fast_delay = if dx >= swipe_delta_px {
+                        40
+                    } else {
+                        delay_ms.min(85)
+                    };
                     unsafe {
-                        let _ = SetTimer(hwnd, TIMER_HOVER, delay_ms, None);
+                        let _ = SetTimer(hwnd, TIMER_HOVER, fast_delay, None);
                     }
                     repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, true));
                 }
-            } else if st.cursor_at_edge_active && cx < m.screen_right_px - 14 {
+            } else if st.cursor_at_edge_active && (mouse_down || cx < m.screen_right_px - leave_tol_px) {
                 st.cursor_at_edge_active = false;
                 st.hovered = false;
                 if st.hover_timer_active {
@@ -290,10 +322,11 @@ unsafe extern "system" fn edge_wnd_proc(
             }
         }
         WM_MOUSEMOVE => {
-            let mut repaint = None;
-            {
-                let mut st = state_mutex.lock();
-                if !(st.should_suppress)() {
+            let sup_fn = state_mutex.lock().should_suppress.clone();
+            if !sup_fn() && !is_mouse_button_down() {
+                let mut repaint = None;
+                {
+                    let mut st = state_mutex.lock();
                     if !st.tracking_leave {
                         let mut tme = TRACKMOUSEEVENT {
                             cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -311,60 +344,67 @@ unsafe extern "system" fn edge_wnd_proc(
                         repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h));
                     }
                 }
-            }
-            if let Some((x, y, w, h)) = repaint {
-                let m = primary_screen_metrics();
-                paint_pill_layered(hwnd, x, y, w, h, m.scale_x, true, false);
+                if let Some((x, y, w, h)) = repaint {
+                    let m = primary_screen_metrics();
+                    paint_pill_layered(hwnd, x, y, w, h, m.scale_x, true, false);
+                }
             }
             return LRESULT(0);
         }
         WM_MOUSELEAVE => {
+            let m = primary_screen_metrics();
+            let (cx, _) = get_cursor_pos_px();
+            let leave_tol_px = ((36.0 * m.scale_x).round() as i32).max(36);
+            let really_left = cx < m.screen_right_px - leave_tol_px;
             let mut repaint = None;
             {
                 let mut st = state_mutex.lock();
                 st.tracking_leave = false;
-                st.cursor_at_edge_active = false;
-                if st.hover_timer_active {
-                    let _ = KillTimer(hwnd, TIMER_HOVER);
-                    st.hover_timer_active = false;
-                }
-                if st.hovered {
-                    st.hovered = false;
-                    repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.suppressed));
+                if really_left {
+                    st.cursor_at_edge_active = false;
+                    if st.hover_timer_active {
+                        let _ = KillTimer(hwnd, TIMER_HOVER);
+                        st.hover_timer_active = false;
+                    }
+                    if st.hovered {
+                        st.hovered = false;
+                        repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.suppressed));
+                    }
                 }
             }
             if let Some((x, y, w, h, sup)) = repaint {
-                let m = primary_screen_metrics();
                 paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, sup);
             }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            let cb_ok = {
+            let (sup_fn, trig_fn) = {
                 let mut st = state_mutex.lock();
                 if st.hover_timer_active {
                     let _ = KillTimer(hwnd, TIMER_HOVER);
                     st.hover_timer_active = false;
                 }
-                !(st.should_suppress)()
+                (st.should_suppress.clone(), st.on_triggered.clone())
             };
-            if cb_ok {
-                (state_mutex.lock().on_triggered)();
+            // IMPORTANT: invoke callbacks AFTER releasing state_mutex to avoid reentrant UI-thread deadlock!
+            if !sup_fn() {
+                trig_fn();
             }
             return LRESULT(0);
         }
         WM_TIMER => {
             let id = wparam.0;
             if id == TIMER_HOVER {
-                let fire = {
+                let (sup_fn, trig_fn) = {
                     let mut st = state_mutex.lock();
                     let _ = KillTimer(hwnd, TIMER_HOVER);
                     st.hover_timer_active = false;
                     st.cursor_at_edge_active = false;
-                    !(st.should_suppress)()
+                    (st.should_suppress.clone(), st.on_triggered.clone())
                 };
-                if fire {
-                    (state_mutex.lock().on_triggered)();
+                // IMPORTANT: invoke callbacks AFTER releasing state_mutex to avoid reentrant UI-thread deadlock!
+                if !sup_fn() {
+                    trig_fn();
                 }
             } else if id == TIMER_GUARD {
                 let arc_clone = {

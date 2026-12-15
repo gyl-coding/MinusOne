@@ -18,9 +18,6 @@ fn main() {
     }));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
-        log::info(format!("启动参数 {}", args.join(" ")));
-    }
 
     let is_offscreen_render = args
         .iter()
@@ -43,10 +40,6 @@ fn main() {
             return;
         };
         if GetLastError() == ERROR_ALREADY_EXISTS && !is_offscreen_render {
-            log::info(format!(
-                "检测到已有实例，唤醒后退出（本进程 {}）",
-                std::process::id()
-            ));
             let ev_name: Vec<u16> = ACTIVATE_EVENT_NAME.encode_utf16().collect();
             match OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_name.as_ptr())) {
                 Ok(ev) => {
@@ -68,9 +61,13 @@ fn main() {
     } else {
         unsafe {
             let ev_name: Vec<u16> = ACTIVATE_EVENT_NAME.encode_utf16().collect();
-            CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr()))
-                .map(|h| h.0 as isize)
-                .unwrap_or(0)
+            match CreateEventW(None, false, false, PCWSTR(ev_name.as_ptr())) {
+                Ok(h) => h.0 as isize,
+                Err(e) => {
+                    log::warn(format!("创建单实例唤醒事件失败：{e}"));
+                    0
+                }
+            }
         }
     };
 

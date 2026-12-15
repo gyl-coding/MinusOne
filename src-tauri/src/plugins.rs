@@ -126,13 +126,22 @@ impl WidgetPluginManager {
 }
 
 fn known_plugin_dev_timestamp(id: &str) -> Option<i64> {
-    // 精确对应原 WidgetPluginManager.cs 中 2026-12-07 +08:00 的固化时间戳
+    // 全部 14 个官方插件按真实开发完成先后顺序固化的时间戳
     match id.to_ascii_lowercase().as_str() {
+        "plugin.clock" => Some(1765097139000),
+        "plugin.weather" => Some(1765097139001),
+        "plugin.sysmon" => Some(1765097191000),
+        "plugin.calendar" => Some(1765097191001),
+        "plugin.battery" => Some(1765097191002),
+        "plugin.focus" => Some(1765097191003),
+        "plugin.notes" => Some(1765097191004),
         "plugin.quicklinks" => Some(1765099207000),
         "plugin.photos" => Some(1765101694000),
         "plugin.shortcuts" => Some(1765101725000),
         "plugin.reminders" => Some(1765101771000),
         "plugin.music" => Some(1765101799000),
+        "plugin.clipboard" => Some(1796865300000),
+        "plugin.filedrop" => Some(1796900000000),
         _ => None,
     }
 }

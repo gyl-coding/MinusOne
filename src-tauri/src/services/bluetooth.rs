@@ -97,6 +97,7 @@ impl SplitBleReading {
 
 struct BtInner {
     ble_readings: HashMap<String, SplitBleReading>,
+    first_seen_ms: HashMap<String, i64>,
     cached_list: Vec<BluetoothBatteryItem>,
     last_refresh: Option<Instant>,
     last_live_push: Option<Instant>,
@@ -115,6 +116,7 @@ impl BluetoothBatteryService {
         let svc = Self {
             inner: Arc::new(Mutex::new(BtInner {
                 ble_readings: HashMap::new(),
+                first_seen_ms: HashMap::new(),
                 cached_list: Vec::new(),
                 last_refresh: None,
                 last_live_push: None,
@@ -462,10 +464,24 @@ impl BluetoothBatteryService {
             }
         }
 
+        // Track connection discovery time so newly connected devices appear first (newest -> oldest)
+        let seen_order: HashMap<String, i64> = {
+            let mut st = self.inner.lock();
+            let active_ids: HashSet<String> = results.iter().map(|d| d.id.clone()).collect();
+            st.first_seen_ms.retain(|id, _| active_ids.contains(id));
+            for (idx, d) in results.iter().enumerate() {
+                st.first_seen_ms
+                    .entry(d.id.clone())
+                    .or_insert_with(|| now_ms + idx as i64);
+            }
+            st.first_seen_ms.clone()
+        };
+
         results.sort_by(|a, b| {
-            a.is_pending
-                .cmp(&b.is_pending)
-                .then_with(|| a.battery_percent.cmp(&b.battery_percent))
+            let ta = seen_order.get(&a.id).copied().unwrap_or(0);
+            let tb = seen_order.get(&b.id).copied().unwrap_or(0);
+            tb.cmp(&ta)
+                .then_with(|| a.is_pending.cmp(&b.is_pending))
                 .then_with(|| a.name.cmp(&b.name))
         });
         results.truncate(8);
@@ -479,9 +495,15 @@ impl BluetoothBatteryService {
     }
 }
 
-impl Drop for BluetoothBatteryService {
+// 注意：BluetoothBatteryService 是可 Clone 的句柄（遥测循环、后台刷新线程、BLE 回调各持一份），
+// 绝不能在句柄的 Drop 里停止 watcher —— 否则任何一个克隆被释放都会：
+//   1) 持有 inner 锁调用 watcher.Stop()，而 Stop() 会等待正在执行的 Received 回调，
+//      回调又在等 inner 锁 → 永久死锁，遥测/快捷开关/托盘/右滑全部卡死；
+//   2) 即使不死锁也会把被动 BLE 监听停掉，导致 AirPods 等耳机电量再也收不到。
+// 因此只在最后一个引用释放（BtInner 析构）时停止，且不在持锁状态下调用。
+impl Drop for BtInner {
     fn drop(&mut self) {
-        if let Some(w) = self.inner.lock().watcher.take() {
+        if let Some(w) = self.watcher.take() {
             let _ = w.Stop();
         }
     }

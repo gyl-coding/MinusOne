@@ -84,9 +84,11 @@ pub fn spawn_device_register_if_needed(storage: StorageService) {
 
             if let Ok(resp) = client.post(ENDPOINT).json(&payload).send().await {
                 if let Ok(body) = resp.json::<Value>().await {
-                    if body.get("code").and_then(Value::as_i64) == Some(200)
-                        && body.get("data").is_some()
-                    {
+                    let ok_code = matches!(
+                        body.get("code").and_then(Value::as_i64),
+                        Some(0 | 200)
+                    );
+                    if ok_code && body.get("data").is_some() {
                         let data = &body["data"];
                         st.registered = true;
                         st.remote_id = data

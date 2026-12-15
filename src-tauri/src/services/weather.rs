@@ -41,6 +41,23 @@ impl WeatherService {
         self.cached.lock().clone()
     }
 
+    pub fn is_stale(&self, location_id: &str) -> bool {
+        let loc = if location_id.trim().is_empty() {
+            "101020100"
+        } else {
+            location_id.trim()
+        };
+        let now_ms = Utc::now().timestamp_millis();
+        let last = *self.last_attempt_ms.lock();
+        if now_ms - last < RETRY_COOLDOWN_MS {
+            return false;
+        }
+        match self.cached.lock().as_ref() {
+            Some(cur) => cur.location_id != loc || (now_ms - cur.fetched_unix_ms) >= CACHE_TTL_MS,
+            None => true,
+        }
+    }
+
     pub async fn search_cities(&self, query: &str) -> Vec<WeatherCityItem> {
         let q = query.trim();
         if q.is_empty() {
@@ -94,7 +111,7 @@ impl WeatherService {
         city_name: &str,
         parent_city: &str,
         force: bool,
-    ) -> Option<WeatherSnapshot> {
+    ) -> (Option<WeatherSnapshot>, bool) {
         let loc = if location_id.trim().is_empty() {
             "101020100"
         } else {
@@ -105,12 +122,12 @@ impl WeatherService {
         if !force {
             if let Some(cur) = self.cached.lock().clone() {
                 if cur.location_id == loc && (now_ms - cur.fetched_unix_ms) < CACHE_TTL_MS {
-                    return Some(cur);
+                    return (Some(cur), true);
                 }
             }
             let last = *self.last_attempt_ms.lock();
             if now_ms - last < RETRY_COOLDOWN_MS {
-                return self.cached.lock().clone();
+                return (self.cached.lock().clone(), true);
             }
         }
 
@@ -199,7 +216,7 @@ impl WeatherService {
         }
 
         if daily.is_empty() && hourly.is_empty() {
-            return self.cached.lock().clone();
+            return (self.cached.lock().clone(), false);
         }
 
         let current = if let Some(h0) = hourly.first() {
@@ -223,7 +240,7 @@ impl WeatherService {
                 wind_scale: d0.wind_scale_day.clone(),
             }
         } else {
-            return self.cached.lock().clone();
+            return (self.cached.lock().clone(), false);
         };
 
         let snap = WeatherSnapshot {
@@ -248,7 +265,7 @@ impl WeatherService {
         let cache_file = cache_path(&self.storage);
         let _ = atomic_write_json(&cache_file, &snap);
         *self.cached.lock() = Some(snap.clone());
-        Some(snap)
+        (Some(snap), true)
     }
 }
 

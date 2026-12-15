@@ -159,10 +159,16 @@ impl FileDropService {
         }
 
         let Some((listener, actual_port)) = bound_listener else {
+            crate::log::warn("局域网快传 TCP 监听端口绑定全部失败");
             self.inner.lock().last_message = Some("启动快传端口失败".to_string());
             self.emit_state();
             return;
         };
+        if actual_port != DEFAULT_PORT {
+            crate::log::warn(format!(
+                "局域网快传默认端口 {DEFAULT_PORT} 已被占用，已自动回退到端口 {actual_port}"
+            ));
+        }
 
         let (stop_tx, stop_rx) = watch::channel(false);
         let std_udp = bind_multicast_udp();
@@ -831,18 +837,157 @@ fn bind_multicast_udp() -> Option<Arc<StdUdpSocket>> {
 }
 
 fn detect_lan_ipv4() -> String {
-    // Fast UDP connect trick: OS routing table picks active primary LAN interface IP without sending packets
-    if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("223.5.5.5:53").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                let ip = addr.ip().to_string();
-                if !ip.starts_with("127.") && ip != "0.0.0.0" {
-                    return ip;
+    let udp_route_ip = StdUdpSocket::bind("0.0.0.0:0")
+        .ok()
+        .and_then(|sock| {
+            sock.connect("223.5.5.5:53").ok()?;
+            match sock.local_addr().ok()?.ip() {
+                std::net::IpAddr::V4(v4)
+                    if !v4.is_loopback() && !v4.is_unspecified() && !v4.is_link_local() =>
+                {
+                    Some(v4)
                 }
+                _ => None,
             }
+        });
+
+    if let Some(best) = pick_physical_lan_ipv4(udp_route_ip) {
+        return best.to_string();
+    }
+    if let Some(v4) = udp_route_ip {
+        let o = v4.octets();
+        if !(o[0] == 198 && (o[1] == 18 || o[1] == 19)) {
+            return v4.to_string();
         }
     }
     "127.0.0.1".to_string()
+}
+
+fn pick_physical_lan_ipv4(preferred_route: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    use windows::Win32::Foundation::NO_ERROR;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetIfEntry2, GetIpAddrTable, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, MIB_IF_ROW2,
+        MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+    unsafe {
+        let mut size: u32 = 0;
+        let _ = GetIpAddrTable(None, &mut size, false);
+        if size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; (size as usize) + 256];
+        let mut actual_size = buf.len() as u32;
+        let table_ptr = buf.as_mut_ptr() as *mut MIB_IPADDRTABLE;
+        if GetIpAddrTable(Some(table_ptr), &mut actual_size, false) != NO_ERROR.0 {
+            return None;
+        }
+
+        let count = (*table_ptr).dwNumEntries as usize;
+        let rows_ptr = (*table_ptr).table.as_ptr();
+        let max_rows = (buf.len().saturating_sub(std::mem::size_of::<u32>()))
+            / std::mem::size_of::<MIB_IPADDRROW_XP>();
+        let rows = std::slice::from_raw_parts(rows_ptr, count.min(max_rows));
+
+        let mut best: Option<(i32, Ipv4Addr)> = None;
+        for row in rows {
+            let ip = Ipv4Addr::from(row.dwAddr.to_ne_bytes());
+            if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() || ip.is_multicast() {
+                continue;
+            }
+            let o = ip.octets();
+            // Skip Clash / Mihomo / Sing-box fake-IP & TUN subnet 198.18.0.0/15
+            if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
+                continue;
+            }
+            if o[0] == 255 {
+                continue;
+            }
+
+            let mut if_row = MIB_IF_ROW2 {
+                InterfaceIndex: row.dwIndex,
+                ..Default::default()
+            };
+            if GetIfEntry2(&mut if_row) != NO_ERROR {
+                continue;
+            }
+            if if_row.OperStatus != IfOperStatusUp {
+                continue;
+            }
+            let flags = if_row.InterfaceAndOperStatusFlags._bitfield;
+            if (flags & 0x02) != 0 {
+                // FilterInterface
+                continue;
+            }
+
+            let is_hw = (flags & 0x01) != 0;
+            let desc_end = if_row
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(if_row.Description.len());
+            let desc = String::from_utf16_lossy(&if_row.Description[..desc_end]).to_ascii_lowercase();
+            let alias_end = if_row
+                .Alias
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(if_row.Alias.len());
+            let alias = String::from_utf16_lossy(&if_row.Alias[..alias_end]).to_ascii_lowercase();
+
+            let is_virtual_name = [
+                "wsl",
+                "hyper-v",
+                "vethernet",
+                "vmware",
+                "vmnet",
+                "virtualbox",
+                "vbox",
+                "docker",
+                "tailscale",
+                "zerotier",
+                "wireguard",
+                "wintun",
+                "clash",
+                "mihomo",
+                "meta",
+                "sing-box",
+                "tun",
+                "tap-",
+                "loopback",
+            ]
+            .iter()
+            .any(|kw| desc.contains(kw) || alias == *kw || alias.contains(kw));
+
+            let mut score: i32 = 0;
+            if is_hw {
+                score += 100;
+            }
+            if if_row.Type == IF_TYPE_IEEE80211 {
+                score += 55;
+            } else if if_row.Type == IF_TYPE_ETHERNET_CSMACD {
+                score += 50;
+            }
+            if is_virtual_name {
+                score -= 120;
+            }
+            if o[0] == 192 && o[1] == 168 {
+                score += 35;
+            } else if o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) {
+                score += 25;
+            } else if o[0] == 100 && (64..=127).contains(&o[1]) {
+                score -= 30;
+            }
+            if preferred_route == Some(ip) {
+                score += 20;
+            }
+
+            if best.map(|(s, _)| score > s).unwrap_or(true) {
+                best = Some((score, ip));
+            }
+        }
+        best.map(|(_, ip)| ip)
+    }
 }
 
 fn html_escape(s: &str) -> String {
