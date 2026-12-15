@@ -1,3 +1,4 @@
+pub mod audio_spectrum;
 pub mod bluetooth;
 pub mod clipboard;
 pub mod device_register;

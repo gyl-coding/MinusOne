@@ -175,6 +175,7 @@ export function mount(el, ctx) {
   const lrcOffValEl = root.querySelector(".mu-off-val");
   const listPaneEl = root.querySelector(".mu-list-pane");
   const spectrumEl = root.querySelector(".mu-spectrum");
+  const specBars = spectrumEl ? [...spectrumEl.querySelectorAll("i")] : [];
 
   const playBtns = [...root.querySelectorAll(".mu-btn.play")];
   root.querySelectorAll(".mu-btn.prev").forEach(b => b.addEventListener("click", e => {
@@ -639,7 +640,7 @@ export function mount(el, ctx) {
       } else {
         wallTrack.style.transform = `translateY(${offsetY}px)`;
       }
-      if (idx !== prevIdx && prevIdx >= 0 && isPlaying && spectrumEl) {
+      if (idx !== prevIdx && prevIdx >= 0 && isPlaying && spectrumEl && !spectrumEl.classList.contains("is-live")) {
         spectrumEl.classList.add("is-kick");
         if (beatKickTimer) clearTimeout(beatKickTimer);
         beatKickTimer = setTimeout(() => {
@@ -856,13 +857,40 @@ export function mount(el, ctx) {
   syncVinylState();
   syncVolumeFromSwitches(ctx.getSwitches?.());
   el.prepend(root);
+  function onAudioSpectrum(bands) {
+    if (!spectrumEl || !specBars.length || !Array.isArray(bands) || !bands.length) return;
+    if (document.body.classList.contains("paused")) return;
+    if (!spectrumEl.classList.contains("is-live")) {
+      spectrumEl.classList.add("is-live");
+    }
+    const n = specBars.length;
+    for (let i = 0; i < n; i++) {
+      const raw = Math.max(0, Math.min(100, Number(bands[i]) || 0)) / 100;
+      const scale = (0.10 + raw * 0.90).toFixed(3);
+      const op = (0.36 + raw * 0.64).toFixed(2);
+      const b = specBars[i];
+      b.style.transform = `scaleY(${scale})`;
+      b.style.opacity = op;
+    }
+    const lowAvg = ((Number(bands[0]) || 0) + (Number(bands[1]) || 0) + (Number(bands[2]) || 0)) / 3;
+    spectrumEl.classList.toggle("is-kick", lowAvg > 66);
+  }
+
   updateFromMedia(ctx.getTelemetry()?.media);
 
   return {
     updateTelemetry(t) {
       updateFromMedia(t?.media);
+      if (!isPlaying && spectrumEl?.classList.contains("is-live")) {
+        specBars.forEach(b => {
+          b.style.transform = "scaleY(0.12)";
+          b.style.opacity = "0.45";
+        });
+        spectrumEl.classList.remove("is-kick");
+      }
       syncVolumeFromSwitches(t?.switches || ctx.getSwitches?.());
     },
+    onAudioSpectrum,
     onSwitchesUpdated(sw) {
       syncVolumeFromSwitches(sw);
     },

@@ -565,6 +565,12 @@ function handleHostMessage(msg) {
       eachCtrl(ctrl => ctrl.onLyricsResult?.(msg));
       break;
 
+    case "audioSpectrum":
+      if (Array.isArray(msg.bands)) {
+        eachCtrl(ctrl => ctrl.onAudioSpectrum?.(msg.bands));
+      }
+      break;
+
     case "quickLinkPicked":
       if (msg.item) eachCtrl(ctrl => ctrl.onQuickLinkPicked?.(msg.item));
       break;
@@ -3094,6 +3100,7 @@ async function mountPluginWidget(inst, pluginDesc) {
       ctrl.onResize = handle.onResize;
       ctrl.onSwitchesUpdated = handle.onSwitchesUpdated;
       ctrl.onLyricsResult = handle.onLyricsResult;
+      ctrl.onAudioSpectrum = handle.onAudioSpectrum;
       ctrl.onQuickLinkPicked = handle.onQuickLinkPicked;
       ctrl.onPhotoFilesPicked = handle.onPhotoFilesPicked;
       ctrl.onClipboardUpdated = handle.onClipboardUpdated;
@@ -3657,6 +3664,8 @@ let accAnimClearTimer = null;
 let accWheelAccum = 0;
 let accLastWheelEventAt = 0;
 let accLastWheelStepAt = 0;
+let accWheelLockedDir = 0;
+let accWheelMinAbsDy = Infinity;
 
 // 为每个分组 .sec-body 自动包裹一层 .sec-inner，用于 CSS Grid 0fr <-> 1fr 平滑高度过渡
 function ensureAccordionInnerWrappers() {
@@ -3732,10 +3741,13 @@ function syncSettingsSectionModeControls(animate = false) {
   if (mode === "auto" && sheetBodyEl) {
     sheetBodyEl.scrollTop = 0;
   }
+  accWheelAccum = 0;
+  accWheelLockedDir = 0;
+  accWheelMinAbsDy = Infinity;
   applyAccordionActiveIndex(activeAccIdx, animate);
 }
 
-// 自动展开模式：拦截滚轮/触控板滑动，改为严格一次滑动切换一个二级设置分组并平滑展开（scrollTop 恒为 0，标题绝不半截隐藏、绝不抖动）
+// 自动展开模式：拦截滚轮/触控板滑动，采用单步手势锁确保用力滑一下也严格只切换展开一个分组（scrollTop 恒为 0）
 sheetBodyEl?.addEventListener("wheel", e => {
   if (!state.settingsOpen || !isSettingsAccordionAuto()) return;
   e.preventDefault();
@@ -3746,30 +3758,44 @@ sheetBodyEl?.addEventListener("wheel", e => {
   let dy = e.deltaY;
   if (e.deltaMode === 1) dy *= 32;
   else if (e.deltaMode === 2) dy *= 240;
-  if (Math.abs(dy) < 0.5) return;
+  if (Math.abs(dy) < 0.2) return;
 
+  const dir = dy > 0 ? 1 : -1;
+  const absDy = Math.abs(dy);
   const now = performance.now();
-  if (now - accLastWheelEventAt > 180) {
-    accWheelAccum = 0;
-  }
-  // 反向滑动立即解除冷却，正向连续惯性保持 230ms 步进间隔确保一次手势只切一个分组
-  if (accWheelAccum !== 0 && Math.sign(dy) !== Math.sign(accWheelAccum)) {
-    accWheelAccum = 0;
-    accLastWheelStepAt = 0;
-  }
+  const gapMs = now - accLastWheelEventAt;
   accLastWheelEventAt = now;
 
-  if (now - accLastWheelStepAt < 230) return;
+  // 单步手势锁解锁条件：1) 滚动停顿超过 180ms；2) 明确反向滚动；3) 触控板惯性衰减到低谷且动画结束后再次主动推滑
+  if (
+    gapMs > 180 ||
+    (accWheelLockedDir !== 0 && dir !== accWheelLockedDir && absDy >= 4) ||
+    (accWheelLockedDir !== 0 && now - accLastWheelStepAt > 380 && accWheelMinAbsDy < 8 && absDy > Math.max(26, accWheelMinAbsDy * 2.8))
+  ) {
+    accWheelLockedDir = 0;
+    accWheelAccum = 0;
+    accWheelMinAbsDy = Infinity;
+  }
 
+  if (accWheelLockedDir !== 0) {
+    accWheelMinAbsDy = Math.min(accWheelMinAbsDy, absDy);
+    return;
+  }
+
+  if (accWheelAccum !== 0 && Math.sign(accWheelAccum) !== dir) {
+    accWheelAccum = 0;
+  }
   accWheelAccum += dy;
-  if (Math.abs(accWheelAccum) < 26) return;
+  if (Math.abs(accWheelAccum) < 20) return;
 
-  const step = accWheelAccum > 0 ? 1 : -1;
   accWheelAccum = 0;
-  const nextIdx = Math.max(0, Math.min(secs.length - 1, activeAccIdx + step));
+  accWheelLockedDir = dir;
+  accWheelMinAbsDy = absDy;
+  accLastWheelStepAt = now;
+
+  const nextIdx = Math.max(0, Math.min(secs.length - 1, activeAccIdx + dir));
   if (nextIdx === activeAccIdx) return;
 
-  accLastWheelStepAt = now;
   applyAccordionActiveIndex(nextIdx, true);
 }, { passive: false });
 

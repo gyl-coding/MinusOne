@@ -54,11 +54,11 @@ export function mount(el, ctx) {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
     <div class="ql-grid"></div>
-    <div class="ql-mgr">
+    <div class="ql-mgr" data-no-edit-hold="1">
       <div class="ql-mgr-head">
-        <b>自定义快捷启动</b>
+        <b>自定义</b>
         <div class="ql-mgr-acts">
-          <button type="button" class="ql-pick-btn">+ 选择软件/文件</button>
+          <button type="button" class="ql-pick-btn">选择</button>
           <button type="button" class="ql-close-btn">完成</button>
         </div>
       </div>
@@ -111,12 +111,12 @@ export function mount(el, ctx) {
 
     if (managing) {
       mgrList.innerHTML = cfg.items.map((item, i) => `
-        <div class="ql-m-item">
+        <div class="ql-m-card" data-idx="${i}" data-no-edit-hold="1" style="--ql-c:${esc(item.color || "#0a84ff")}">
+          <button type="button" class="ql-m-del" data-del="${i}" aria-label="删除">
+            <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3.8 3.8l6.4 6.4M10.2 3.8l-6.4 6.4"/></svg>
+          </button>
+          <div class="ql-m-ico">${renderIcon(item)}</div>
           <span class="ql-m-name">${esc(item.name)}</span>
-          <div class="ql-m-ops">
-            ${i > 0 ? `<button type="button" data-up="${i}">↑</button>` : ""}
-            <button type="button" data-del="${i}">×</button>
-          </div>
         </div>`).join("");
 
       const activeTargets = new Set(cfg.items.map(x => String(x.target).toLowerCase()));
@@ -176,20 +176,106 @@ export function mount(el, ctx) {
     render();
   });
 
+  let drag = null;
+
+  function reindexMgrCards() {
+    const cards = mgrList.querySelectorAll(".ql-m-card");
+    cards.forEach((c, idx) => {
+      c.dataset.idx = String(idx);
+      const del = c.querySelector("button[data-del]");
+      if (del) del.dataset.del = String(idx);
+    });
+  }
+
+  function onDragMove(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      drag.cardEl.classList.add("is-dragging");
+      const ghost = drag.cardEl.cloneNode(true);
+      ghost.classList.remove("is-dragging");
+      ghost.classList.add("is-drag-ghost");
+      ghost.style.width = `${drag.cardW}px`;
+      ghost.style.height = `${drag.cardH}px`;
+      mgrEl.appendChild(ghost);
+      drag.ghostEl = ghost;
+    }
+
+    const mgrRect = mgrEl.getBoundingClientRect();
+    drag.ghostEl.style.left = `${e.clientX - mgrRect.left - drag.offsetX}px`;
+    drag.ghostEl.style.top = `${e.clientY - mgrRect.top - drag.offsetY}px`;
+
+    const listRect = mgrList.getBoundingClientRect();
+    if (e.clientY < listRect.top + 14) mgrList.scrollTop -= 6;
+    else if (e.clientY > listRect.bottom - 14) mgrList.scrollTop += 6;
+
+    const cards = [...mgrList.querySelectorAll(".ql-m-card")];
+    let overIdx = -1;
+    for (let i = 0; i < cards.length; i++) {
+      const r = cards[i].getBoundingClientRect();
+      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        overIdx = i;
+        break;
+      }
+    }
+    if (overIdx !== -1 && overIdx !== drag.curIdx) {
+      const [movedItem] = cfg.items.splice(drag.curIdx, 1);
+      cfg.items.splice(overIdx, 0, movedItem);
+      const refNode = overIdx > drag.curIdx ? cards[overIdx].nextSibling : cards[overIdx];
+      mgrList.insertBefore(drag.cardEl, refNode);
+      drag.curIdx = overIdx;
+      drag.changed = true;
+      reindexMgrCards();
+    }
+  }
+
+  function finishDrag(e) {
+    if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", finishDrag);
+    window.removeEventListener("pointercancel", finishDrag);
+    if (drag.ghostEl) drag.ghostEl.remove();
+    drag.cardEl?.classList.remove("is-dragging");
+    const changed = drag.changed;
+    drag = null;
+    if (changed) {
+      persist();
+      render();
+    }
+  }
+
+  mgrList.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    if (e.target.closest("button[data-del]")) return;
+    const cardEl = e.target.closest(".ql-m-card[data-idx]");
+    if (!cardEl) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const r = cardEl.getBoundingClientRect();
+    drag = {
+      pointerId: e.pointerId,
+      curIdx: Number(cardEl.dataset.idx),
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - r.left,
+      offsetY: e.clientY - r.top,
+      cardW: r.width,
+      cardH: r.height,
+      cardEl,
+      ghostEl: null,
+      moved: false,
+      changed: false
+    };
+    window.addEventListener("pointermove", onDragMove);
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+  });
+
   mgrList.addEventListener("click", e => {
     e.stopPropagation();
-    const upBtn = e.target.closest("button[data-up]");
-    if (upBtn) {
-      const idx = Number(upBtn.dataset.up);
-      if (idx > 0) {
-        const tmp = cfg.items[idx - 1];
-        cfg.items[idx - 1] = cfg.items[idx];
-        cfg.items[idx] = tmp;
-        persist();
-        render();
-      }
-      return;
-    }
     const delBtn = e.target.closest("button[data-del]");
     if (delBtn) {
       cfg.items.splice(Number(delBtn.dataset.del), 1);
@@ -231,6 +317,7 @@ export function mount(el, ctx) {
       render();
     },
     unmount() {
+      finishDrag();
       root.remove();
     }
   };

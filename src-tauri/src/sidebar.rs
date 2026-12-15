@@ -2,12 +2,13 @@ use crate::edge_trigger::EdgeTriggerWindow;
 use crate::licensing::LicenseService;
 use crate::models::{
     calculate_max_columns_for_screen, calculate_panel_height, calculate_panel_width,
-    get_max_allowed_columns, AppSettings, ThemeMode, WallpaperInfo, WidgetInstance,
+    get_max_allowed_columns, AppSettings, ThemeMode, WallpaperInfo, WidgetInstance, WidgetSize,
     EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT, EDGE_MARGIN_TOP, MIN_COLS,
 };
 use crate::notification::{AbsorbedBannerItem, NotificationService};
 use crate::plugins::WidgetPluginManager;
 use crate::services::{
+    audio_spectrum::AudioSpectrumService,
     bluetooth::BluetoothBatteryService,
     clipboard::{ClipboardHistoryService, WM_CLIPBOARDUPDATE_MSG},
     file_drop::FileDropService,
@@ -81,6 +82,7 @@ pub struct SidebarRuntimeState {
     pub telemetry_tick_count: u32,
     pub last_over_app: bool,
     pub is_occluded_paused: bool,
+    pub last_media_playing: bool,
     pub focus_deadline_unix_ms: i64,
     pub focus_deadline_title: String,
     pub focus_deadline_body: String,
@@ -100,6 +102,7 @@ pub struct AppCore {
     pub update: UpdateService,
     pub notify: NotificationService,
     pub sys_notify: Arc<SystemNotificationTakeoverService>,
+    pub audio_spectrum: Arc<AudioSpectrumService>,
     pub bluetooth: BluetoothBatteryService,
     pub system_control: Arc<SystemControlService>,
     pub clipboard: ClipboardHistoryService,
@@ -174,6 +177,7 @@ impl AppCore {
         let update = UpdateService::new(storage.clone());
         let notify = NotificationService::new();
         let sys_notify = Arc::new(SystemNotificationTakeoverService::new());
+        let audio_spectrum = Arc::new(AudioSpectrumService::new());
         let bluetooth = BluetoothBatteryService::new();
         let system_control = Arc::new(SystemControlService::new());
         let clipboard = ClipboardHistoryService::new(storage.clone());
@@ -203,6 +207,7 @@ impl AppCore {
             update,
             notify,
             sys_notify,
+            audio_spectrum,
             bluetooth,
             system_control,
             clipboard,
@@ -235,6 +240,7 @@ impl AppCore {
                 telemetry_tick_count: 0,
                 last_over_app: false,
                 is_occluded_paused: false,
+                last_media_playing: false,
                 focus_deadline_unix_ms: 0,
                 focus_deadline_title: String::new(),
                 focus_deadline_body: String::new(),
@@ -415,6 +421,13 @@ impl AppCore {
                 let Ok(media) = tauri::async_runtime::spawn_blocking(move || nd.get_media_snapshot()).await else {
                     continue;
                 };
+                let is_playing_now = media.has_session && media.is_playing;
+                {
+                    let mut st = c_med.state.lock();
+                    st.last_media_playing = is_playing_now;
+                }
+                c_med.sync_audio_spectrum_active();
+
                 let sig = format!(
                     "{}|{}|{}|{}|{}|{:.0}",
                     media.has_session,
@@ -505,6 +518,18 @@ impl AppCore {
                 st.settings.notifications_enabled && st.settings.takeover_system_notifications
             };
             self.sys_notify.set_enabled(enable_sys);
+        }
+
+        // 2.6) Real-time WASAPI loopback audio spectrum (0% CPU when hidden, occluded, or paused)
+        {
+            let c_spec = self.clone();
+            self.audio_spectrum.start(Arc::new(move |bands: Vec<u8>| {
+                c_spec.post_to_web(json!({
+                    "type": "audioSpectrum",
+                    "bands": bands
+                }));
+            }));
+            self.sync_audio_spectrum_active();
         }
 
         // 3) Startup 6s update check + 5m scheduled check
@@ -1028,8 +1053,25 @@ impl AppCore {
         };
         if changed {
             self.post_to_web(json!({ "type": "occluded", "occluded": occluded }));
+            self.sync_audio_spectrum_active();
         }
         occluded
+    }
+
+    pub fn sync_audio_spectrum_active(&self) {
+        let should_run = {
+            let st = self.state.lock();
+            let has_large_music = st.settings.widgets.iter().any(|w| {
+                (w.type_id == "plugin.music" || w.type_id == "music")
+                    && matches!(w.size, WidgetSize::Large)
+            });
+            st.is_open
+                && !st.is_sliding_out
+                && !st.is_occluded_paused
+                && has_large_music
+                && st.last_media_playing
+        };
+        self.audio_spectrum.set_active(should_run);
     }
 
     fn sync_over_app_state(&self, force: bool) {
@@ -2058,6 +2100,7 @@ impl AppCore {
         };
         let bt = bt_svc.cached();
 
+        let media_playing = media.has_session && media.is_playing;
         let mut payload = json!({
             "type": "telemetry",
             "metrics": m,
@@ -2069,6 +2112,8 @@ impl AppCore {
             payload["wifiConnected"] = Value::Bool(wifi);
         }
         self.post_to_web(payload);
+        self.state.lock().last_media_playing = media_playing;
+        self.sync_audio_spectrum_active();
     }
 
     async fn refresh_weather_in_background(&self, force: bool) {
@@ -2327,6 +2372,7 @@ impl AppCore {
                         st.settings.widgets = parsed;
                         self.storage.save_json("settings.json", &st.settings);
                     }
+                    self.sync_audio_spectrum_active();
                 }
             }
             "setTheme" => {
