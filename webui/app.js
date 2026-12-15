@@ -2358,6 +2358,26 @@ function computeLayout(widgets, cols) {
   return { placements, contentH, maxHalfRow };
 }
 
+const stackDeckMaskCache = new Map();
+function getStackDeckMaskCss(w, h, r) {
+  const key = `${w}:${h}:${r}`;
+  let val = stackDeckMaskCache.get(key);
+  if (val) return val;
+  const B = 16;
+  const BB = 26;
+  const CW = w + B * 2;
+  const CH = h + BB;
+  const ix = B + 0.25;
+  const iw = Math.max(4, w - 0.5);
+  const ih = Math.max(4, h - 0.35);
+  const ir = Math.max(2, Math.min(r - 0.25, iw / 2, ih / 2));
+  const d = `M0 0H${CW}V${CH}H0ZM${ix + ir} 0H${ix + iw - ir}A${ir} ${ir} 0 0 1 ${ix + iw} ${ir}V${ih - ir}A${ir} ${ir} 0 0 1 ${ix + iw - ir} ${ih}H${ix + ir}A${ir} ${ir} 0 0 1 ${ix} ${ih - ir}V${ir}A${ir} ${ir} 0 0 1 ${ix + ir} 0Z`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${CW}" height="${CH}" viewBox="0 0 ${CW} ${CH}"><path fill="#fff" fill-rule="evenodd" d="${d}"/></svg>`;
+  val = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  stackDeckMaskCache.set(key, val);
+  return val;
+}
+
 function ensureStackDeckPair(stackId) {
   let pair = stackDecks.get(stackId);
   if (!pair) {
@@ -2474,16 +2494,30 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
       const { deckEl, hudEl } = ensureStackDeckPair(p.stackId);
       const isDraggingThisStack = skipInstanceId && p.members.some(m => m.id === skipInstanceId);
 
-      // 堆叠底边统一只显示 2 层视觉（顶层当前组件 + 底部 1 层露出叠边）
-      if (deckEl.dataset.lips !== "1") {
-        deckEl.dataset.lips = "1";
-        deckEl.innerHTML = '<div class="stk-lip stk-lip-1"></div>';
+      // 堆叠底边统一只显示 2 层视觉（顶层当前组件 + 底部 1 层露出叠边），并用 SVG 镂空遮罩裁掉卡面背后重叠区，杜绝透明背景或切换时透出横条
+      if (deckEl.dataset.lips !== "2") {
+        deckEl.dataset.lips = "2";
+        deckEl.dataset.geomSig = "";
+        deckEl.innerHTML = '<div class="stk-deck-clip"><div class="stk-lip stk-lip-1"></div></div>';
+      }
+      const stkR = p.inst.size === "Slim" ? 26 : 22;
+      const geomSig = `${p.width}:${p.cardHeight}:${stkR}`;
+      if (deckEl.dataset.geomSig !== geomSig) {
+        deckEl.dataset.geomSig = geomSig;
+        const clipEl = deckEl.firstElementChild;
+        if (clipEl) {
+          const maskCss = getStackDeckMaskCss(p.width, p.cardHeight, stkR);
+          clipEl.style.webkitMaskImage = maskCss;
+          clipEl.style.maskImage = maskCss;
+        }
       }
       deckEl.style.opacity = isDraggingThisStack ? "0" : "";
       deckEl.style.left = `${p.left}px`;
       deckEl.style.top = `${effTop}px`;
       deckEl.style.width = `${p.width}px`;
       deckEl.style.height = `${p.cardHeight}px`;
+      deckEl.style.setProperty("--lip-wx", `${PAD + p.left + 10}px`);
+      deckEl.style.setProperty("--lip-wy", `${effTop + p.cardHeight - 11}px`);
 
       const total = p.members.length;
       const activeIdx = Math.max(0, p.members.findIndex(m => m.id === p.inst.id));
