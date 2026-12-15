@@ -169,6 +169,14 @@ fn default_true() -> bool {
 fn default_hover_delay() -> i32 {
     120
 }
+fn default_widget_transparent() -> bool {
+    true
+}
+
+fn default_widget_transparency() -> i32 {
+    10
+}
+
 fn default_weather_loc() -> String {
     "101020100".to_string()
 }
@@ -246,9 +254,9 @@ pub struct AppSettings {
     pub widget_stacking_enabled: bool,
     #[serde(default = "default_settings_section_mode")]
     pub settings_section_mode: String,
-    #[serde(default)]
+    #[serde(default = "default_widget_transparent")]
     pub widget_transparent: bool,
-    #[serde(default)]
+    #[serde(default = "default_widget_transparency")]
     pub widget_transparency: i32,
     #[serde(default = "default_weather_loc")]
     pub weather_location_id: String,
@@ -290,7 +298,7 @@ impl AppSettings {
 
     pub fn create_default() -> Self {
         Self {
-            config_version: 5,
+            config_version: 6,
             columns: 2,
             theme: ThemeMode::System,
             pin_mode: PinMode::DesktopLayer,
@@ -307,8 +315,8 @@ impl AppSettings {
             widget_resize_mode: default_widget_resize_mode(),
             widget_stacking_enabled: false,
             settings_section_mode: default_settings_section_mode(),
-            widget_transparent: false,
-            widget_transparency: 0,
+            widget_transparent: true,
+            widget_transparency: 10,
             weather_location_id: default_weather_loc(),
             weather_city_name: default_weather_city(),
             weather_parent_city: default_weather_city(),

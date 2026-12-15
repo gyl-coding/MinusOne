@@ -230,7 +230,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
   - 面板底板（窗口背景）：非透明模式为不透明实色（深 `#15161a` / 浅 `#f2f3f7`）+ 系统 Acrylic + DWM 投影；透明模式底板完全不存在。
   - 深色 / 浅色 / 跟随系统三模式通过 `IThemeService` 切换；设置中支持「透明背景」与「游戏模式」（全屏游戏时不弹出，普通全屏应用正常弹出）。
   - **「透明背景」边界（不得回退）**：只影响**窗口底板**（面板填充透明、描边 0、DWM backdrop 关闭、边框色 none），即"组件之间"以及"组件与面板边框之间"的缝隙直接透出桌面；**严禁**改变卡片自身背景，卡片在两种模式下必须完全一致。**默认开启**（与 `design/index.html` 一致：无底板、卡片直接浮在桌面）。底板只在**编辑态 / 设置弹层**时由 `.panel.plate` 浮出（浅色底板 + 投影），日常态不绘制。窗口与组件背景是两件事，不要混为一谈。
-  - **伪液态玻璃（设置 →「小组件透明背景」，`0~100%` 滑动调节，`0` 即关闭，默认 `0`）**：开启（`> 0%`）后卡片按百分比平滑过渡为毛玻璃至全透，实现方式是**在页面内复刻一层壁纸**，不是 `backdrop-filter`：
+  - **伪液态玻璃（设置 →「小组件透明背景」，`0~100%` 滑动调节，`0` 即关闭，默认 `10%`）**：开启（`> 0%`）后卡片按百分比平滑过渡为毛玻璃至全透，实现方式是**在页面内复刻一层壁纸**，不是 `backdrop-filter`：
     1. `Win32Interop.GetWallpaperPath()`（`SPI_GETDESKWALLPAPER`）取壁纸路径，`SetVirtualHostNameToFolderMapping("wallpaper.minusone.local", 壁纸目录)` 挂给页面；
     2. `SidebarWindow.BuildWallpaperInfo()` 下发 `{ url, screenW, screenH, x, y, style, tile }`（`x/y` 为停靠后的窗口屏幕坐标，`style` 读注册表 `WallpaperStyle`：10 填充 / 6 适应 / 2 拉伸 / 0 居中）；
     3. `app.js` 按 `cover` 语义算出实际铺图尺寸与居中偏移，写入 `--wall-*`；`.glass-layer`（`inset: -80px` 给模糊留余量）用 `filter: blur(26px) saturate(1.75) brightness(.92)` 整层模糊一次，再用 `mask` 只保留卡片矩形 → 缝隙仍是真透明（浮动/置顶时不会盖住后面的窗口）；

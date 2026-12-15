@@ -57,8 +57,8 @@ const state = {
     widgetStackingEnabled: false,
     settingsSectionMode: "always",
     gameModeEnabled: true,
-    widgetTransparent: false,
-    widgetTransparency: 0,
+    widgetTransparent: true,
+    widgetTransparency: 10,
     weatherLocationId: "101020100",
     weatherCityName: "上海",
     weatherParentCity: "上海",
@@ -2197,7 +2197,7 @@ function switchStackActive(stackId, targetIdxOrDelta, isDelta = false) {
     const tid = setTimeout(() => {
       prevEl.classList.remove("is-stack-leaving", "stk-leave-up", "stk-leave-down");
       stackAnimTimers.delete(prevEl);
-    }, 240);
+    }, 320);
     stackAnimTimers.set(prevEl, tid);
   }
 
@@ -2208,7 +2208,7 @@ function switchStackActive(stackId, targetIdxOrDelta, isDelta = false) {
     const tid = setTimeout(() => {
       nextEl.classList.remove("stk-enter-up", "stk-enter-down");
       stackAnimTimers.delete(nextEl);
-    }, 280);
+    }, 320);
     stackAnimTimers.set(nextEl, tid);
   }
 
@@ -3909,7 +3909,7 @@ function resolveWidgetTransparencyPct() {
   if (typeof state.settings.widgetTransparency === "number" && Number.isFinite(state.settings.widgetTransparency)) {
     return Math.max(0, Math.min(100, Math.round(state.settings.widgetTransparency)));
   }
-  return state.settings.widgetTransparent ? 50 : 0;
+  return state.settings.widgetTransparent ? 10 : 0;
 }
 
 function applyWidgetTransparency(rawPct) {
@@ -4261,6 +4261,29 @@ document.getElementById("segSecMode")?.addEventListener("click", e => {
   syncSettingsSectionModeControls(true);
 });
 
+function previewColumnSlider(cols) {
+  if (!Number.isFinite(cols) || cols < MIN_COLS) return;
+  const maxScreen = Math.max(4, getScreenMaxCols());
+  const clamped = Math.max(MIN_COLS, Math.min(maxScreen, Math.round(cols)));
+  if (!state.license?.isPro && clamped > FREE_MAX_COLS) {
+    syncColumnSlider();
+    showColProPrompt(clamped);
+    return;
+  }
+  document.getElementById("colProHint")?.classList.remove("show");
+  const rngCols = document.getElementById("rngCols");
+  const lblVal = document.getElementById("lblColsVal");
+  if (lblVal) lblVal.textContent = `${clamped} 列`;
+  if (rngCols) {
+    const span = Math.max(1, maxScreen - MIN_COLS);
+    const pct = ((clamped - MIN_COLS) / span) * 100;
+    rngCols.style.setProperty("--pct", `${pct.toFixed(1)}%`);
+  }
+  document.querySelectorAll("#colsMarks span[data-cols]").forEach(sp => {
+    sp.classList.toggle("on", Number(sp.dataset.cols) === clamped);
+  });
+}
+
 function trySelectColumns(cols) {
   if (!Number.isFinite(cols) || cols < MIN_COLS) return;
   if (!state.license?.isPro && cols > FREE_MAX_COLS) {
@@ -4278,6 +4301,10 @@ function trySelectColumns(cols) {
 }
 
 document.getElementById("rngCols")?.addEventListener("input", e => {
+  previewColumnSlider(Number(e.currentTarget.value));
+});
+
+document.getElementById("rngCols")?.addEventListener("change", e => {
   trySelectColumns(Number(e.currentTarget.value));
 });
 

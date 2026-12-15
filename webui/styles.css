@@ -4504,13 +4504,12 @@ body[data-resize-mode="drag"] .panel.editing .widget:not(.is-stack-hidden) .w-re
 .widget.is-in-stack{
   z-index: 5;
 }
-.widget.is-stack-hidden{
+.widget.is-stack-hidden:not(.is-stack-leaving){
   opacity: 0 !important;
   pointer-events: none !important;
   z-index: 0 !important;
 }
 .widget.is-stack-leaving{
-  opacity: 1 !important;
   pointer-events: none !important;
   z-index: 4 !important;
 }
@@ -4763,10 +4762,13 @@ body[data-theme="light"] .stk-dot.active{
     transform: translate3d(0, var(--dock-avoid-y, 0px), 0) scale(1);
     clip-path: inset(0px 0px 0px 0px round var(--stk-r, 22px));
   }
+  45%{
+    opacity: .45;
+  }
   100%{
     opacity: 0;
-    transform: translate3d(0, calc(var(--dock-avoid-y, 0px) - 12px), 0) scale(.955);
-    clip-path: inset(12px 0px 0px 0px round var(--stk-r, 22px));
+    transform: translate3d(0, calc(var(--dock-avoid-y, 0px) - 14px), 0) scale(.95);
+    clip-path: inset(14px 0px 0px 0px round var(--stk-r, 22px));
   }
 }
 @keyframes stkLeaveDown{
@@ -4775,25 +4777,28 @@ body[data-theme="light"] .stk-dot.active{
     transform: translate3d(0, var(--dock-avoid-y, 0px), 0) scale(1);
     clip-path: inset(0px 0px 0px 0px round var(--stk-r, 22px));
   }
+  45%{
+    opacity: .45;
+  }
   100%{
     opacity: 0;
-    transform: translate3d(0, calc(var(--dock-avoid-y, 0px) + 12px), 0) scale(.955);
-    clip-path: inset(0px 0px 12px 0px round var(--stk-r, 22px));
+    transform: translate3d(0, calc(var(--dock-avoid-y, 0px) + 14px), 0) scale(.95);
+    clip-path: inset(0px 0px 14px 0px round var(--stk-r, 22px));
   }
 }
 .widget.stk-enter-up{
-  animation: stkEnterUp .26s cubic-bezier(.22, 1, .36, 1) both;
+  animation: stkEnterUp .30s cubic-bezier(.22, 1, .36, 1) both;
   z-index: 6 !important;
 }
 .widget.stk-enter-down{
-  animation: stkEnterDown .26s cubic-bezier(.22, 1, .36, 1) both;
+  animation: stkEnterDown .30s cubic-bezier(.22, 1, .36, 1) both;
   z-index: 6 !important;
 }
 .widget.stk-leave-up{
-  animation: stkLeaveUp .22s cubic-bezier(.32, 0, .2, 1) forwards;
+  animation: stkLeaveUp .30s cubic-bezier(.22, 1, .36, 1) forwards;
 }
 .widget.stk-leave-down{
-  animation: stkLeaveDown .22s cubic-bezier(.32, 0, .2, 1) forwards;
+  animation: stkLeaveDown .30s cubic-bezier(.22, 1, .36, 1) forwards;
 }
 
 /* 编辑态堆叠向下展开区（推开下方组件，可调整切换顺序） */

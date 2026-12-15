@@ -27,7 +27,7 @@ use windows::Media::Control::{
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
@@ -1464,24 +1464,34 @@ pub fn extract_file_icon_png_data_url(path: &Path) -> Option<String> {
     }
 }
 
-unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
-    let mut ii = ICONINFO::default();
-    if GetIconInfo(hicon, &mut ii).is_err() {
-        return None;
-    }
-    let hbm_color = ii.hbmColor;
-    let hbm_mask = ii.hbmMask;
-    let cleanup = || {
-        if !hbm_color.is_invalid() {
-            let _ = DeleteObject(hbm_color);
-        }
-        if !hbm_mask.is_invalid() {
-            let _ = DeleteObject(hbm_mask);
-        }
-    };
+pub fn builtin_self_app_icon_data_url() -> Option<String> {
+    static SELF_ICON: OnceLock<Option<String>> = OnceLock::new();
+    SELF_ICON
+        .get_or_init(|| {
+            const MINUS_ONE_ICO: &[u8] = include_bytes!("../../icons/MinusOne.ico");
+            if let Ok(img) = image::load_from_memory_with_format(MINUS_ONE_ICO, ImageFormat::Ico) {
+                let resized = if img.width() > 64 || img.height() > 64 {
+                    img.resize(64, 64, FilterType::Lanczos3)
+                } else {
+                    img
+                };
+                let mut buf = Cursor::new(Vec::new());
+                if resized.write_to(&mut buf, ImageFormat::Png).is_ok() {
+                    return Some(format!(
+                        "data:image/png;base64,{}",
+                        BASE64.encode(buf.into_inner())
+                    ));
+                }
+            }
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| extract_file_icon_png_data_url(&p))
+        })
+        .clone()
+}
 
+pub unsafe fn hbitmap_to_png_data_url(hbm_color: HBITMAP) -> Option<String> {
     if hbm_color.is_invalid() {
-        cleanup();
         return None;
     }
 
@@ -1494,7 +1504,6 @@ unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
         || bm.bmWidth <= 0
         || bm.bmHeight <= 0
     {
-        cleanup();
         return None;
     }
 
@@ -1502,7 +1511,6 @@ unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
     let h = bm.bmHeight;
     let dc = CreateCompatibleDC(HDC::default());
     if dc.is_invalid() {
-        cleanup();
         return None;
     }
 
@@ -1530,7 +1538,6 @@ unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
         DIB_RGB_COLORS,
     );
     let _ = DeleteDC(dc);
-    cleanup();
     if lines == 0 {
         return None;
     }
@@ -1553,6 +1560,23 @@ unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
         "data:image/png;base64,{}",
         BASE64.encode(buf.into_inner())
     ))
+}
+
+pub unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
+    let mut ii = ICONINFO::default();
+    if GetIconInfo(hicon, &mut ii).is_err() {
+        return None;
+    }
+    let hbm_color = ii.hbmColor;
+    let hbm_mask = ii.hbmMask;
+    let res = hbitmap_to_png_data_url(hbm_color);
+    if !hbm_color.is_invalid() {
+        let _ = DeleteObject(hbm_color);
+    }
+    if !hbm_mask.is_invalid() {
+        let _ = DeleteObject(hbm_mask);
+    }
+    res
 }
 
 fn scan_default_pictures_folder() -> Vec<String> {

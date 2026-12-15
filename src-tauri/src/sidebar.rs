@@ -605,6 +605,9 @@ impl AppCore {
         let is_pro = self.license.current().is_pro;
         let norm_cat = normalize_notification_category(category);
         let resolved_cat_label = resolve_notification_category_label(&norm_cat, category_label);
+        let app_icon = app_icon
+            .filter(|s| s.starts_with("data:image/"))
+            .or_else(crate::services::native_data::builtin_self_app_icon_data_url);
 
         let sidebar_actively_visible = if !is_open || is_sliding_out {
             false
@@ -2399,7 +2402,7 @@ impl AppCore {
                         st.settings.widget_transparent = val;
                         let prev = st.settings.widget_transparency;
                         st.settings.widget_transparency = if val {
-                            if prev == 0 { 50 } else { prev.max(1) }
+                            if prev == 0 { 10 } else { prev.max(1) }
                         } else {
                             0
                         };

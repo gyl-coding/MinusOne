@@ -225,6 +225,14 @@ impl StorageService {
             s.config_version = 5;
             dirty = true;
         }
+        if s.config_version < 6 {
+            if s.widget_transparency == 0 && !s.widget_transparent {
+                s.widget_transparency = 10;
+                s.widget_transparent = true;
+            }
+            s.config_version = 6;
+            dirty = true;
+        }
 
         if !(2..=5).contains(&s.notification_max_stack_groups) {
             s.notification_max_stack_groups = 2;

@@ -1,7 +1,7 @@
 use base64::Engine;
 use parking_lot::{Condvar, Mutex};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -14,16 +14,25 @@ use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, SIZE};
+use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHParseDisplayName,
+    ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
-    SW_RESTORE, SW_SHOWNORMAL,
+    BringWindowToTop, DestroyIcon, EnumWindows, GetClassNameW, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+    ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
 };
 
 const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
@@ -46,7 +55,7 @@ type AccessCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
 pub struct SystemNotificationTakeoverService {
     enabled: Arc<AtomicBool>,
     wake: Arc<(Mutex<u64>, Condvar)>,
-    icon_cache: Arc<Mutex<HashMap<String, Option<String>>>>,
+    icon_cache: Arc<Mutex<HashMap<String, String>>>,
     last_access_status: Arc<Mutex<String>>,
     started: AtomicBool,
 }
@@ -265,7 +274,7 @@ fn remember_seen(set: &mut HashSet<u32>, order: &mut VecDeque<u32>, id: u32) {
 
 fn extract_notification(
     un: &UserNotification,
-    icon_cache: &Arc<Mutex<HashMap<String, Option<String>>>>,
+    icon_cache: &Arc<Mutex<HashMap<String, String>>>,
 ) -> Option<CapturedSystemNotification> {
     let id = un.Id().unwrap_or(0);
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -345,14 +354,17 @@ fn extract_notification(
     let app_icon = {
         let cached = icon_cache.lock().get(&cache_key).cloned();
         match cached {
-            Some(v) => v,
+            Some(v) => Some(v),
             None => {
-                let extracted = extract_app_logo_data_url(app_info.as_ref(), &app_id);
-                let mut map = icon_cache.lock();
-                if map.len() > 256 {
-                    map.clear();
+                let extracted =
+                    extract_app_logo_data_url(app_info.as_ref(), &app_id, &app_name);
+                if let Some(ref url) = extracted {
+                    let mut map = icon_cache.lock();
+                    if map.len() > 256 {
+                        map.clear();
+                    }
+                    map.insert(cache_key, url.clone());
                 }
-                map.insert(cache_key, extracted.clone());
                 extracted
             }
         }
@@ -390,12 +402,19 @@ fn derive_app_name_from_id(app_id: &str) -> String {
 fn extract_app_logo_data_url(
     app_info: Option<&windows::ApplicationModel::AppInfo>,
     app_id: &str,
+    app_name: &str,
 ) -> Option<String> {
+    // 1. Official Windows Shell AppsFolder icon on STA (works for UWP, MSIX, Win32, Electron, Chrome, WeChat, Antigravity)
+    if let Some(url) = extract_shell_icon_on_sta(app_id, app_name) {
+        return Some(url);
+    }
+
+    // 2. UWP / MSIX AppInfo.DisplayInfo().GetLogo stream
     if let Some(info) = app_info {
         if let Ok(display) = info.DisplayInfo() {
             if let Ok(stream_ref) = display.GetLogo(Size {
-                Width: 48.0,
-                Height: 48.0,
+                Width: 64.0,
+                Height: 64.0,
             }) {
                 if let Ok(open_op) = stream_ref.OpenReadAsync() {
                     if let Ok(stream) = open_op.get() {
@@ -422,6 +441,44 @@ fn extract_app_logo_data_url(
         }
     }
 
+    None
+}
+
+fn extract_shell_icon_on_sta(app_id: &str, app_name: &str) -> Option<String> {
+    let app_id_owned = app_id.trim().to_string();
+    let app_name_owned = app_name.trim().to_string();
+    if app_id_owned.is_empty() && app_name_owned.is_empty() {
+        return None;
+    }
+
+    std::thread::Builder::new()
+        .name("m1-ntf-icon-sta".to_string())
+        .spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            let result = extract_shell_icon_sta_inner(&app_id_owned, &app_name_owned);
+            unsafe {
+                CoUninitialize();
+            }
+            result
+        })
+        .ok()?
+        .join()
+        .ok()
+        .flatten()
+}
+
+fn extract_shell_icon_sta_inner(app_id: &str, app_name: &str) -> Option<String> {
+    // 1a. shell:AppsFolder\<app_id> via IShellItemImageFactory (64x64 crisp RGBA)
+    if !app_id.is_empty() {
+        let parsing_name = format!("shell:AppsFolder\\{app_id}");
+        if let Some(url) = extract_shell_parsing_name_icon(&parsing_name) {
+            return Some(url);
+        }
+    }
+
+    // 1b. Expanded KnownFolder / executable path directly from app_id
     if let Some(expanded) = expand_known_folder_path(app_id) {
         let p = Path::new(&expanded);
         if p.exists() {
@@ -431,6 +488,134 @@ fn extract_app_logo_data_url(
         }
     }
 
+    // 1c. Running top-level window's executable path matching app_id / app_name
+    if let Some(exe_path) = find_running_process_exe_path(app_id, app_name) {
+        if exe_path.exists() {
+            if let Some(url) = crate::services::native_data::extract_file_icon_png_data_url(&exe_path) {
+                return Some(url);
+            }
+        }
+    }
+
+    // 1d. Start Menu .lnk shortcut matching app_name or exe stem
+    if let Some(lnk_path) = find_start_menu_shortcut(app_id, app_name) {
+        if let Some(url) = crate::services::native_data::extract_file_icon_png_data_url(&lnk_path) {
+            return Some(url);
+        }
+    }
+
+    None
+}
+
+fn extract_shell_parsing_name_icon(parsing_name: &str) -> Option<String> {
+    let wide: Vec<u16> = parsing_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        if let Ok(factory) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(
+            PCWSTR(wide.as_ptr()),
+            None,
+        ) {
+            if let Ok(hbm) = factory.GetImage(
+                SIZE { cx: 64, cy: 64 },
+                SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY,
+            ) {
+                let res = crate::services::native_data::hbitmap_to_png_data_url(hbm);
+                let _ = DeleteObject(hbm);
+                if res.is_some() {
+                    return res;
+                }
+            }
+        }
+
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_ok()
+            && !pidl.is_null()
+        {
+            let mut shfi = SHFILEINFOW::default();
+            let got = SHGetFileInfoW(
+                PCWSTR(pidl as *const u16),
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut shfi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            CoTaskMemFree(Some(pidl as *const _));
+            if got != 0 && !shfi.hIcon.0.is_null() {
+                let res = crate::services::native_data::hicon_to_png_data_url(shfi.hIcon);
+                let _ = DestroyIcon(shfi.hIcon);
+                if res.is_some() {
+                    return res;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_start_menu_shortcut(app_id: &str, app_name: &str) -> Option<PathBuf> {
+    let mut targets: Vec<String> = Vec::new();
+    let name_low = app_name.trim().to_ascii_lowercase();
+    if name_low.len() >= 2 {
+        targets.push(name_low);
+    }
+    let stem = derive_app_name_from_id(app_id).to_ascii_lowercase();
+    if stem.len() >= 2 && !targets.contains(&stem) {
+        targets.push(stem);
+    }
+    if targets.is_empty() {
+        return None;
+    }
+
+    let mut roots = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(progdata) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+
+    for root in roots {
+        if let Some(found) = scan_lnk_dir(&root, &targets, 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn scan_lnk_dir(dir: &Path, targets: &[String], depth: usize) -> Option<PathBuf> {
+    if depth > 3 {
+        return None;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            subdirs.push(p);
+            continue;
+        }
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            .unwrap_or(false)
+        {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                let s_low = stem.trim().to_ascii_lowercase();
+                if targets.iter().any(|t| s_low == *t) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    for sub in subdirs {
+        if let Some(found) = scan_lnk_dir(&sub, targets, depth + 1) {
+            return Some(found);
+        }
+    }
     None
 }
 
@@ -447,7 +632,7 @@ fn bytes_to_png_data_url(buf: &[u8]) -> Option<String> {
 }
 
 fn expand_known_folder_path(app_id: &str) -> Option<String> {
-    let trimmed = app_id.trim();
+    let trimmed = app_id.split('!').next().unwrap_or(app_id).trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -455,7 +640,7 @@ fn expand_known_folder_path(app_id: &str) -> Option<String> {
         return Some(trimmed.to_string());
     }
     let upper = trimmed.to_ascii_uppercase();
-    let mappings: [(&str, Option<String>); 5] = [
+    let mappings: [(&str, Option<String>); 8] = [
         (
             "{6D809377-6AF0-444B-8957-A3773F02200E}",
             std::env::var("ProgramFiles").ok(),
@@ -463,6 +648,18 @@ fn expand_known_folder_path(app_id: &str) -> Option<String> {
         (
             "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}",
             std::env::var("ProgramFiles(x86)").ok(),
+        ),
+        (
+            "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}",
+            std::env::var("LOCALAPPDATA").ok(),
+        ),
+        (
+            "{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}",
+            std::env::var("APPDATA").ok(),
+        ),
+        (
+            "{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}",
+            std::env::var("ProgramData").ok(),
         ),
         (
             "{F38BF404-1D43-42F2-9305-67DE0B28FC23}",
@@ -549,6 +746,38 @@ struct WindowMatchCtx {
     aumid_base_lower: String,
     app_name_lower: String,
     matched_hwnd: Option<HWND>,
+    matched_exe_path: Option<PathBuf>,
+}
+
+fn find_running_process_exe_path(app_id: &str, app_name: &str) -> Option<PathBuf> {
+    let before_bang = app_id.split('!').next().unwrap_or(app_id);
+    let last_seg = before_bang
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(before_bang);
+    let exe_stem = last_seg
+        .strip_suffix(".exe")
+        .or_else(|| last_seg.strip_suffix(".EXE"))
+        .unwrap_or(last_seg)
+        .trim()
+        .to_ascii_lowercase();
+
+    let mut ctx = WindowMatchCtx {
+        self_pid: std::process::id(),
+        exe_stem_lower: exe_stem,
+        aumid_base_lower: before_bang.trim().to_ascii_lowercase(),
+        app_name_lower: app_name.trim().to_ascii_lowercase(),
+        matched_hwnd: None,
+        matched_exe_path: None,
+    };
+
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_window_match_proc),
+            LPARAM(&mut ctx as *mut WindowMatchCtx as isize),
+        );
+    }
+    ctx.matched_exe_path
 }
 
 fn try_activate_existing_window(app_id: &str, app_name: &str) -> bool {
@@ -570,6 +799,7 @@ fn try_activate_existing_window(app_id: &str, app_name: &str) -> bool {
         aumid_base_lower: before_bang.trim().to_ascii_lowercase(),
         app_name_lower: app_name.trim().to_ascii_lowercase(),
         matched_hwnd: None,
+        matched_exe_path: None,
     };
 
     unsafe {
@@ -612,7 +842,12 @@ unsafe extern "system" fn enum_window_match_proc(hwnd: HWND, lparam: LPARAM) -> 
         return BOOL(1);
     }
 
-    let proc_stem = query_process_exe_stem(pid).unwrap_or_default();
+    let proc_path = query_process_exe_path(pid);
+    let proc_stem = proc_path
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     let mut title_buf = vec![0u16; (title_len as usize) + 2];
     let read_len = GetWindowTextW(hwnd, &mut title_buf) as usize;
     let title_lower = String::from_utf16_lossy(&title_buf[..read_len])
@@ -640,12 +875,13 @@ unsafe extern "system" fn enum_window_match_proc(hwnd: HWND, lparam: LPARAM) -> 
 
     if matched {
         ctx.matched_hwnd = Some(hwnd);
+        ctx.matched_exe_path = proc_path;
         return BOOL(0);
     }
     BOOL(1)
 }
 
-fn query_process_exe_stem(pid: u32) -> Option<String> {
+fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 512];
@@ -662,8 +898,23 @@ fn query_process_exe_stem(pid: u32) -> Option<String> {
             return None;
         }
         let path_str = String::from_utf16_lossy(&buf[..len as usize]);
-        Path::new(&path_str)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        Some(PathBuf::from(path_str))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_self_icon_decodes_to_png_data_url() {
+        let url = crate::services::native_data::builtin_self_app_icon_data_url();
+        assert!(url.as_deref().unwrap_or("").starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn shell_apps_folder_icon_extracts_for_explorer() {
+        let url = extract_shell_icon_on_sta("Microsoft.Windows.Explorer", "File Explorer");
+        assert!(url.as_deref().unwrap_or("").starts_with("data:image/png;base64,"));
     }
 }
