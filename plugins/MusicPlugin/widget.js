@@ -4,6 +4,7 @@ const PREV_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v1
 const NEXT_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5l10 7-10 7z"/></svg>';
 const NOTE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><path d="M9 18V6.5l9-2v11"/><circle cx="6.6" cy="18" r="2.6"/><circle cx="15.6" cy="15.5" r="2.6"/></svg>';
 const VOL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9.5 9.5 0 0 1 0 14"/></svg>';
+const LRC_SYNC_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h15"/><path d="M3 11.5h8"/><path d="M3 17h6"/><circle cx="17" cy="15.5" r="4.5"/><path d="M17 13.4v2.3l1.5 1"/></svg>';
 const TONEARM_SVG = '<svg class="mu-tonearm" viewBox="0 0 36 64" fill="none"><circle cx="24" cy="10" r="5.5" fill="rgba(220,224,235,.92)" stroke="rgba(0,0,0,.35)" stroke-width="1.2"/><circle cx="24" cy="10" r="2.2" fill="rgba(40,42,50,.85)"/><path d="M24 12 L21 38 L14 52" stroke="rgba(235,238,245,.94)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="10.2" y="49.5" width="5.4" height="9" rx="1.6" transform="rotate(24 13 54)" fill="rgba(230,234,242,.96)" stroke="rgba(0,0,0,.32)" stroke-width="1"/></svg>';
 
 function esc(s) {
@@ -56,6 +57,7 @@ export function mount(el, ctx) {
   let lastActiveLyricIdx = -2;
   let lastSessions = [];
   let volOpen = false;
+  let offOpen = false;
   let beatKickTimer = null;
   let streamingLyricText = "";
   const streamDetect = {
@@ -117,6 +119,13 @@ export function mount(el, ctx) {
             <div class="mu-vol-track"><i class="mu-vol-fill"></i><em class="mu-vol-knob"></em></div>
           </div>
         </div>
+        <div class="mu-off" data-no-edit-hold="1">
+          <button type="button" class="mu-vol-btn mu-off-btn" title="歌词微调">${LRC_SYNC_SVG}</button>
+          <div class="mu-vol-pop mu-off-pop">
+            <span class="mu-vol-val mu-off-val" title="点击归零">0.0</span>
+            <div class="mu-vol-track mu-off-track"><i class="mu-off-zero"></i><i class="mu-off-fill"></i><em class="mu-vol-knob mu-off-knob"></em></div>
+          </div>
+        </div>
       </div>
 
       <div class="mu-small-ctrl">
@@ -126,11 +135,6 @@ export function mount(el, ctx) {
       </div>
 
       <div class="mu-large-pane">
-        <div class="mu-lrc-offset">
-          <button type="button" data-off="-0.5" title="歌词延后 0.5 秒">-0.5s</button>
-          <button type="button" data-off="0" class="mu-off-val" title="点击重置偏移">0.0s</button>
-          <button type="button" data-off="0.5" title="歌词提前 0.5 秒">+0.5s</button>
-        </div>
         <div class="mu-lrc-wall"></div>
         <div class="mu-list-pane"></div>
       </div>
@@ -170,9 +174,13 @@ export function mount(el, ctx) {
   const volKnob = root.querySelector(".mu-vol-knob");
   let volValue = 60;
   const volValEl = root.querySelector(".mu-vol-val");
+  const offBox = root.querySelector(".mu-off");
+  const offBtn = root.querySelector(".mu-off-btn");
+  const offValEl = root.querySelector(".mu-off-val");
+  const offTrack = root.querySelector(".mu-off-track");
+  const offFill = root.querySelector(".mu-off-fill");
+  const offKnob = root.querySelector(".mu-off-knob");
   const lrcWallEl = root.querySelector(".mu-lrc-wall");
-  const lrcOffBox = root.querySelector(".mu-lrc-offset");
-  const lrcOffValEl = root.querySelector(".mu-off-val");
   const listPaneEl = root.querySelector(".mu-list-pane");
   const spectrumEl = root.querySelector(".mu-spectrum");
   const specBars = spectrumEl ? [...spectrumEl.querySelectorAll("i")] : [];
@@ -281,6 +289,7 @@ export function mount(el, ctx) {
   function setVolOpen(open) {
     volOpen = !!open;
     volBox.classList.toggle("open", volOpen);
+    if (volOpen && offOpen) setOffOpen(false);
     if (!volOpen) cancelVolHide();
   }
   volBtn.addEventListener("click", e => {
@@ -291,10 +300,39 @@ export function mount(el, ctx) {
   });
   volBox.addEventListener("pointerenter", cancelVolHide);
   volBox.addEventListener("pointerleave", () => { if (volOpen) scheduleVolHide(); });
+
+  let offDragging = false;
+  let offHideTimer = null;
+  function cancelOffHide() {
+    if (offHideTimer) { clearTimeout(offHideTimer); offHideTimer = null; }
+  }
+  function scheduleOffHide(ms = 1400) {
+    cancelOffHide();
+    offHideTimer = setTimeout(() => { if (!offDragging) setOffOpen(false); }, ms);
+  }
+  function setOffOpen(open) {
+    offOpen = !!open;
+    offBox.classList.toggle("open", offOpen);
+    if (offOpen && volOpen) setVolOpen(false);
+    if (!offOpen) cancelOffHide();
+  }
+  offBtn.addEventListener("click", e => {
+    e.stopPropagation();
+    if (ctx.isEditing?.()) return;
+    setOffOpen(!offOpen);
+    if (offOpen) scheduleOffHide(2600);
+  });
+  offBox.addEventListener("pointerenter", cancelOffHide);
+  offBox.addEventListener("pointerleave", () => { if (offOpen) scheduleOffHide(); });
+
   const onDocPointerDown = e => {
     if (volOpen && !volBox.contains(e.target)) setVolOpen(false);
+    if (offOpen && !offBox.contains(e.target)) setOffOpen(false);
   };
-  const onWinBlur = () => { if (volOpen && !volDragging) setVolOpen(false); };
+  const onWinBlur = () => {
+    if (volOpen && !volDragging) setVolOpen(false);
+    if (offOpen && !offDragging) setOffOpen(false);
+  };
   document.addEventListener("pointerdown", onDocPointerDown);
   window.addEventListener("blur", onWinBlur);
 
@@ -370,34 +408,90 @@ export function mount(el, ctx) {
     return Math.max(-10, Math.min(10, (cfg.globalOffsetSec || 0) + perTrack));
   }
 
-  function syncOffsetUi() {
-    if (!lrcOffValEl || !lrcOffBox) return;
-    const off = getEffectiveOffsetSec();
-    lrcOffValEl.textContent = `${off > 0 ? "+" : ""}${off.toFixed(1)}s`;
-    lrcOffBox.classList.toggle("has-lrc", lyricsLines.length > 0 && !streamDetect.active);
-    lrcOffBox.classList.toggle("non-zero", Math.abs(off) >= 0.05);
-  }
-
-  lrcOffBox.addEventListener("click", e => {
-    const btn = e.target.closest("button[data-off]");
-    if (!btn || ctx.isEditing?.() || !currentTrackKey) return;
-    e.stopPropagation();
-    const delta = Number(btn.dataset.off);
-    if (delta === 0) {
-      delete cfg.trackOffsets[currentTrackKey];
+  function setEffectiveOffsetSec(targetSec, persist = true) {
+    const snapped = Math.max(-10, Math.min(10, Math.round(targetSec * 2) / 2));
+    if (hasActiveSession && currentTrackKey && !currentTrackKey.startsWith("未在播放|")) {
+      const needed = Math.round((snapped - (cfg.globalOffsetSec || 0)) * 2) / 2;
+      if (Math.abs(needed) < 0.05) delete cfg.trackOffsets[currentTrackKey];
+      else cfg.trackOffsets[currentTrackKey] = needed;
+      const keys = Object.keys(cfg.trackOffsets);
+      if (keys.length > 80) delete cfg.trackOffsets[keys[0]];
     } else {
-      const cur = typeof cfg.trackOffsets[currentTrackKey] === "number" ? cfg.trackOffsets[currentTrackKey] : 0;
-      const next = Math.max(-10, Math.min(10, Math.round((cur + delta) * 2) / 2));
-      if (Math.abs(next) < 0.05) delete cfg.trackOffsets[currentTrackKey];
-      else cfg.trackOffsets[currentTrackKey] = next;
+      cfg.globalOffsetSec = snapped;
     }
-    const keys = Object.keys(cfg.trackOffsets);
-    if (keys.length > 80) delete cfg.trackOffsets[keys[0]];
-    ctx.savePluginConfig(cfg);
+    if (persist) ctx.savePluginConfig(cfg);
     syncOffsetUi();
     lastActiveLyricIdx = -2;
     renderLyricsAndProgress(true);
+  }
+
+  function syncOffsetUi() {
+    if (!offValEl || !offBox) return;
+    const off = getEffectiveOffsetSec();
+    offValEl.textContent = Math.abs(off) >= 10
+      ? `${off > 0 ? "+" : ""}${Math.round(off)}`
+      : `${off > 0 ? "+" : ""}${off.toFixed(1)}`;
+    offBox.classList.toggle("has-lrc", lyricsLines.length > 0 && !streamDetect.active);
+    offBox.classList.toggle("non-zero", Math.abs(off) >= 0.05);
+    const clamped = Math.max(-5, Math.min(5, off));
+    const pct = ((clamped + 5) / 10) * 100;
+    offKnob.style.bottom = `${pct}%`;
+    if (pct >= 50) {
+      offFill.style.bottom = "50%";
+      offFill.style.height = `${pct - 50}%`;
+    } else {
+      offFill.style.bottom = `${pct}%`;
+      offFill.style.height = `${50 - pct}%`;
+    }
+  }
+
+  offValEl.addEventListener("click", e => {
+    e.stopPropagation();
+    if (ctx.isEditing?.()) return;
+    setEffectiveOffsetSec(0, true);
   });
+
+  function offFromEvent(e) {
+    const r = offTrack.getBoundingClientRect();
+    if (r.height <= 0) return getEffectiveOffsetSec();
+    const ratio = Math.max(0, Math.min(1, (r.bottom - e.clientY) / r.height));
+    return ratio * 10 - 5;
+  }
+
+  offTrack.addEventListener("pointerdown", e => {
+    e.stopPropagation();
+    if (ctx.isEditing?.()) return;
+    offDragging = true;
+    cancelOffHide();
+    offTrack.setPointerCapture?.(e.pointerId);
+    offTrack.classList.add("dragging");
+    setEffectiveOffsetSec(offFromEvent(e), false);
+  });
+  offTrack.addEventListener("pointermove", e => {
+    if (!offDragging) return;
+    e.stopPropagation();
+    setEffectiveOffsetSec(offFromEvent(e), false);
+  });
+  const endOffDrag = e => {
+    if (!offDragging) return;
+    offDragging = false;
+    offTrack.classList.remove("dragging");
+    offTrack.releasePointerCapture?.(e.pointerId);
+    setEffectiveOffsetSec(offFromEvent(e), true);
+  };
+  offTrack.addEventListener("pointerup", endOffDrag);
+  offTrack.addEventListener("pointercancel", () => {
+    if (!offDragging) return;
+    offDragging = false;
+    offTrack.classList.remove("dragging");
+  });
+  offBox.addEventListener("wheel", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (ctx.isEditing?.()) return;
+    setEffectiveOffsetSec(getEffectiveOffsetSec() + (e.deltaY < 0 ? 0.5 : -0.5), true);
+  }, { passive: false });
+  syncOffsetUi();
 
   // Large 歌词墙支持点击任意歌词行直接跳转播放进度，无词时点击可强制重新匹配
   lrcWallEl.addEventListener("click", e => {
@@ -857,12 +951,33 @@ export function mount(el, ctx) {
   syncVinylState();
   syncVolumeFromSwitches(ctx.getSwitches?.());
   el.prepend(root);
+  let liveSpecTimer = null;
+  function clearLiveSpectrum() {
+    if (liveSpecTimer) {
+      clearTimeout(liveSpecTimer);
+      liveSpecTimer = null;
+    }
+    if (!spectrumEl || !spectrumEl.classList.contains("is-live")) return;
+    spectrumEl.classList.remove("is-live", "is-kick");
+    specBars.forEach(b => {
+      b.style.transform = "";
+      b.style.opacity = "";
+    });
+  }
+
   function onAudioSpectrum(bands) {
     if (!spectrumEl || !specBars.length || !Array.isArray(bands) || !bands.length) return;
     if (document.body.classList.contains("paused")) return;
+    const hasSignal = isPlaying && bands.some(v => Number(v) > 2);
+    if (!hasSignal) {
+      if (!isPlaying) clearLiveSpectrum();
+      return;
+    }
     if (!spectrumEl.classList.contains("is-live")) {
       spectrumEl.classList.add("is-live");
     }
+    if (liveSpecTimer) clearTimeout(liveSpecTimer);
+    liveSpecTimer = setTimeout(clearLiveSpectrum, 750);
     const n = specBars.length;
     for (let i = 0; i < n; i++) {
       const raw = Math.max(0, Math.min(100, Number(bands[i]) || 0)) / 100;
@@ -881,12 +996,8 @@ export function mount(el, ctx) {
   return {
     updateTelemetry(t) {
       updateFromMedia(t?.media);
-      if (!isPlaying && spectrumEl?.classList.contains("is-live")) {
-        specBars.forEach(b => {
-          b.style.transform = "scaleY(0.12)";
-          b.style.opacity = "0.45";
-        });
-        spectrumEl.classList.remove("is-kick");
+      if (!isPlaying) {
+        clearLiveSpectrum();
       }
       syncVolumeFromSwitches(t?.switches || ctx.getSwitches?.());
     },
@@ -896,6 +1007,7 @@ export function mount(el, ctx) {
     },
     tickClock() {
       if (volOpen && !volDragging && !volBox.matches(":hover")) setVolOpen(false);
+      if (offOpen && !offDragging && !offBox.matches(":hover")) setOffOpen(false);
       if (isPlaying && !isSeeking && (ctx.instance.size === "Small" || ctx.instance.size === "Medium" || ctx.instance.size === "Large")) {
         renderLyricsAndProgress();
       }
@@ -937,9 +1049,11 @@ export function mount(el, ctx) {
     unmount() {
       if (volCommitTimer) clearTimeout(volCommitTimer);
       if (beatKickTimer) clearTimeout(beatKickTimer);
+      clearLiveSpectrum();
       clearRetryTimer();
       clearNextLyricWake();
       cancelVolHide();
+      cancelOffHide();
       document.removeEventListener("pointerdown", onDocPointerDown);
       window.removeEventListener("blur", onWinBlur);
       root.remove();

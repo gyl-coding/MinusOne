@@ -5,10 +5,11 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    eConsole, eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -97,6 +98,8 @@ fn wait_interruptible(wake: &(Mutex<u64>, Condvar), dur: Duration) {
 enum SampleFmt {
     Float32,
     Pcm16,
+    Pcm24,
+    Pcm32,
 }
 
 fn run_capture_session(
@@ -113,7 +116,7 @@ fn run_capture_session(
     let mut ring = [0.0f32; FFT_N];
     let mut ring_pos: usize = 0;
     let mut smooth = [0.0f32; BAND_COUNT];
-    let mut last_sent = [255u8; BAND_COUNT];
+    let mut last_sent = [0u8; BAND_COUNT];
     let mut rolling_peak = 0.04f32;
     let mut idle_silent_frames: u32 = 0;
     let band_ranges = build_band_bin_ranges(sample_rate);
@@ -188,6 +191,43 @@ fn run_capture_session(
                                 ring_pos = (ring_pos + 1) & (FFT_N - 1);
                             }
                         }
+                        SampleFmt::Pcm24 => {
+                            let bytes = std::slice::from_raw_parts(
+                                data_ptr,
+                                (num_frames as usize) * ch * 3,
+                            );
+                            let decode24 = |b: &[u8]| -> f32 {
+                                let v = ((b[0] as i32) << 8)
+                                    | ((b[1] as i32) << 16)
+                                    | ((b[2] as i32) << 24);
+                                (v >> 8) as f32 / 8_388_608.0
+                            };
+                            for frame in bytes.chunks_exact(ch * 3) {
+                                let mono = if ch >= 2 {
+                                    (decode24(&frame[0..3]) + decode24(&frame[3..6])) * 0.5
+                                } else {
+                                    decode24(&frame[0..3])
+                                };
+                                ring[ring_pos] = mono;
+                                ring_pos = (ring_pos + 1) & (FFT_N - 1);
+                            }
+                        }
+                        SampleFmt::Pcm32 => {
+                            let samples = std::slice::from_raw_parts(
+                                data_ptr as *const i32,
+                                (num_frames as usize) * ch,
+                            );
+                            for frame in samples.chunks_exact(ch) {
+                                let mono = if ch >= 2 {
+                                    ((frame[0] as f32) + (frame[1] as f32))
+                                        * (0.5 / 2_147_483_648.0)
+                                } else {
+                                    (frame[0] as f32) / 2_147_483_648.0
+                                };
+                                ring[ring_pos] = mono;
+                                ring_pos = (ring_pos + 1) & (FFT_N - 1);
+                            }
+                        }
                     }
                 }
 
@@ -206,6 +246,10 @@ fn run_capture_session(
                 for s in &mut ring {
                     *s *= 0.65;
                 }
+            }
+            if idle_silent_frames >= 40 {
+                // Re-probe active render endpoints in case user switched headphones or plays on another device
+                break;
             }
         } else {
             idle_silent_frames = 0;
@@ -264,13 +308,42 @@ fn run_capture_session(
     }
 }
 
+unsafe fn pick_active_render_device(enumerator: &IMMDeviceEnumerator) -> Option<IMMDevice> {
+    let mut best_dev: Option<IMMDevice> = None;
+    let mut best_peak: f32 = 0.0005;
+
+    if let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+        if let Ok(count) = collection.GetCount() {
+            for idx in 0..count {
+                if let Ok(dev) = collection.Item(idx) {
+                    if let Ok(meter) = dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) {
+                        if let Ok(peak) = meter.GetPeakValue() {
+                            if peak > best_peak {
+                                best_peak = peak;
+                                best_dev = Some(dev);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if best_dev.is_some() {
+        return best_dev;
+    }
+
+    enumerator
+        .GetDefaultAudioEndpoint(eRender, eMultimedia)
+        .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
+        .ok()
+}
+
 unsafe fn open_loopback_client() -> Option<(IAudioClient, IAudioCaptureClient, u32, u16, SampleFmt)>
 {
     let enumerator: IMMDeviceEnumerator =
         CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-    let device = enumerator
-        .GetDefaultAudioEndpoint(eRender, eConsole)
-        .ok()?;
+    let device = pick_active_render_device(&enumerator)?;
     let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
     let mix_fmt_ptr = audio_client.GetMixFormat().ok()?;
     if mix_fmt_ptr.is_null() {
@@ -307,6 +380,8 @@ unsafe fn detect_sample_format(wf_ptr: *const WAVEFORMATEX) -> Option<SampleFmt>
     match wf.wFormatTag {
         WAVE_FORMAT_IEEE_FLOAT_TAG if wf.wBitsPerSample == 32 => Some(SampleFmt::Float32),
         WAVE_FORMAT_PCM_TAG if wf.wBitsPerSample == 16 => Some(SampleFmt::Pcm16),
+        WAVE_FORMAT_PCM_TAG if wf.wBitsPerSample == 24 => Some(SampleFmt::Pcm24),
+        WAVE_FORMAT_PCM_TAG if wf.wBitsPerSample == 32 => Some(SampleFmt::Pcm32),
         WAVE_FORMAT_EXTENSIBLE_TAG => {
             let ext = *(wf_ptr as *const WAVEFORMATEXTENSIBLE);
             let sub_d1 = ext.SubFormat.data1;
@@ -314,6 +389,10 @@ unsafe fn detect_sample_format(wf_ptr: *const WAVEFORMATEX) -> Option<SampleFmt>
                 Some(SampleFmt::Float32)
             } else if sub_d1 == KSDATAFORMAT_SUBTYPE_PCM_D1 && wf.wBitsPerSample == 16 {
                 Some(SampleFmt::Pcm16)
+            } else if sub_d1 == KSDATAFORMAT_SUBTYPE_PCM_D1 && wf.wBitsPerSample == 24 {
+                Some(SampleFmt::Pcm24)
+            } else if sub_d1 == KSDATAFORMAT_SUBTYPE_PCM_D1 && wf.wBitsPerSample == 32 {
+                Some(SampleFmt::Pcm32)
             } else {
                 None
             }

@@ -1356,6 +1356,7 @@ impl AppCore {
         });
 
         self.sync_edge_trigger_visibility();
+        self.sync_audio_spectrum_active();
     }
 
     pub fn slide_in_floating(self: &Arc<Self>) {
@@ -1485,6 +1486,7 @@ impl AppCore {
         }
 
         self.start_floating_dismiss_watch();
+        self.sync_audio_spectrum_active();
 
         let c_tel = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -1531,6 +1533,7 @@ impl AppCore {
         self.sync_over_app_state(true);
         self.post_to_web(json!({ "type": "restoreDesktop" }));
         self.sync_edge_trigger_visibility();
+        self.sync_audio_spectrum_active();
     }
 
     pub fn slide_out(self: &Arc<Self>) {
@@ -1579,6 +1582,7 @@ impl AppCore {
             });
         }
         self.post_to_web(json!({ "type": "slideOut" }));
+        self.sync_audio_spectrum_active();
 
         let gen = self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let c = self.clone();
@@ -1606,6 +1610,7 @@ impl AppCore {
         if !was_sliding {
             return;
         }
+        self.sync_audio_spectrum_active();
         if desktop_always {
             let (left, top, width, height) = self.panel_bounds_dip();
             let c_after = self.clone();
@@ -1627,6 +1632,7 @@ impl AppCore {
         }
         self.hide_window_native();
         self.sync_edge_trigger_visibility();
+        self.sync_audio_spectrum_active();
     }
 
     fn hide_window_native(&self) {
