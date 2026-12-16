@@ -52,7 +52,7 @@
     </div>
   </aside>
 
-  <!-- iOS 液体玻璃设置面板 -->
+  <!-- 玻璃质感设置面板 -->
   <div class="sheet" id="sheet">
     <div class="sheet-backdrop" id="sheetBackdrop"></div>
     <div class="sheet-card" role="dialog" aria-modal="true" aria-label="设置">
@@ -74,9 +74,9 @@
 
         <section class="sheet-sec" id="secAppearance" data-acc-sec="appearance">
           <div class="sec-head">
-            <b>外观</b>
+            <b>外观与材质</b>
             <span class="sec-head-r">
-              <span>iOS 液体毛玻璃</span>
+              <span>毛玻璃与主题</span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </span>
           </div>
@@ -87,20 +87,6 @@
                 <button data-theme-mode="Dark">深色</button>
                 <button data-theme-mode="Light">浅色</button>
                 <button data-theme-mode="System">跟随系统</button>
-              </div>
-            </div>
-            <div class="ctl-row" id="rowCols">
-              <div class="ctl-label">
-                <span class="ctl-lbl-wrap">
-                  <span>组件列</span>
-                  <i class="pro-tag" title="4 列及以上多列扩展为 Pro 专业版功能">PRO</i>
-                  <span class="col-pro-hint" id="colProHint"></span>
-                </span>
-                <b id="lblColsVal">3 列</b>
-              </div>
-              <div class="rng-wrap">
-                <input type="range" class="rng" id="rngCols" min="2" max="8" step="1" value="3" />
-                <div class="rng-marks" id="colsMarks"></div>
               </div>
             </div>
             <div class="sw-row" data-bool="transparentBackground">
@@ -132,26 +118,30 @@
                 <button type="button" data-bar-mode="autoHide">自动隐藏</button>
               </div>
             </div>
-            <div class="ctl-row" id="rowEditTrigger">
+          </div>
+        </section>
+
+        <section class="sheet-sec" id="secWidgets" data-acc-sec="widgets">
+          <div class="sec-head">
+            <b>布局与小组件</b>
+            <span class="sec-head-r">
+              <span>列数 · 交互 · 刷新</span>
+              <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
+          </div>
+          <div class="sec-body">
+            <div class="ctl-row" id="rowCols">
               <div class="ctl-label">
                 <span class="ctl-lbl-wrap">
-                  <span>编辑模式（任意组件长按1s）</span>
+                  <span>组件列数</span>
+                  <i class="pro-tag" title="4 列及以上多列扩展为 Pro 专业版功能">PRO</i>
+                  <span class="col-pro-hint" id="colProHint"></span>
                 </span>
+                <b id="lblColsVal">3 列</b>
               </div>
-              <div class="seg" id="segEditTrigger">
-                <button type="button" data-edit-mode="longPress">长按组件编辑</button>
-                <button type="button" data-edit-mode="button">点击编辑按钮</button>
-              </div>
-            </div>
-            <div class="ctl-row" id="rowResizeMode">
-              <div class="ctl-label">
-                <span class="ctl-lbl-wrap">
-                  <span>组件缩放方式</span>
-                </span>
-              </div>
-              <div class="seg" id="segResizeMode">
-                <button type="button" data-resize-mode="toggle">切换</button>
-                <button type="button" data-resize-mode="drag">拖拉</button>
+              <div class="rng-wrap">
+                <input type="range" class="rng" id="rngCols" min="2" max="8" step="1" value="3" />
+                <div class="rng-marks" id="colsMarks"></div>
               </div>
             </div>
             <div class="sw-row" id="rowWidgetStacking" data-pro-bool="widgetStackingEnabled">
@@ -165,39 +155,78 @@
               </div>
               <div class="sw" id="swWidgetStacking"></div>
             </div>
+            <div class="ctl-row ctl-after-sw" id="rowEditTrigger">
+              <div class="ctl-label">
+                <span class="ctl-lbl-wrap">
+                  <span>进入编辑方式</span>
+                </span>
+              </div>
+              <div class="seg" id="segEditTrigger">
+                <button type="button" data-edit-mode="longPress">长按组件 1 秒</button>
+                <button type="button" data-edit-mode="button">点击编辑按钮</button>
+              </div>
+            </div>
+            <div class="ctl-row" id="rowResizeMode">
+              <div class="ctl-label">
+                <span class="ctl-lbl-wrap">
+                  <span>组件缩放方式</span>
+                </span>
+              </div>
+              <div class="seg" id="segResizeMode">
+                <button type="button" data-resize-mode="toggle">点击切换</button>
+                <button type="button" data-resize-mode="drag">拖拽边角</button>
+              </div>
+            </div>
+            <div class="ctl-row" id="rowMetricsRefresh">
+              <div class="ctl-label">
+                <span class="ctl-lbl-wrap">
+                  <span>监控刷新间隔</span>
+                  <i class="pro-tag" title="1~5 秒自定义资源刷新时长为 Pro 专业版功能">PRO</i>
+                  <span class="col-pro-hint" id="metricsProHint"></span>
+                </span>
+                <b id="lblMetricsRefreshVal">2 秒</b>
+              </div>
+              <div class="rng-wrap">
+                <input type="range" class="rng" id="rngMetricsRefresh" min="1" max="5" step="1" value="2" />
+                <div class="rng-marks" id="metricsMarks">
+                  <span data-sec="1"><em>1s</em></span>
+                  <span data-sec="2"><em>2s</em></span>
+                  <span data-sec="3"><em>3s</em></span>
+                  <span data-sec="4"><em>4s</em></span>
+                  <span data-sec="5"><em>5s</em></span>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
         <section class="sheet-sec" id="secBehavior" data-acc-sec="behavior">
           <div class="sec-head">
-            <b>行为与固定</b>
+            <b>呼出与窗口</b>
             <span class="sec-head-r">
+              <span>桌面常驻与边缘滑出</span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </span>
           </div>
           <div class="sec-body">
             <div class="sw-row" data-bool="desktopAlwaysVisible">
               <div>
-                <div class="sw-title">
-                  <span>桌面始终显示</span>
-                  <span class="help-tip" data-tip="桌面始终显示" tabindex="0" role="note" aria-label="桌面始终显示">?</span>
-                </div>
+                <div class="sw-title">桌面始终显示</div>
+                <div class="sw-sub">在桌面壁纸层常驻显示，切回桌面立即可见</div>
               </div>
               <div class="sw" id="swDesktopAlways"></div>
             </div>
             <div class="sw-row" data-bool="rightEdgeFloatEnabled">
               <div>
-                <div class="sw-title">
-                  <span>全屏右侧滑动</span>
-                  <span class="help-tip" data-tip="全屏模式下，鼠标右滑弹出" tabindex="0" role="note" aria-label="全屏模式下，鼠标右滑弹出">?</span>
-                </div>
+                <div class="sw-title">右侧边缘滑出</div>
+                <div class="sw-sub">窗口遮挡或全屏应用下，鼠标移至屏幕最右侧呼出</div>
               </div>
               <div class="sw" id="swRightFloat"></div>
             </div>
             <div class="sw-row" data-bool="autoHideOnMouseLeave">
               <div>
-                <div class="sw-title">自动隐藏</div>
-                <div class="sw-sub">鼠标移出面板区域后自动滑出收起</div>
+                <div class="sw-title">移出自动收起</div>
+                <div class="sw-sub">鼠标移出浮层面板区域后自动滑出收起</div>
               </div>
               <div class="sw" id="swAutoHide"></div>
             </div>
@@ -216,55 +245,10 @@
             </div>
             <div class="sw-row" data-bool="gameModeEnabled">
               <div>
-                <div class="sw-title">游戏模式</div>
-                <div class="sw-sub">全屏游戏时不弹出，普通全屏软件正常弹出</div>
+                <div class="sw-title">游戏免打扰</div>
+                <div class="sw-sub">全屏游戏时不自动呼出，普通全屏软件正常弹出</div>
               </div>
               <div class="sw" id="swGameMode"></div>
-            </div>
-            <div class="sw-row" id="rowStartup">
-              <div>
-                <div class="sw-title">开机自动启动</div>
-                <div class="sw-sub">仅在手动开启后生效（符合商店规范）</div>
-              </div>
-              <div class="sw" id="swStartup"></div>
-            </div>
-          </div>
-        </section>
-
-        <section class="sheet-sec" id="secWidgets" data-acc-sec="widgets">
-          <div class="sec-head">
-            <b>小组件</b>
-            <span class="sec-head-r">
-              <span>系统占用</span>
-              <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-            </span>
-          </div>
-          <div class="sec-body">
-            <div class="w-sub-group">
-              <div class="w-sub-head">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17h4l2-9 3 13 2.5-8 1.5 4h5"/></svg>
-                <b>系统占用</b>
-              </div>
-              <div class="ctl-row" id="rowMetricsRefresh">
-                <div class="ctl-label">
-                  <span class="ctl-lbl-wrap">
-                    <span>资源刷新时间</span>
-                    <i class="pro-tag" title="1~5 秒自定义资源刷新时长为 Pro 专业版功能">PRO</i>
-                    <span class="col-pro-hint" id="metricsProHint"></span>
-                  </span>
-                  <b id="lblMetricsRefreshVal">2 秒</b>
-                </div>
-                <div class="rng-wrap">
-                  <input type="range" class="rng" id="rngMetricsRefresh" min="1" max="5" step="1" value="2" />
-                  <div class="rng-marks" id="metricsMarks">
-                    <span data-sec="1"><em>1s</em></span>
-                    <span data-sec="2"><em>2s</em></span>
-                    <span data-sec="3"><em>3s</em></span>
-                    <span data-sec="4"><em>4s</em></span>
-                    <span data-sec="5"><em>5s</em></span>
-                  </div>
-                </div>
-              </div>
             </div>
           </div>
         </section>
@@ -292,6 +276,13 @@
                   <div class="sw-sub" id="lblTakeoverSysNtfSub">按应用分组与时间折叠展示，点击打开对应应用并清理通知（仅驻留内存，清理内存不丢失，退出时清空）</div>
                 </div>
                 <div class="sw" id="swTakeoverSysNtf"></div>
+              </div>
+              <div class="sw-row" data-bool="notificationShowDetails">
+                <div>
+                  <div class="sw-title">显示通知详情</div>
+                  <div class="sw-sub">关闭后隐藏具体提醒内容，保护办公与投屏隐私</div>
+                </div>
+                <div class="sw" id="swNotifyDetail"></div>
               </div>
               <div class="ctl-row ctl-after-sw">
                 <div class="ctl-label"><span>弹出位置</span></div>
@@ -345,44 +336,53 @@
                   <button type="button" data-expand-mode="multi">各自展开</button>
                 </div>
               </div>
-              <div class="sw-row" data-bool="notificationShowDetails">
-                <div>
-                  <div class="sw-title">显示通知详情</div>
-                  <div class="sw-sub">关闭后隐藏具体提醒内容，保护办公与投屏隐私</div>
-                </div>
-                <div class="sw" id="swNotifyDetail"></div>
-              </div>
             </div>
           </div>
         </section>
 
         <section class="sheet-sec" id="secUpdate" data-acc-sec="update">
           <div class="sec-head">
-            <b>版本与更新</b>
+            <b>系统与更新</b>
             <span class="sec-head-r">
               <span id="updCurVer">v0.2.0</span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </span>
           </div>
           <div class="sec-body">
-            <div class="ctl-row">
-              <div class="ctl-label"><span>自动更新检查频率</span></div>
-              <div class="seg" id="segUpdateFreq">
-                <button type="button" data-hours="1">1小时</button>
-                <button type="button" data-hours="12">12小时</button>
-                <button type="button" data-hours="24">1天</button>
+            <div class="sw-row" id="rowStartup">
+              <div>
+                <div class="sw-title">开机自动启动</div>
+                <div class="sw-sub">仅在手动开启后生效（符合商店规范）</div>
               </div>
+              <div class="sw" id="swStartup"></div>
             </div>
-            <div class="upd-box" id="updBox">
-              <div class="upd-row">
-                <span class="upd-msg" id="updMsg">当前已是最新版本</span>
-                <button type="button" class="upd-btn" id="btnUpdAction">检查更新</button>
+            <div id="updControlsWrap">
+              <div class="sw-row" data-bool="autoUpdateEnabled">
+                <div>
+                  <div class="sw-title">自动更新</div>
+                  <div class="sw-sub">开启后按检测周期静默下载并自动重启更新</div>
+                </div>
+                <div class="sw" id="swAutoUpdate"></div>
               </div>
-              <div class="upd-progress" id="updProgress">
-                <div class="upd-track"><i class="upd-fill" id="updFill"></i></div>
-                <div class="upd-meta">
-                  <span id="updBytes"></span>
-                  <b id="updPct">0%</b>
+              <div class="ctl-row ctl-after-sw" id="rowUpdateFreq">
+                <div class="ctl-label"><span>更新检测周期</span></div>
+                <div class="seg" id="segUpdateFreq">
+                  <button type="button" data-hours="1">1小时</button>
+                  <button type="button" data-hours="12">12小时</button>
+                  <button type="button" data-hours="24">1天</button>
+                </div>
+              </div>
+              <div class="upd-box" id="updBox">
+                <div class="upd-row">
+                  <span class="upd-msg" id="updMsg">当前已是最新版本</span>
+                  <button type="button" class="upd-btn" id="btnUpdAction">检查更新</button>
+                </div>
+                <div class="upd-progress" id="updProgress">
+                  <div class="upd-track"><i class="upd-fill" id="updFill"></i></div>
+                  <div class="upd-meta">
+                    <span id="updBytes"></span>
+                    <b id="updPct">0%</b>
+                  </div>
                 </div>
               </div>
             </div>
@@ -392,7 +392,7 @@
         <!-- 激活与专业版分组（Pro 卡片与「未激活」弹层共用同一份模板，由 app.js 挂载） -->
         <section class="sheet-sec" id="secLicense" data-acc-sec="license">
           <div class="sec-head">
-            <b>激活</b>
+            <b>专业版授权</b>
             <span class="sec-head-r">
               <span class="lic-badge" id="licSecBadge">未激活</span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>

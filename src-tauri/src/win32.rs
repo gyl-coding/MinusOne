@@ -36,10 +36,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsChild, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, CURSORINFO, CURSOR_SHOWING,
-    GWL_EXSTYLE, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, SPI_GETDESKWALLPAPER,
-    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
+    SPI_GETDESKWALLPAPER, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 
 #[repr(C)]
@@ -723,10 +723,7 @@ fn get_class_name(hwnd: HWND) -> String {
 }
 
 fn is_desktop_icons_host(hwnd: HWND, cls: &str) -> bool {
-    if cls == "Progman" {
-        return true;
-    }
-    if cls == "WorkerW" {
+    if cls == "Progman" || cls == "WorkerW" {
         unsafe {
             let defview: Vec<u16> = "SHELLDLL_DefView\0".encode_utf16().collect();
             if let Ok(child) = FindWindowExW(hwnd, HWND::default(), PCWSTR(defview.as_ptr()), PCWSTR::null()) {
@@ -945,18 +942,23 @@ pub fn is_fullscreen_game_running() -> bool {
             ProcessGameEval::Unknown => {}
         }
 
-        if let Ok(state) = SHQueryUserNotificationState() {
-            if state == QUNS_RUNNING_D3D_FULL_SCREEN {
-                return true;
-            }
-        }
-
         let mut ci = CURSORINFO {
             cbSize: std::mem::size_of::<CURSORINFO>() as u32,
             ..Default::default()
         };
-        if GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) == 0 {
+        let cursor_hidden =
+            GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) == 0;
+        if cursor_hidden {
             return true;
+        }
+
+        if let Ok(state) = SHQueryUserNotificationState() {
+            if state == QUNS_RUNNING_D3D_FULL_SCREEN {
+                let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+                if (style & WS_THICKFRAME.0) == 0 {
+                    return true;
+                }
+            }
         }
 
         false
@@ -1214,6 +1216,271 @@ pub fn is_area_covered_by_visible_app_window(
     };
     unsafe {
         let _ = EnumWindows(Some(cover_enum), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    ctx.covered
+}
+
+pub fn is_sidebar_occluded_or_fullscreen_present(
+    sidebar_hwnd: HWND,
+    left_dip: f64,
+    top_dip: f64,
+    width_dip: f64,
+    height_dip: f64,
+    min_overlap_ratio: f64,
+) -> bool {
+    let m = primary_screen_metrics();
+    let target_l = (left_dip * m.scale_x).round() as i32;
+    let target_t = (top_dip * m.scale_y).round() as i32;
+    let target_r = ((left_dip + width_dip) * m.scale_x).round() as i32;
+    let target_b = ((top_dip + height_dip) * m.scale_y).round() as i32;
+
+    let target_area = ((target_r - target_l) as i64 * (target_b - target_t) as i64).max(1);
+    let min_inter_area =
+        ((target_area as f64) * min_overlap_ratio.clamp(0.001, 1.0)).round() as i64;
+    let min_inter_area = min_inter_area.max(1);
+
+    let sidebar_stop_hwnd = unsafe {
+        if !sidebar_hwnd.0.is_null() && IsWindowVisible(sidebar_hwnd).as_bool() {
+            sidebar_hwnd
+        } else {
+            HWND::default()
+        }
+    };
+
+    struct TriggerCoverCtx {
+        sidebar_hwnd: HWND,
+        target_l: i32,
+        target_t: i32,
+        target_r: i32,
+        target_b: i32,
+        min_inter_area: i64,
+        self_pid: u32,
+        occluded: bool,
+    }
+
+    unsafe extern "system" fn trigger_cover_enum(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut TriggerCoverCtx);
+        if !ctx.sidebar_hwnd.0.is_null() && hwnd == ctx.sidebar_hwnd {
+            return BOOL(0);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let cls = get_class_name(hwnd);
+        if !cls.is_empty() && is_desktop_icons_host(hwnd, &cls) {
+            return BOOL(0);
+        }
+        if !cls.is_empty() && is_non_app_shell_class(&cls) {
+            return BOOL(1);
+        }
+
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == ctx.self_pid {
+            return BOOL(1);
+        }
+
+        let mut cloaked: i32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut _ as *mut c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return BOOL(1);
+        }
+
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_TRANSPARENT.0) != 0 {
+            return BOOL(1);
+        }
+        let is_tool_or_noact = (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0;
+
+        if is_live_wallpaper_process(pid) {
+            return BOOL(1);
+        }
+
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return BOOL(1);
+        }
+        let rw = (r.right - r.left).max(0) as i64;
+        let rh = (r.bottom - r.top).max(0) as i64;
+        if rw <= 0 || rh <= 0 {
+            return BOOL(1);
+        }
+
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let has_mon = GetMonitorInfoW(mon, &mut mi).as_bool();
+        if is_tool_or_noact {
+            if !has_mon {
+                return BOOL(1);
+            }
+            let mon_area = ((mi.rcMonitor.right - mi.rcMonitor.left).max(1) as i64)
+                * ((mi.rcMonitor.bottom - mi.rcMonitor.top).max(1) as i64);
+            let ix_l = r.left.max(mi.rcMonitor.left);
+            let ix_t = r.top.max(mi.rcMonitor.top);
+            let ix_r = r.right.min(mi.rcMonitor.right);
+            let ix_b = r.bottom.min(mi.rcMonitor.bottom);
+            let cov = if ix_r > ix_l && ix_b > ix_t {
+                (ix_r - ix_l) as i64 * (ix_b - ix_t) as i64
+            } else {
+                0
+            };
+            if cov * 100 < mon_area * 85 {
+                return BOOL(1);
+            }
+        }
+
+        if IsZoomed(hwnd).as_bool() {
+            ctx.occluded = true;
+            return BOOL(0);
+        }
+
+        if has_mon {
+            let covers_mon = r.left <= mi.rcMonitor.left + 2
+                && r.top <= mi.rcMonitor.top + 2
+                && r.right >= mi.rcMonitor.right - 2
+                && r.bottom >= mi.rcMonitor.bottom - 2;
+            let covers_work = r.left <= mi.rcWork.left + 2
+                && r.top <= mi.rcWork.top + 2
+                && r.right >= mi.rcWork.right - 2
+                && r.bottom >= mi.rcWork.bottom - 2;
+            if covers_mon || covers_work {
+                ctx.occluded = true;
+                return BOOL(0);
+            }
+        }
+
+        let ix_l = ctx.target_l.max(r.left);
+        let ix_t = ctx.target_t.max(r.top);
+        let ix_r = ctx.target_r.min(r.right);
+        let ix_b = ctx.target_b.min(r.bottom);
+        if ix_r > ix_l && ix_b > ix_t {
+            let inter = (ix_r - ix_l) as i64 * (ix_b - ix_t) as i64;
+            if inter >= ctx.min_inter_area {
+                ctx.occluded = true;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = TriggerCoverCtx {
+        sidebar_hwnd: sidebar_stop_hwnd,
+        target_l,
+        target_t,
+        target_r,
+        target_b,
+        min_inter_area,
+        self_pid: std::process::id(),
+        occluded: false,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(trigger_cover_enum), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    ctx.occluded
+}
+
+pub fn is_window_covered_in_z_order(
+    target_hwnd: HWND,
+    left_dip: f64,
+    top_dip: f64,
+    width_dip: f64,
+    height_dip: f64,
+) -> bool {
+    if target_hwnd.0.is_null() {
+        return false;
+    }
+    let m = primary_screen_metrics();
+    let target_l = (left_dip * m.scale_x).round() as i32;
+    let target_t = (top_dip * m.scale_y).round() as i32;
+    let target_r = ((left_dip + width_dip) * m.scale_x).round() as i32;
+    let target_b = ((top_dip + height_dip) * m.scale_y).round() as i32;
+    let target_area = ((target_r - target_l) as i64 * (target_b - target_t) as i64).max(1);
+    let min_inter_area = ((target_area as f64) * 0.05).round().max(1.0) as i64;
+
+    struct ZCovCtx {
+        target_hwnd: HWND,
+        target_l: i32,
+        target_t: i32,
+        target_r: i32,
+        target_b: i32,
+        min_inter_area: i64,
+        self_pid: u32,
+        covered: bool,
+    }
+
+    unsafe extern "system" fn zcov_enum(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut ZCovCtx);
+        if hwnd == ctx.target_hwnd {
+            return BOOL(0);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == ctx.self_pid {
+            return BOOL(1);
+        }
+        let cls = get_class_name(hwnd);
+        if !cls.is_empty() && (is_non_app_shell_class(&cls) || is_desktop_icons_host(hwnd, &cls)) {
+            return BOOL(1);
+        }
+        let mut cloaked: i32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut _ as *mut c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            return BOOL(1);
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & (WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0 {
+            return BOOL(1);
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return BOOL(1);
+        }
+        let ix_l = ctx.target_l.max(r.left);
+        let ix_t = ctx.target_t.max(r.top);
+        let ix_r = ctx.target_r.min(r.right);
+        let ix_b = ctx.target_b.min(r.bottom);
+        if ix_r > ix_l && ix_b > ix_t {
+            let inter = (ix_r - ix_l) as i64 * (ix_b - ix_t) as i64;
+            if inter >= ctx.min_inter_area {
+                ctx.covered = true;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = ZCovCtx {
+        target_hwnd,
+        target_l,
+        target_t,
+        target_r,
+        target_b,
+        min_inter_area,
+        self_pid: std::process::id(),
+        covered: false,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(zcov_enum), LPARAM(&mut ctx as *mut _ as isize));
     }
     ctx.covered
 }

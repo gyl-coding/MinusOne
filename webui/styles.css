@@ -1907,6 +1907,7 @@ body[data-theme="light"] .note-head{ color: #9a7412; }
 .mu-art-wrap{
   position: relative; flex: none; cursor: pointer;
   display: flex; align-items: center; justify-content: center;
+  contain: layout paint;
 }
 .mu-art{ position: relative; transition: border-radius .24s ease; }
 .mu-tonearm{
@@ -1983,7 +1984,11 @@ body[data-theme="light"] .w-music.mu-vinyl .mu-art:not(.has-cover){
 .w-music.mu-vinyl .mu-art:not(.has-cover) svg{
   display: none;
 }
-.w-music.mu-vinyl.mu-playing .mu-art{ animation-play-state: running; }
+.w-music.mu-vinyl.mu-playing .mu-art{
+  animation-play-state: running;
+  will-change: transform;
+  backface-visibility: hidden;
+}
 body.paused .w-music.mu-vinyl .mu-art{ animation-play-state: paused !important; }
 .w-music.mu-vinyl .mu-art::after{
   content: ""; position: absolute; left: 50%; top: 50%;
@@ -2184,6 +2189,7 @@ body[data-theme="light"] .mu-vol-track{ background: rgba(0,0,0,.11); }
   padding: 2px 2px 0;
   flex: none;
   pointer-events: none;
+  contain: layout paint;
 }
 .mu-spectrum i{
   display: block;
@@ -2239,10 +2245,10 @@ body[data-theme="light"] .mu-spectrum i{
 .w-music.mu-playing .mu-spectrum i.b1{ animation-name: muEqBass; }
 .w-music.mu-playing .mu-spectrum i.b2{ animation-name: muEqMid; }
 .w-music.mu-playing .mu-spectrum i.b3{ animation-name: muEqHihat; }
-.w-music.mu-playing .mu-spectrum.is-kick i{ filter: brightness(1.16); }
+.w-music.mu-playing .mu-spectrum.is-kick{ filter: brightness(1.16); }
 .w-music .mu-spectrum.is-live i{
   animation: none !important;
-  transition: transform 50ms linear, opacity 80ms linear !important;
+  transition: transform 50ms linear !important;
 }
 
 .mu-list-pane{ display: none; flex: 1; min-height: 0; flex-direction: column; gap: 5px; overflow-y: auto; scrollbar-width: none; }
@@ -3114,11 +3120,13 @@ body[data-sec-mode="auto"] #sheet .sheet-sec[data-acc-sec].acc-collapsed > .sec-
   transition: none !important;
 }
 
-/* 自动展开模式（一次滑动切换一个二级设置分组并平滑展开，所有分组标题完整显示不裁切、零滚动抖动） */
+/* 自动展开模式（一次滑动切换一个二级设置分组并平滑展开；若当前分组超高则先内部滚动，零裁切） */
 body[data-sec-mode="auto"] #sheet .sheet-body{
-  overflow-y: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
   padding-bottom: 16px;
 }
+body[data-sec-mode="auto"] #sheet .sheet-body::-webkit-scrollbar{ width: 0; height: 0; }
 body[data-sec-mode="auto"] #sheet .sheet-mode-bar{
   margin-bottom: 8px;
   padding: 6px 12px;
@@ -4547,8 +4555,14 @@ body[data-resize-mode="drag"] .panel.editing .widget:not(.is-stack-hidden) .w-re
 }
 .widget.is-stack-hidden:not(.is-stack-leaving){
   opacity: 0 !important;
+  visibility: hidden !important;
   pointer-events: none !important;
   z-index: 0 !important;
+}
+.widget.is-stack-hidden:not(.is-stack-leaving),
+.widget.is-stack-hidden:not(.is-stack-leaving) *{
+  animation-play-state: paused !important;
+  transition: none !important;
 }
 .widget.is-stack-leaving{
   pointer-events: none !important;

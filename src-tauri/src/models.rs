@@ -267,6 +267,8 @@ pub struct AppSettings {
     #[serde(default = "default_update_hours")]
     pub update_check_interval_hours: i32,
     #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
+    #[serde(default = "default_true")]
     pub notifications_enabled: bool,
     #[serde(default)]
     pub takeover_system_notifications: bool,
@@ -321,6 +323,7 @@ impl AppSettings {
             weather_city_name: default_weather_city(),
             weather_parent_city: default_weather_city(),
             update_check_interval_hours: 1,
+            auto_update_enabled: true,
             notifications_enabled: true,
             takeover_system_notifications: false,
             notification_position: default_notify_pos(),

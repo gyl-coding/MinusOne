@@ -861,14 +861,18 @@ export function mount(el, ctx) {
     playBtns.forEach(b => { b.innerHTML = btnSvg; });
     syncVinylState();
 
-    if (m.hasSession && m.coverDataUrl) {
-      artEl.style.backgroundImage = `url("${m.coverDataUrl}")`;
-      artEl.classList.add("has-cover");
-      artEl.innerHTML = "";
-    } else {
-      artEl.style.backgroundImage = "";
-      artEl.classList.remove("has-cover");
-      artEl.innerHTML = NOTE_SVG;
+    const nextCoverUrl = (m.hasSession && m.coverDataUrl) ? m.coverDataUrl : "";
+    if (nextCoverUrl !== lastAppliedCoverUrl) {
+      lastAppliedCoverUrl = nextCoverUrl;
+      if (nextCoverUrl) {
+        artEl.style.backgroundImage = `url("${nextCoverUrl}")`;
+        artEl.classList.add("has-cover");
+        artEl.innerHTML = "";
+      } else {
+        artEl.style.backgroundImage = "";
+        artEl.classList.remove("has-cover");
+        artEl.innerHTML = NOTE_SVG;
+      }
     }
 
     const trackKey = streamDetect.active
@@ -952,6 +956,8 @@ export function mount(el, ctx) {
   syncVolumeFromSwitches(ctx.getSwitches?.());
   el.prepend(root);
   let liveSpecTimer = null;
+  let lastAppliedCoverUrl = null;
+  const prevBandVals = new Int16Array(32).fill(-1);
   function clearLiveSpectrum() {
     if (liveSpecTimer) {
       clearTimeout(liveSpecTimer);
@@ -959,6 +965,7 @@ export function mount(el, ctx) {
     }
     if (!spectrumEl || !spectrumEl.classList.contains("is-live")) return;
     spectrumEl.classList.remove("is-live", "is-kick");
+    prevBandVals.fill(-1);
     specBars.forEach(b => {
       b.style.transform = "";
       b.style.opacity = "";
@@ -967,7 +974,7 @@ export function mount(el, ctx) {
 
   function onAudioSpectrum(bands) {
     if (!spectrumEl || !specBars.length || !Array.isArray(bands) || !bands.length) return;
-    if (document.body.classList.contains("paused")) return;
+    if (document.body.classList.contains("paused") || el.classList.contains("is-stack-hidden")) return;
     const hasSignal = isPlaying && bands.some(v => Number(v) > 2);
     if (!hasSignal) {
       if (!isPlaying) clearLiveSpectrum();
@@ -980,7 +987,10 @@ export function mount(el, ctx) {
     liveSpecTimer = setTimeout(clearLiveSpectrum, 750);
     const n = specBars.length;
     for (let i = 0; i < n; i++) {
-      const raw = Math.max(0, Math.min(100, Number(bands[i]) || 0)) / 100;
+      const bandInt = Math.max(0, Math.min(100, Math.round(Number(bands[i]) || 0)));
+      if (i < prevBandVals.length && prevBandVals[i] === bandInt) continue;
+      if (i < prevBandVals.length) prevBandVals[i] = bandInt;
+      const raw = bandInt / 100;
       const scale = (0.10 + raw * 0.90).toFixed(3);
       const op = (0.36 + raw * 0.64).toFixed(2);
       const b = specBars[i];

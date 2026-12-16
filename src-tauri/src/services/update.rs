@@ -310,6 +310,39 @@ impl UpdateService {
         fs::rename(&part, dest).is_ok()
     }
 
+    pub fn can_auto_install_version(&self, ver: &str) -> bool {
+        let ver = ver.trim();
+        if ver.is_empty() {
+            return false;
+        }
+        let Some(guard) = self
+            .storage
+            .load_json::<Value>("Updates/auto_install_guard.json")
+        else {
+            return true;
+        };
+        let last_ver = guard.get("version").and_then(Value::as_str).unwrap_or("");
+        let last_ms = guard
+            .get("launchedUnixMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if last_ver != ver {
+            return true;
+        }
+        let now_ms = Utc::now().timestamp_millis();
+        now_ms - last_ms >= 3600 * 1000
+    }
+
+    pub fn mark_auto_install_launched(&self, ver: &str) {
+        let payload = serde_json::json!({
+            "version": ver.trim(),
+            "launchedUnixMs": Utc::now().timestamp_millis()
+        });
+        let _ = self
+            .storage
+            .save_json("Updates/auto_install_guard.json", &payload);
+    }
+
     pub fn try_launch_pending_update(&self) -> Result<(), String> {
         let Some(exe) = self.ready_exe_path.lock().clone() else {
             return Err("尚未准备好更新安装包".to_string());

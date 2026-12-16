@@ -43,6 +43,7 @@ struct EdgeState {
     win_h: i32,
     should_suppress: Arc<dyn Fn() -> bool + Send + Sync>,
     on_triggered: Arc<dyn Fn() + Send + Sync>,
+    on_env_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -55,6 +56,7 @@ impl EdgeTriggerWindow {
         delay_ms: i32,
         should_suppress: impl Fn() -> bool + Send + Sync + 'static,
         on_triggered: impl Fn() + Send + Sync + 'static,
+        on_env_changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let clamped_delay = delay_ms.clamp(40, 1000) as u32;
         let state = Arc::new(Mutex::new(EdgeState {
@@ -74,6 +76,7 @@ impl EdgeTriggerWindow {
             win_h: 400,
             should_suppress: Arc::new(should_suppress),
             on_triggered: Arc::new(on_triggered),
+            on_env_changed: Arc::new(on_env_changed),
         }));
 
         unsafe {
@@ -132,6 +135,7 @@ impl EdgeTriggerWindow {
         self.refresh_suppression_state();
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            promote_topmost(hwnd);
             let _ = SetTimer(hwnd, TIMER_GUARD, 75, None);
         }
     }
@@ -157,11 +161,11 @@ impl EdgeTriggerWindow {
 
     pub fn reposition(&self) {
         let m = primary_screen_metrics();
-        let top_safe_px = (44.0 * m.scale_y).round() as i32;
-        let w_px = ((10.0 * m.scale_x).round() as i32).max(10);
+        let top_safe_px = (42.0 * m.scale_y).round() as i32;
+        let w_px = ((12.0 * m.scale_x).round() as i32).max(12);
         let x_px = m.screen_right_px - w_px;
         let y_px = m.work_top_px + top_safe_px;
-        let bottom_px = m.work_bottom_px.max(m.screen_bottom_px - (6.0 * m.scale_y).round() as i32);
+        let bottom_px = m.work_bottom_px.max(m.screen_bottom_px);
         let h_px = (bottom_px - y_px).max(120);
 
         let (hwnd, suppressed, hovered) = {
@@ -190,7 +194,7 @@ impl EdgeTriggerWindow {
     }
 
     pub fn refresh_suppression_state(&self) {
-        let (hwnd, visible, delay_ms, sup_fn) = {
+        let (hwnd, visible, delay_ms, sup_fn, env_fn) = {
             let st = self.inner.lock();
             if st.hwnd == 0 || !st.visible {
                 return;
@@ -200,6 +204,7 @@ impl EdgeTriggerWindow {
                 st.visible,
                 st.delay_ms,
                 st.should_suppress.clone(),
+                st.on_env_changed.clone(),
             )
         };
         if !visible {
@@ -207,11 +212,16 @@ impl EdgeTriggerWindow {
         }
         // Evaluate outside self.inner.lock() to prevent lock-order inversion or reentrancy deadlocks
         let suppress = sup_fn();
+        let cur_fg = unsafe { GetForegroundWindow().0 as isize };
 
         let m = primary_screen_metrics();
         if suppress {
-            let (x, y, w, h, changed) = {
+            let (x, y, w, h, changed, fg_changed) = {
                 let mut st = self.inner.lock();
+                let fg_ch = cur_fg != 0 && cur_fg != st.last_fg_hwnd;
+                if cur_fg != 0 {
+                    st.last_fg_hwnd = cur_fg;
+                }
                 if st.hover_timer_active {
                     unsafe {
                         let _ = KillTimer(hwnd, TIMER_HOVER);
@@ -222,33 +232,39 @@ impl EdgeTriggerWindow {
                 st.hovered = false;
                 let ch = !st.suppressed;
                 st.suppressed = true;
-                (st.win_x, st.win_y, st.win_w, st.win_h, ch)
+                (st.win_x, st.win_y, st.win_w, st.win_h, ch, fg_ch)
             };
             set_click_through(hwnd, true);
             if changed {
                 paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, true);
             }
+            if changed || fg_changed {
+                env_fn();
+            }
             return;
         }
 
-        let cur_fg = unsafe { GetForegroundWindow().0 as isize };
-        let need_promote = {
+        let (need_promote, env_changed) = {
             let mut st = self.inner.lock();
             let fg_changed = cur_fg != 0 && cur_fg != st.last_fg_hwnd;
             if cur_fg != 0 {
                 st.last_fg_hwnd = cur_fg;
             }
-            st.suppressed || fg_changed
+            let was_sup = st.suppressed;
+            (was_sup || fg_changed, was_sup || fg_changed)
         };
         set_click_through(hwnd, false);
         if need_promote {
             promote_topmost(hwnd);
         }
+        if env_changed {
+            env_fn();
+        }
 
         let (cx, cy) = get_cursor_pos_px();
-        let min_y = m.work_top_px + (44.0 * m.scale_y).round() as i32;
-        let max_y = m.work_bottom_px.max(m.screen_bottom_px - (4.0 * m.scale_y).round() as i32);
-        let edge_tol_px = ((10.0 * m.scale_x).round() as i32).max(10);
+        let min_y = m.work_top_px + (42.0 * m.scale_y).round() as i32;
+        let max_y = m.work_bottom_px.max(m.screen_bottom_px);
+        let edge_tol_px = ((12.0 * m.scale_x).round() as i32).max(12);
         let leave_tol_px = ((36.0 * m.scale_x).round() as i32).max(36);
         let swipe_delta_px = ((10.0 * m.scale_x).round() as i32).max(10);
         let mouse_down = is_mouse_button_down();
