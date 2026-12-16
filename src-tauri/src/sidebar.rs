@@ -290,16 +290,22 @@ impl AppCore {
         let c_med_open = core.clone();
         let c_med_push = core.clone();
         core.native_data.set_media_listener(
-            move || {
-                let st = c_med_open.state.lock();
-                st.is_open && !st.is_occluded_paused
-            },
+            move || c_med_open.state.lock().is_open,
             move |media| {
-                let media_val = c_med_push.prepare_media_payload(media, false);
-                c_med_push.post_to_web(json!({
-                    "type": "telemetry",
-                    "media": media_val
-                }));
+                let is_playing = media.has_session && media.is_playing;
+                let is_occ = {
+                    let mut st = c_med_push.state.lock();
+                    st.last_media_playing = is_playing;
+                    st.is_occluded_paused
+                };
+                c_med_push.sync_audio_spectrum_active();
+                if !is_occ {
+                    let media_val = c_med_push.prepare_media_payload(media, false);
+                    c_med_push.post_to_web(json!({
+                        "type": "telemetry",
+                        "media": media_val
+                    }));
+                }
             },
         );
 

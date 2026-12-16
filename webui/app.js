@@ -131,15 +131,19 @@ function eachCtrl(cb) {
   });
 }
 function isCtrlHiddenInStack(ctrl) {
-  if (state.editing || !isStackingEnabled()) return false;
+  if (state.editing || !isWidgetStackingEnabled()) return false;
+  if (ctrl?.el?.classList?.contains("is-stack-leaving")) return false;
+  if (ctrl?.el?.classList?.contains("is-stack-hidden")) return true;
   const inst = ctrl?.instance;
   if (!inst?.stackId) return false;
-  return !inst.stackActive && !ctrl.el?.classList?.contains("is-stack-leaving");
+  return !inst.stackActive;
 }
 function eachActiveCtrl(cb) {
   mounted.forEach(ctrl => {
-    if (isCtrlHiddenInStack(ctrl)) return;
-    try { cb(ctrl); } catch (err) {
+    try {
+      if (isCtrlHiddenInStack(ctrl)) return;
+      cb(ctrl);
+    } catch (err) {
       reportClientError(`widget:${ctrl?.typeId || "?"}`, err?.message || String(err), err?.stack);
     }
   });

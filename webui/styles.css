@@ -1917,10 +1917,11 @@ body[data-theme="light"] .note-head{ color: #9a7412; }
   transform: rotate(-10deg);
   transition: transform .48s cubic-bezier(.22,1,.36,1);
   filter: drop-shadow(0 2px 3px rgba(0,0,0,.38));
+  will-change: transform;
+  backface-visibility: hidden;
 }
 .w-music.mu-vinyl .mu-tonearm{ display: block; }
 .w-music.mu-vinyl.mu-playing .mu-tonearm{ transform: rotate(22deg); }
-@keyframes muSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 .w-music.mu-vinyl .mu-art-wrap{
   border-radius: 50%;
   box-shadow: 0 0 0 2px rgba(20,22,28,.72), 0 0 0 3.5px rgba(255,255,255,.16), 0 6px 14px rgba(0,0,0,.28);
@@ -1929,13 +1930,9 @@ body[data-theme="light"] .w-music.mu-vinyl .mu-art-wrap{
   box-shadow: 0 0 0 1.5px rgba(20,24,36,.22), 0 0 0 3px rgba(255,255,255,.65), 0 6px 14px rgba(15,20,35,.16);
 }
 .w-music.mu-vinyl .mu-art{
-  --disc-hole: 4.5px;
   border-radius: 50% !important;
   box-shadow: none;
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 0, transparent var(--disc-hole), #000 calc(var(--disc-hole) + 0.75px));
-  mask-image: radial-gradient(circle at 50% 50%, transparent 0, transparent var(--disc-hole), #000 calc(var(--disc-hole) + 0.75px));
-  animation: muSpin 9.5s linear infinite;
-  animation-play-state: paused;
+  overflow: hidden;
 }
 .w-music.mu-vinyl .mu-art:not(.has-cover){
   background:
@@ -1985,11 +1982,9 @@ body[data-theme="light"] .w-music.mu-vinyl .mu-art:not(.has-cover){
   display: none;
 }
 .w-music.mu-vinyl.mu-playing .mu-art{
-  animation-play-state: running;
   will-change: transform;
   backface-visibility: hidden;
 }
-body.paused .w-music.mu-vinyl .mu-art{ animation-play-state: paused !important; }
 .w-music.mu-vinyl .mu-art::after{
   content: ""; position: absolute; left: 50%; top: 50%;
   width: 16px; height: 16px; border-radius: 50%;
@@ -2137,10 +2132,11 @@ body[data-theme="light"] .mu-vol-track{ background: rgba(0,0,0,.11); }
   flex: none;
   height: 18px; line-height: 18px; font-size: 10px; color: var(--text-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  transition: color .26s ease, font-size .26s ease;
+  transform-origin: center center;
+  transition: color .24s ease, transform .24s var(--ease-out);
 }
-.mu-med-line.on{ font-size: 11.5px; font-weight: 680; color: var(--text); }
-.mu-med-line.is-tip{ font-size: 10.5px; font-weight: 500; color: var(--text-3); }
+.mu-med-line.on{ font-weight: 680; color: var(--text); transform: scale(1.14); }
+.mu-med-line.is-tip{ font-size: 10.5px; font-weight: 500; color: var(--text-3); transform: none; }
 
 .mu-bar-row{ display: flex; align-items: center; gap: 6px; margin-top: auto; }
 .mu-time{ font-size: 9.5px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -2160,10 +2156,11 @@ body[data-theme="light"] .mu-vol-track{ background: rgba(0,0,0,.11); }
   height: 22px; line-height: 22px; font-size: 11px; color: var(--text-3);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   cursor: pointer;
-  transition: color .26s ease, font-size .26s ease;
+  transform-origin: center center;
+  transition: color .24s ease, transform .24s var(--ease-out);
 }
 .mu-wall-line:hover{ color: var(--text-2); }
-.mu-wall-line.on{ font-size: 13px; font-weight: 680; color: var(--text); }
+.mu-wall-line.on{ font-weight: 680; color: var(--text); transform: scale(1.16); }
 .mu-lrc-empty{
   height: 100%; display: flex; align-items: center; justify-content: center;
   margin: 0; font-size: 10.5px; color: var(--text-3); text-align: center;
@@ -2179,76 +2176,19 @@ body[data-theme="light"] .mu-vol-track{ background: rgba(0,0,0,.11); }
 }
 .mu-lrc-empty.is-stream{ font-size: 12.5px; font-weight: 650; color: var(--text); padding: 0 8px; }
 
-/* 大组件底部音乐律动频谱波形（仅播放态 GPU 合成动画，暂停与隐藏零占用） */
+/* 大组件底部音乐律动频谱波形（单 HiDPI Canvas 与黑胶旋转共帧 60Hz 渲染，暂停与隐藏零占用） */
 .mu-spectrum{
   display: none;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 3px;
   height: 22px;
   padding: 2px 2px 0;
   flex: none;
   pointer-events: none;
   contain: layout paint;
 }
-.mu-spectrum i{
+.mu-spec-canvas{
   display: block;
-  flex: 1;
+  width: 100%;
   height: 100%;
-  border-radius: 99px;
-  background: linear-gradient(180deg, #ff7a59 0%, #ff3d77 48%, #8b5cff 100%);
-  opacity: .72;
-  transform-origin: center bottom;
-  transform: scaleY(.16);
-  transition: transform .22s var(--ease), opacity .22s ease;
-}
-body[data-theme="light"] .mu-spectrum i{
-  background: linear-gradient(180deg, #ff6b4a 0%, #f02d6e 50%, #7a49ff 100%);
-  opacity: .68;
-}
-@keyframes muEqKick{
-  0%, 100%{ transform: scaleY(calc(.18 * var(--eq-scale, 1))); }
-  16%{ transform: scaleY(calc(1.00 * var(--eq-scale, 1))); }
-  34%{ transform: scaleY(calc(.28 * var(--eq-scale, 1))); }
-  54%{ transform: scaleY(calc(.82 * var(--eq-scale, 1))); }
-  74%{ transform: scaleY(calc(.24 * var(--eq-scale, 1))); }
-}
-@keyframes muEqBass{
-  0%, 100%{ transform: scaleY(calc(.20 * var(--eq-scale, 1))); }
-  24%{ transform: scaleY(calc(.92 * var(--eq-scale, 1))); }
-  48%{ transform: scaleY(calc(.34 * var(--eq-scale, 1))); }
-  72%{ transform: scaleY(calc(.74 * var(--eq-scale, 1))); }
-}
-@keyframes muEqMid{
-  0%, 100%{ transform: scaleY(calc(.16 * var(--eq-scale, 1))); }
-  20%{ transform: scaleY(calc(.76 * var(--eq-scale, 1))); }
-  42%{ transform: scaleY(calc(.30 * var(--eq-scale, 1))); }
-  66%{ transform: scaleY(calc(.96 * var(--eq-scale, 1))); }
-  84%{ transform: scaleY(calc(.26 * var(--eq-scale, 1))); }
-}
-@keyframes muEqHihat{
-  0%, 100%{ transform: scaleY(calc(.15 * var(--eq-scale, 1))); }
-  18%{ transform: scaleY(calc(.64 * var(--eq-scale, 1))); }
-  38%{ transform: scaleY(calc(.22 * var(--eq-scale, 1))); }
-  58%{ transform: scaleY(calc(.86 * var(--eq-scale, 1))); }
-  80%{ transform: scaleY(calc(.32 * var(--eq-scale, 1))); }
-}
-.w-music.mu-playing .mu-spectrum i{
-  opacity: .92;
-  transition: none;
-  animation-duration: var(--eq-dur, .56s);
-  animation-delay: var(--eq-delay, 0s);
-  animation-timing-function: cubic-bezier(.4, 0, .2, 1);
-  animation-iteration-count: infinite;
-}
-.w-music.mu-playing .mu-spectrum i.b0{ animation-name: muEqKick; }
-.w-music.mu-playing .mu-spectrum i.b1{ animation-name: muEqBass; }
-.w-music.mu-playing .mu-spectrum i.b2{ animation-name: muEqMid; }
-.w-music.mu-playing .mu-spectrum i.b3{ animation-name: muEqHihat; }
-.w-music.mu-playing .mu-spectrum.is-kick{ filter: brightness(1.16); }
-.w-music .mu-spectrum.is-live i{
-  animation: none !important;
-  transition: transform 50ms linear !important;
 }
 
 .mu-list-pane{ display: none; flex: 1; min-height: 0; flex-direction: column; gap: 5px; overflow-y: auto; scrollbar-width: none; }
@@ -2302,7 +2242,6 @@ body[data-theme="light"] .mu-hist-row{ background: rgba(0,0,0,.035); }
 .w-music[data-size="Large"] .mu-large-pane{ margin-top: 0; padding-top: 2px; }
 .w-music[data-size="Large"] .mu-row{ gap: 14px; align-items: center; }
 .w-music[data-size="Large"] .mu-art{ width: 106px; height: 106px; border-radius: 18px; }
-.w-music[data-size="Large"].mu-vinyl .mu-art{ --disc-hole: 9.5px; }
 .w-music[data-size="Large"].mu-vinyl .mu-art::after{ width: 34px; height: 34px; border-width: 2px; }
 .w-music[data-size="Large"] .mu-tonearm{ width: 34px; height: 60px; top: -6px; right: -10px; }
 .w-music[data-size="Large"] .mu-inline-ctrl{ display: none; }

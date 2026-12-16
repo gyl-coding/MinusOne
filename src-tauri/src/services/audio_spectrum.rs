@@ -293,14 +293,14 @@ fn run_capture_session(
         let changed = (0..BAND_COUNT).any(|i| {
             let a = quantized[i];
             let b = last_sent[i];
-            a.abs_diff(b) >= 2 || ((a == 0) != (b == 0))
+            a.abs_diff(b) >= 3 || ((a == 0) != (b == 0))
         });
         if changed {
             last_sent = quantized;
             on_bands(quantized.to_vec());
         }
 
-        wait_interruptible(wake, Duration::from_millis(36));
+        wait_interruptible(wake, Duration::from_millis(42));
     }
 
     unsafe {
