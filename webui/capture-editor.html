@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>MinusOne 截图标注</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 13px "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --bg: #10141b;
+    --bar: rgba(22, 27, 36, .92);
+    --line: rgba(255, 255, 255, .08);
+    --chip: rgba(255, 255, 255, .05);
+    --text: #e6ecf5;
+    --muted: rgba(230, 236, 245, .56);
+    --accent: #0a84ff;
+    --accent-2: #6d6bff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    color: var(--text);
+    background:
+      radial-gradient(900px 420px at 18% -12%, rgba(10, 132, 255, .14), transparent 60%),
+      radial-gradient(700px 380px at 92% 110%, rgba(109, 107, 255, .12), transparent 60%),
+      var(--bg);
+  }
+  #tools {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 9px 12px;
+    background: var(--bar);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(16px);
+    position: relative; z-index: 2;
+  }
+  .group {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 3px;
+    background: var(--chip);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .sep { width: 1px; height: 22px; background: var(--line); margin: 0 2px; }
+  button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 30px; padding: 0 10px;
+    border: 1px solid transparent; border-radius: 9px;
+    background: transparent; color: #d5dde9;
+    font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap;
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease, transform .1s ease;
+  }
+  button svg { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  button:hover:not(:disabled) { background: rgba(255, 255, 255, .09); color: #fff; }
+  button:active:not(:disabled) { transform: scale(.97); }
+  button[aria-pressed="true"] {
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 65%, var(--accent-2)));
+    color: #fff;
+    box-shadow: 0 2px 10px rgba(10, 132, 255, .38);
+  }
+  button:disabled { opacity: .36; cursor: default; }
+  button.primary {
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 62%, var(--accent-2)));
+    color: #fff; font-weight: 650;
+    box-shadow: 0 2px 12px rgba(10, 132, 255, .35);
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 62%, var(--accent-2))); }
+  button.danger:hover:not(:disabled) { background: rgba(255, 69, 69, .18); color: #ff9c9c; }
+  input[type="color"] {
+    width: 30px; height: 30px; padding: 2px; margin: 0 1px;
+    border: 1px solid var(--line); border-radius: 9px;
+    background: rgba(255, 255, 255, .04); cursor: pointer;
+  }
+  input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+  input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 6px; }
+  #text {
+    height: 30px; width: 150px; padding: 0 10px;
+    border: 1px solid var(--line); border-radius: 9px;
+    background: rgba(0, 0, 0, .28); color: #fff; font: inherit;
+    outline: none; transition: border-color .15s ease, box-shadow .15s ease;
+  }
+  #text:focus { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 0 0 3px rgba(10, 132, 255, .18); }
+  #viewport {
+    flex: 1; min-height: 0; overflow: auto; padding: 18px;
+    background-color: #0c1016;
+    background-image: radial-gradient(rgba(255, 255, 255, .055) 1px, transparent 1px);
+    background-size: 18px 18px;
+  }
+  #viewport::-webkit-scrollbar { width: 10px; height: 10px; }
+  #viewport::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .16); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+  #viewport::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .28); background-clip: padding-box; }
+  #viewport::-webkit-scrollbar-corner { background: transparent; }
+  canvas {
+    display: block; margin: 0 auto; max-width: 100%; height: auto;
+    touch-action: none; cursor: crosshair;
+    border-radius: 10px;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .09), 0 16px 44px rgba(0, 0, 0, .5);
+  }
+  #status {
+    padding: 7px 14px; min-height: 30px;
+    display: flex; align-items: center;
+    font-size: 12px; color: var(--muted); letter-spacing: .2px;
+    background: rgba(15, 19, 26, .86);
+    border-top: 1px solid var(--line);
+  }
+</style>
+<script type="module" src="capture-editor.js"></script>
+</head>
+<body>
+<div id="tools" role="toolbar" aria-label="标注和输出">
+  <div class="group">
+    <button data-tool="box" title="矩形框 (R)"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/></svg>矩形</button>
+    <button data-tool="ellipse" title="椭圆框"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6.5"/></svg>椭圆</button>
+    <button data-tool="arrow" title="箭头"><svg viewBox="0 0 24 24"><path d="M5 19 19 5M11 5h8v8"/></svg>箭头</button>
+    <button data-tool="pen" title="自由画笔"><svg viewBox="0 0 24 24"><path d="M4 20c3-1 4.5-4.5 6-7s3.5-5.5 6-5.5c2.4 0 3.6 1.7 3 3.5-.8 2.6-4.4 2.4-5.6 4.5-1.4 2.4.2 4.5 2.6 4.5"/></svg>画笔</button>
+    <button data-tool="text" title="文字标注"><svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M9 19h6"/></svg>文字</button>
+    <button data-tool="mosaic" title="马赛克遮挡"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="9" y="10" width="6" height="6" rx="1"/><rect x="4" y="15" width="6" height="6" rx="1"/><rect x="14" y="15" width="6" height="6" rx="1"/></svg>马赛克</button>
+    <button data-tool="eraser" title="橡皮擦"><svg viewBox="0 0 24 24"><path d="m14 5 5 5-9 9H6l-2-2 10-12ZM10 19h9"/></svg>橡皮擦</button>
+    <input id="color" type="color" value="#ff4848" aria-label="标注颜色">
+    <input id="text" placeholder="输入文字后点图片" aria-label="标注文字" hidden>
+  </div>
+  <div class="group">
+    <button id="undo" title="撤销 (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2"/></svg>撤销</button>
+    <button id="redo" title="重做 (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M20 12H10a5 5 0 0 0 0 10h2"/></svg>重做</button>
+  </div>
+  <span class="sep"></span>
+  <div class="group">
+    <button data-action="copy" title="复制 (Ctrl+C)"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>复制</button>
+    <button class="primary" data-action="save" title="保存 (Ctrl+S)"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5V4ZM8 4v6h7V4M8 20v-6h8v6"/></svg>保存</button>
+    <button data-action="pin" title="固定到桌面 (Ctrl+T)"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 3H6l4-3-1-6ZM12 13v7"/></svg>固定到桌面</button>
+    <button class="danger" data-action="close" title="关闭 (Esc)"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>关闭</button>
+  </div>
+</div>
+<div id="viewport"><canvas aria-label="截图标注画布"></canvas></div>
+<div id="status" role="status"></div>
+</body>
+</html>

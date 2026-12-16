@@ -616,7 +616,7 @@ fn set_clipboard_file_drop_list(owner: HWND, files: &[String]) -> bool {
     }
 }
 
-fn set_clipboard_dib_image(owner: HWND, img: &RgbaImage) -> bool {
+pub(super) fn set_clipboard_dib_image(owner: HWND, img: &RgbaImage) -> bool {
     let w = img.width() as i32;
     let h = img.height() as i32;
     if w <= 0 || h <= 0 {

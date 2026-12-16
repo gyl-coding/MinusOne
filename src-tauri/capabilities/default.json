@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for MinusOne sidebar window",
-  "windows": ["sidebar"],
+  "description": "Default capability for MinusOne sidebar and capture windows",
+  "windows": ["sidebar", "capture_editor_*", "pin_*"],
   "permissions": [
     "core:default"
   ]

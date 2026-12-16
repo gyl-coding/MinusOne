@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MinusOne 截图固定</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body { font-family: "Segoe UI Variable", "Microsoft YaHei UI", sans-serif; color: #fff; }
+  .pin-root { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; }
+  .pin-bar {
+    height: 34px; flex: 0 0 34px; display: flex; align-items: center; justify-content: flex-end;
+    gap: 6px; padding: 0 8px; background: rgba(20,21,26,.88); border-radius: 12px 12px 0 0;
+    user-select: none; cursor: move;
+  }
+  .pin-bar .title { margin-right: auto; font-size: 11px; opacity: .75; padding-left: 4px; }
+  .pin-bar button {
+    min-width: 22px; height: 22px; padding: 0 6px; border: 0; border-radius: 6px; background: rgba(255,255,255,.08);
+    color: #fff; font-size: 11px; line-height: 1; cursor: pointer; white-space: nowrap;
+  }
+  .pin-bar button:hover { background: rgba(255,255,255,.18); }
+  .pin-body { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  .pin-body img { max-width: 100%; max-height: 100%; object-fit: contain; display: block;
+    border-radius: 0 0 10px 10px; }
+</style>
+</head>
+<body>
+  <div class="pin-root">
+    <div class="pin-bar" id="bar">
+      <span class="title">拖动标题栏 · 滚轮缩放</span>
+      <button type="button" id="top" title="置顶显示在其它窗口之上">取消置顶</button>
+      <button type="button" id="close" title="关闭">×</button>
+    </div>
+    <div class="pin-body"><img id="img" alt="截图" /></div>
+  </div>
+  <script type="module" src="pin.js"></script>
+</body>
+</html>

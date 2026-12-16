@@ -565,6 +565,17 @@ function handleHostMessage(msg) {
       eachCtrl(ctrl => ctrl.onLyricsResult?.(msg));
       break;
 
+    case "captureResult":
+      eachCtrl(ctrl => {
+        if (msg.instanceId && ctrl.instance.id !== msg.instanceId) return;
+        ctrl.onCaptureResult?.(msg);
+      });
+      break;
+
+    case "captureHotkey":
+      eachCtrl(ctrl => ctrl.onCaptureHotkey?.(msg));
+      break;
+
     case "audioSpectrum":
       if (Array.isArray(msg.bands)) {
         eachCtrl(ctrl => ctrl.onAudioSpectrum?.(msg.bands));
@@ -3079,7 +3090,8 @@ async function mountPluginWidget(inst, pluginDesc) {
         }
       },
       pickQuickLink: () => postHost({ type: "pickQuickLink" }),
-      pickPhotoFiles: (append, slot) => postHost({ type: "pickPhotoFiles", append: !!append, slot: typeof slot === "number" ? slot : -1 })
+      pickPhotoFiles: (append, slot) => postHost({ type: "pickPhotoFiles", append: !!append, slot: typeof slot === "number" ? slot : -1 }),
+      capture: (action, extra) => postHost(Object.assign({ type: "captureAction", action, instanceId: inst.id }, extra || {}))
     };
 
     const handle = mod.mount(el, hostCtx);
@@ -3100,6 +3112,8 @@ async function mountPluginWidget(inst, pluginDesc) {
       ctrl.onResize = handle.onResize;
       ctrl.onSwitchesUpdated = handle.onSwitchesUpdated;
       ctrl.onLyricsResult = handle.onLyricsResult;
+      ctrl.onCaptureResult = handle.onCaptureResult;
+      ctrl.onCaptureHotkey = handle.onCaptureHotkey;
       ctrl.onAudioSpectrum = handle.onAudioSpectrum;
       ctrl.onQuickLinkPicked = handle.onQuickLinkPicked;
       ctrl.onPhotoFilesPicked = handle.onPhotoFilesPicked;

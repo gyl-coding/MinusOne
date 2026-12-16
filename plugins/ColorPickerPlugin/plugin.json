@@ -1,0 +1,14 @@
+{
+  "id": "plugin.colorpicker",
+  "name": "取色器",
+  "description": "屏幕像素取色（放大镜预览），显示 HEX/RGB 一键复制并保留最近色卡，基于原生 GDI 采样",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "contact": "https://gitee.com/gyl_coding/minus-one/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://github.com/gyl-coding",
+  "defaultSize": "Small",
+  "isProOnly": false,
+  "createdAt": "2026-12-16T11:10:00+08:00",
+  "webEntry": "widget.js"
+}

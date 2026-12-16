@@ -10,6 +10,7 @@ use crate::plugins::WidgetPluginManager;
 use crate::services::{
     audio_spectrum::AudioSpectrumService,
     bluetooth::BluetoothBatteryService,
+    capture::CaptureService,
     clipboard::{ClipboardHistoryService, WM_CLIPBOARDUPDATE_MSG},
     file_drop::FileDropService,
     metrics::{is_wifi_connected, SystemMetricsService},
@@ -107,6 +108,7 @@ pub struct AppCore {
     pub system_control: Arc<SystemControlService>,
     pub clipboard: ClipboardHistoryService,
     pub file_drop: FileDropService,
+    pub capture: Arc<CaptureService>,
     pub plugins: Arc<WidgetPluginManager>,
     pub edge_trigger: Mutex<Option<EdgeTriggerWindow>>,
     pub state: Mutex<SidebarRuntimeState>,
@@ -182,6 +184,20 @@ impl AppCore {
         let system_control = Arc::new(SystemControlService::new());
         let clipboard = ClipboardHistoryService::new(storage.clone());
         let file_drop = FileDropService::new();
+        // 截图插件的原生服务：仅注册一个事件回调，不启动任何常驻线程 / 定时器。
+        let hotkey_app = app.clone();
+        let capture = CaptureService::new(
+            app.clone(),
+            storage.clone(),
+            Arc::new(move |action: String| {
+                let Some(win) = hotkey_app.get_webview_window("sidebar") else { return; };
+                let payload = json!({ "type": "captureHotkey", "action": action });
+                let _ = win.eval(&format!(
+                    "window.__M1_DISPATCH__&&window.__M1_DISPATCH__({});",
+                    serde_json::to_string(&payload).unwrap_or_default()
+                ));
+            }),
+        );
 
         // Restore FileDrop custom receiveDir
         if let Some(fd_cfg) = storage.load_scoped_config(true, "plugin.filedrop") {
@@ -212,6 +228,7 @@ impl AppCore {
             system_control,
             clipboard,
             file_drop,
+            capture,
             plugins,
             edge_trigger: Mutex::new(None),
             state: Mutex::new(SidebarRuntimeState {
@@ -352,6 +369,26 @@ impl AppCore {
 
         // Initial display state
         self.initialize_display_on_startup(start_minimized);
+
+        if let Ok(test_action) = std::env::var("M1_CAPTURE_TEST") {
+            let c = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+                let msg = json!({"type": "captureAction", "action": test_action, "instanceId": "test"});
+                let mut result = c.capture.handle_action(&msg).await;
+                if test_action == "color" {
+                    if let Some(hex) = result.get("hex").and_then(Value::as_str) {
+                        let copied = c.clipboard.copy_plain_text_suppressed(hex, 800);
+                        result["copied"] = Value::Bool(copied);
+                    }
+                }
+                crate::log::warn(format!("TESTHOOK result {}", result));
+                if !result.is_null() {
+                    c.post_to_web(result);
+                }
+                c.slide_in_floating();
+            });
+        }
     }
 
     fn spawn_background_loops(self: &Arc<Self>) {
@@ -2803,6 +2840,27 @@ impl AppCore {
                     msg.get("config"),
                 ) {
                     let _ = self.storage.save_scoped_config(false, wt, cfg);
+                }
+            }
+            "captureAction" => {
+                // 截图插件原生动作（截图/滚动拼接/固定到桌面/取色/格式转换/录屏/快捷键）
+                let action = msg.get("action").and_then(Value::as_str);
+                if matches!(action, Some("editRegion" | "editFullscreen" | "color" | "scroll" | "record" | "systemRecording")) {
+                    self.slide_out();
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+                let mut result = self.capture.handle_action(&msg).await;
+                if action == Some("color") {
+                    if let Some(hex) = result.get("hex").and_then(Value::as_str) {
+                        let copied = self.clipboard.copy_plain_text_suppressed(hex, 800);
+                        result["copied"] = Value::Bool(copied);
+                    }
+                }
+                if !result.is_null() {
+                    self.post_to_web(result);
+                }
+                if matches!(action, Some("color" | "scroll" | "record" | "systemRecording")) {
+                    self.slide_in_floating();
                 }
             }
             "readScopedCache" => {

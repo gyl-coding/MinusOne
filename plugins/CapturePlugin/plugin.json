@@ -1,0 +1,14 @@
+{
+  "id": "plugin.capture",
+  "name": "截图工具",
+  "description": "区域/全屏截图、自动滚动无缝长截图拼接、标注、复制、保存，支持固定到桌面贴图与本地 GIF 录屏",
+  "version": "1.0.0",
+  "author": "MinusOne Studio",
+  "contact": "https://gitee.com/gyl_coding/minus-one/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://github.com/gyl-coding",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "createdAt": "2026-12-16T11:00:00+08:00",
+  "webEntry": "widget.js"
+}

@@ -310,11 +310,14 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 │   ├── pack.ps1                          # 一键编译与打包
 │   ├── publish-release.ps1               # 双仓代码与发行版同步发布
 │   └── sign-license.ps1                  # 激活码签发（私钥不入库）
-├── plugins\                              # 全部 14 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
+├── plugins\                              # 全部 17 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
 │   ├── BatteryPlugin\                    # 电量（本机电源 + 蓝牙外设）
+│   ├── CalculatorPlugin\                 # 计算器（递归下降解析，零 eval）
+│   ├── CapturePlugin\                    # 截图工具（全屏/选区/自动滚动无缝拼接长图/标注/固定到桌面贴图/本地 GIF 录屏）
 │   ├── CalendarPlugin\                   # 日历（农历/节气/休班/.ics 订阅）
 │   ├── ClipboardPlugin\                  # 剪贴板历史
 │   ├── ClockPlugin\                      # 时钟（数字/表盘/世界时钟/秒表）
+│   ├── ColorPickerPlugin\                # 屏幕取色（放大镜预览 + HEX/RGB 复制）
 │   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）
 │   ├── FocusPlugin\                      # 专注计时（番茄钟 + 到期通知）
 │   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话 + 同步歌词）
@@ -343,7 +346,9 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
         ├── edge_trigger.rs               # 原生 Win32 分层右侧贴边触发条（零全局钩子、零额外 WebView2）
         ├── notification.rs               # 原生 Win32 分层毛玻璃横幅通知栈
         ├── sidebar.rs                    # 侧边栏状态机（防闪烁预唤醒抬升）与 49 类 WebUI 消息路由
-        └── services\                     # 系统遥测、快捷控制、SMTC 媒体、蓝牙/罗技电量、剪贴板、局域网快传、天气、自动更新等
+        ├── services\                     # 系统遥测、快捷控制、SMTC 媒体、蓝牙/罗技电量、剪贴板、局域网快传、天气、自动更新等
+        │   └── capture.rs                # 截图原生服务：GDI 抓屏/选区/滚动拼接/固定贴图/取色/水印/GIF 录屏/快捷键
+
 ```
 
 ---
