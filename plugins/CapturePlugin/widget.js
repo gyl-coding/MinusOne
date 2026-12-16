@@ -46,7 +46,7 @@ export function mount(el, ctx) {
       ${["editRegion", "editFullscreen", "scroll", "record", "pin"].map(action => `
         <button type="button" class="cap-btn${action === "editRegion" ? " primary" : ""}" data-action="${action}" title="${TITLES[action]}">
           <span class="cap-ic">${ICONS[action]}</span>
-          <span class="cap-txt"><b>${FULL[action]}</b><em>${DESC[action]}</em>${KEYS[action] ? `<span class="cap-k">${KEYS[action]}</span>` : ""}</span>
+          <span class="cap-txt"><span class="cap-lab"><b>${FULL[action]}</b>${KEYS[action] ? `<span class="cap-k">${KEYS[action]}</span>` : ""}</span><em>${DESC[action]}</em></span>
         </button>`).join("")}
     </div>
     <div class="cap-status" role="status"></div>`;
