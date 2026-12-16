@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
+    Arc, OnceLock, Weak,
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -184,18 +184,22 @@ impl AppCore {
         let system_control = Arc::new(SystemControlService::new());
         let clipboard = ClipboardHistoryService::new(storage.clone());
         let file_drop = FileDropService::new();
-        // 截图插件的原生服务：仅注册一个事件回调，不启动任何常驻线程 / 定时器。
-        let hotkey_app = app.clone();
+        // 截图插件的原生服务：快捷键直接在本进程触发截图动作，不再绕行隐藏的侧边栏 WebView（避免 WebView 挂起导致数秒延迟）。
+        let hotkey_core: Arc<OnceLock<Weak<AppCore>>> = Arc::new(OnceLock::new());
+        let hotkey_core_ref = hotkey_core.clone();
         let capture = CaptureService::new(
             app.clone(),
             storage.clone(),
             Arc::new(move |action: String| {
-                let Some(win) = hotkey_app.get_webview_window("sidebar") else { return; };
-                let payload = json!({ "type": "captureHotkey", "action": action });
-                let _ = win.eval(&format!(
-                    "window.__M1_DISPATCH__&&window.__M1_DISPATCH__({});",
-                    serde_json::to_string(&payload).unwrap_or_default()
-                ));
+                if let Some(core) = hotkey_core_ref.get().and_then(|w| w.upgrade()) {
+                    tauri::async_runtime::spawn(async move {
+                        core.dispatch_capture_action(&json!({
+                            "type": "captureAction",
+                            "action": action,
+                            "instanceId": "",
+                        })).await;
+                    });
+                }
             }),
         );
 
@@ -273,6 +277,8 @@ impl AppCore {
             telemetry_interval_notify: tokio::sync::Notify::new(),
         });
 
+        let _ = hotkey_core.set(Arc::downgrade(&core));
+
         // Wire live service callbacks
         let c1 = core.clone();
         let c2 = core.clone();
@@ -314,6 +320,31 @@ impl AppCore {
         );
 
         core
+    }
+
+    /// 截图动作统一分发：侧边栏 WebView 消息与全局快捷键共用同一路径。
+    async fn dispatch_capture_action(self: &Arc<Self>, msg: &Value) {
+        let action = msg.get("action").and_then(Value::as_str);
+        if matches!(action, Some("editRegion" | "editFullscreen" | "color" | "scroll" | "record" | "systemRecording")) {
+            self.slide_out();
+            // 仅在侧边栏真正处于滑出动画时才等待收起完成；面板本来就没展开时立即进入截图
+            if self.state.lock().is_sliding_out {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+        }
+        let mut result = self.capture.handle_action(msg).await;
+        if action == Some("color") {
+            if let Some(hex) = result.get("hex").and_then(Value::as_str) {
+                let copied = self.clipboard.copy_plain_text_suppressed(hex, 800);
+                result["copied"] = Value::Bool(copied);
+            }
+        }
+        if !result.is_null() {
+            self.post_to_web(result);
+        }
+        if matches!(action, Some("color" | "scroll" | "record" | "systemRecording")) {
+            self.slide_in_floating();
+        }
     }
 
     pub fn attach_notify_overlay_hwnd(&self, hwnd: HWND) {
@@ -2824,24 +2855,7 @@ impl AppCore {
             }
             "captureAction" => {
                 // 截图插件原生动作（截图/滚动拼接/固定到桌面/取色/格式转换/录屏/快捷键）
-                let action = msg.get("action").and_then(Value::as_str);
-                if matches!(action, Some("editRegion" | "editFullscreen" | "color" | "scroll" | "record" | "systemRecording")) {
-                    self.slide_out();
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                }
-                let mut result = self.capture.handle_action(&msg).await;
-                if action == Some("color") {
-                    if let Some(hex) = result.get("hex").and_then(Value::as_str) {
-                        let copied = self.clipboard.copy_plain_text_suppressed(hex, 800);
-                        result["copied"] = Value::Bool(copied);
-                    }
-                }
-                if !result.is_null() {
-                    self.post_to_web(result);
-                }
-                if matches!(action, Some("color" | "scroll" | "record" | "systemRecording")) {
-                    self.slide_in_floating();
-                }
+                self.dispatch_capture_action(&msg).await;
             }
             "readScopedCache" => {
                 let req_id = msg

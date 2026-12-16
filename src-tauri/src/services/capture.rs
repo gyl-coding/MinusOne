@@ -34,14 +34,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RETURN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClientRect, GetCursorPos,
+    BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClientRect, GetCursorPos,
     GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, KillTimer, PeekMessageW,
+    IsIconic, KBDLLHOOKSTRUCT, KillTimer, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, HHOOK,
     PostQuitMessage, RegisterClassW, SetCursorPos, SetTimer, SetWindowLongPtrW, SetWindowPos, SetForegroundWindow, ShowWindow,
     TranslateMessage, WindowFromPoint, WNDCLASSW, GA_ROOT, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
-    WS_POPUP, WS_VISIBLE, GWLP_USERDATA, HWND_TOPMOST, PM_REMOVE, SM_CXVIRTUALSCREEN,
+    WS_POPUP, WS_VISIBLE, GWLP_USERDATA, HWND_MESSAGE, HWND_TOPMOST, PM_REMOVE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, UpdateLayeredWindow, WHEEL_DELTA,
 };
@@ -1841,11 +1841,56 @@ fn run_capture_session(
     rx.recv_timeout(timeout).unwrap_or(None)
 }
 
-/// 全局快捷键管理器：使用 RegisterHotKey（非全局钩子），仅在用户配置了组合键时注册。
+/// 全局快捷键管理器：组合键走 RegisterHotKey；无修饰键的功能键（F1～F12）容易被其他程序占用
+/// 导致 RegisterHotKey 失败，改用低级键盘钩子兜底，确保按下立即触发。
 pub struct HotkeyManager {
     on_fire: Arc<dyn Fn(String) + Send + Sync>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+struct KeyboardHookState {
+    entries: Vec<(u32, String)>,
+    callback: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    last_fire: Instant,
+}
+
+static KEYBOARD_HOOK_STATE: Mutex<Option<KeyboardHookState>> = Mutex::new(None);
+
+unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let msg = wparam.0 as u32;
+        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let (matched, fire) = {
+                let mut guard = KEYBOARD_HOOK_STATE.lock();
+                if let Some(st) = guard.as_mut() {
+                    if let Some((_, action)) = st.entries.iter().find(|(vk, _)| *vk == kb.vkCode) {
+                        if st.last_fire.elapsed() >= Duration::from_millis(400) {
+                            st.last_fire = Instant::now();
+                            let action = action.clone();
+                            let cb = st.callback.clone();
+                            (true, cb.map(|cb| (action, cb)))
+                        } else {
+                            (true, None)
+                        }
+                    } else {
+                        (false, None)
+                    }
+                } else {
+                    (false, None)
+                }
+            };
+            if let Some((action, cb)) = fire {
+                crate::log::warn(format!("截图快捷键触发：{action}"));
+                cb(action);
+            }
+            if matched {
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
 impl HotkeyManager {
@@ -1874,26 +1919,74 @@ impl HotkeyManager {
             if RegisterClassW(&class) == 0 {
                 return;
             }
-            let hwnd = CreateWindowExW(
+            let hwnd = match CreateWindowExW(
                 windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
                 PCWSTR(wide(HOTKEY_CLASS).as_ptr()),
                 PCWSTR(wide("MinusOne 截图快捷键").as_ptr()),
                 windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(0),
                 0, 0, 0, 0,
-                HWND(usize::MAX as *mut core::ffi::c_void), // HWND_MESSAGE
+                HWND_MESSAGE,
                 None,
                 HINSTANCE::from(GetModuleHandleW(PCWSTR::null()).unwrap_or_default()),
                 None,
-            );
-            let Ok(hwnd) = hwnd else { return; };
+            ) {
+                Ok(h) => h,
+                Err(e) => {
+                    crate::log::warn(format!("截图快捷键窗口创建失败: {e}"));
+                    return;
+                }
+            };
             let mut ids: Vec<(i32, String)> = Vec::new();
-            for (id, (action, combo)) in bindings.iter().enumerate() {
+            let mut registered = Vec::new();
+            let mut hooked = Vec::new();
+            let mut failed = Vec::new();
+            let mut hook_entries: Vec<(u32, String)> = Vec::new();
+            for (action, combo) in bindings.iter() {
                 let (mods, vk) = parse_combo(combo);
                 let bare_fn_key = mods == 0 && (0x70..=0x7B).contains(&vk);
-                if vk != 0 && (mods != 0 || bare_fn_key) && RegisterHotKey(hwnd, id as i32, HOT_KEY_MODIFIERS(mods), vk).is_ok() {
-                    ids.push((id as i32, action.clone()));
+                if vk != 0 && bare_fn_key {
+                    hook_entries.push((vk, action.clone()));
+                    hooked.push(format!("{action}={combo}"));
+                } else if vk != 0 && mods != 0 && RegisterHotKey(hwnd, ids.len() as i32, HOT_KEY_MODIFIERS(mods), vk).is_ok() {
+                    ids.push((ids.len() as i32, action.clone()));
+                    registered.push(format!("{action}={combo}"));
+                } else {
+                    failed.push(format!("{action}={combo}"));
                 }
             }
+            let mut hook: Option<HHOOK> = None;
+            if !hook_entries.is_empty() {
+                *KEYBOARD_HOOK_STATE.lock() = Some(KeyboardHookState {
+                    entries: hook_entries.clone(),
+                    callback: Some(on_fire.clone()),
+                    last_fire: Instant::now() - Duration::from_secs(1),
+                });
+                match SetWindowsHookExW(
+                    WH_KEYBOARD_LL,
+                    Some(keyboard_hook_proc),
+                    HINSTANCE::from(GetModuleHandleW(PCWSTR::null()).unwrap_or_default()),
+                    0,
+                ) {
+                    Ok(h) => hook = Some(h),
+                    Err(e) => {
+                        crate::log::warn(format!("截图快捷键键盘钩子安装失败，改用 RegisterHotKey: {e}"));
+                        *KEYBOARD_HOOK_STATE.lock() = None;
+                        for (vk, action) in hook_entries.drain(..) {
+                            if RegisterHotKey(hwnd, ids.len() as i32, HOT_KEY_MODIFIERS(0), vk).is_ok() {
+                                ids.push((ids.len() as i32, action.clone()));
+                                registered.push(format!("{action}=F{}", vk - 0x6F));
+                            } else {
+                                failed.push(format!("{action}=F{}", vk - 0x6F));
+                            }
+                        }
+                        hooked.clear();
+                    }
+                }
+            }
+            crate::log::warn(format!(
+                "截图快捷键：已注册 [{}]，键盘钩子 [{}]，失败 [{}]",
+                registered.join(", "), hooked.join(", "), failed.join(", ")
+            ));
             let mut msg = std::mem::zeroed();
             let mut last_post = Instant::now() - Duration::from_secs(1);
             while !stop.load(Ordering::SeqCst) {
@@ -1905,6 +1998,7 @@ impl HotkeyManager {
                         if let Some((_, action)) = ids.iter().find(|(id, _)| *id as usize == msg.wParam.0) {
                             if last_post.elapsed() >= Duration::from_millis(400) {
                                 last_post = Instant::now();
+                                crate::log::warn(format!("截图快捷键触发：{action}"));
                                 on_fire(action.clone());
                             }
                         }
@@ -1912,9 +2006,13 @@ impl HotkeyManager {
                     let _ = TranslateMessage(&msg);
                     let _ = DispatchMessageW(&msg);
                 } else {
-                    std::thread::sleep(Duration::from_millis(40));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
             }
+            if let Some(h) = hook {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            *KEYBOARD_HOOK_STATE.lock() = None;
             for (id, _) in ids {
                 let _ = UnregisterHotKey(hwnd, id);
             }
@@ -2356,6 +2454,7 @@ impl CaptureService {
                     ("editFullscreen", "F2"),
                     ("scroll", "F3"),
                     ("record", "F4"),
+                    ("pin", "F5"),
                 ];
                 for (action_name, combo) in defaults {
                     let key = format!("hk_{}", action_name);

@@ -7,7 +7,7 @@ export function mount(el, ctx) {
   const cfg = ctx.getPluginConfig() || {};
   let current = typeof cfg.last === "string" ? cfg.last : "#1E1F25";
   let history = Array.isArray(cfg.history) ? cfg.history.slice(0, 24) : [];
-  let status = "点击取色，移动鼠标放大预览";
+  let status = "点击取色，移动放大预览";
   let pickTimer = 0;
 
   const wrap = document.createElement("div");
