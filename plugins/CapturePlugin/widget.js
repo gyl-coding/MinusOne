@@ -28,12 +28,13 @@ const DESC = {
   pin: "固定最近截图到桌面"
 };
 const TITLES = {
-  editRegion: "框选区域截图，并进入标注 / 复制 / 保存 / 固定到桌面",
-  editFullscreen: "截取整个桌面，并进入标注 / 固定到桌面",
-  scroll: "框选区域后自动滚动页面并无缝拼接成长截图（Enter 提前完成 / Esc 取消）",
-  record: "框选区域录制本地 GIF 动图（不依赖系统录屏 / 截图工具）",
+  editRegion: "F1 · 框选区域截图，并进入标注 / 复制 / 保存 / 固定到桌面",
+  editFullscreen: "F2 · 截取整个桌面，并进入标注 / 固定到桌面",
+  scroll: "F3 · 框选区域后自动滚动页面并无缝拼接成长截图（Enter 提前完成 / Esc 取消）",
+  record: "F4 · 框选区域录制本地 GIF 动图（不依赖系统录屏 / 截图工具）",
   pin: "把最近一次截图固定为桌面贴图窗口"
 };
+const KEYS = { editRegion: "F1", editFullscreen: "F2", scroll: "F3", record: "F4" };
 
 export function mount(el, ctx) {
   el.classList.add("w-capture");
@@ -46,6 +47,7 @@ export function mount(el, ctx) {
         <button type="button" class="cap-btn${action === "editRegion" ? " primary" : ""}" data-action="${action}" title="${TITLES[action]}">
           <span class="cap-ic">${ICONS[action]}</span>
           <span class="cap-txt"><b>${FULL[action]}</b><em>${DESC[action]}</em></span>
+          ${KEYS[action] ? `<span class="cap-key">${KEYS[action]}</span>` : ""}
         </button>`).join("")}
     </div>
     <div class="cap-status" role="status"></div>`;

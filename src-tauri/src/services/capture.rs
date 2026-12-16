@@ -947,7 +947,7 @@ unsafe extern "system" fn overlay_wndproc(
                     let _ = DestroyWindow(hwnd);
                 }
                 OverlayMode::Color => {
-                    let p = state.anchor.unwrap_or(p);
+                    // 取松手瞬间光标所在的像素，而不是按下瞬间的 anchor（点击时鼠标轻微移动会导致取到相邻像素）
                     let lx = p.x - state.bounds.left;
                     let ly = p.y - state.bounds.top;
                     if lx >= 0 && ly >= 0 && lx < state.screen.width() as i32 && ly < state.screen.height() as i32 {
@@ -1113,7 +1113,7 @@ fn run_overlay(
         let old_bmp = SelectObject(mem_dc, bitmap);
         let bgra: Vec<u32> = screen
             .pixels()
-            .map(|p| ((255u32) << 24) | ((p[2] as u32) << 16) | ((p[1] as u32) << 8) | p[0] as u32)
+            .map(|p| ((255u32) << 24) | ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32)
             .collect();
         let font_ui = CreateFontW(
             -15i32, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -1889,7 +1889,8 @@ impl HotkeyManager {
             let mut ids: Vec<(i32, String)> = Vec::new();
             for (id, (action, combo)) in bindings.iter().enumerate() {
                 let (mods, vk) = parse_combo(combo);
-                if mods != 0 && vk != 0 && RegisterHotKey(hwnd, id as i32, HOT_KEY_MODIFIERS(mods), vk).is_ok() {
+                let bare_fn_key = mods == 0 && (0x70..=0x7B).contains(&vk);
+                if vk != 0 && (mods != 0 || bare_fn_key) && RegisterHotKey(hwnd, id as i32, HOT_KEY_MODIFIERS(mods), vk).is_ok() {
                     ids.push((id as i32, action.clone()));
                 }
             }
@@ -2346,6 +2347,21 @@ impl CaptureService {
                                 }
                             }
                         }
+                    }
+                }
+                // 默认快捷键：F1 区域截图 / F2 全屏截图 / F3 滚动截图 / F4 录屏。
+                // 配置中显式写了 hk_* 的以配置为准（写成空字符串表示禁用该快捷键）。
+                let defaults = [
+                    ("editRegion", "F1"),
+                    ("editFullscreen", "F2"),
+                    ("scroll", "F3"),
+                    ("record", "F4"),
+                ];
+                for (action_name, combo) in defaults {
+                    let key = format!("hk_{}", action_name);
+                    let configured = cfg.as_object().and_then(|m| m.get(&key));
+                    if configured.is_none() {
+                        bindings.push((action_name.to_string(), combo.to_string()));
                     }
                 }
                 self.hotkeys.reconfigure(bindings);
