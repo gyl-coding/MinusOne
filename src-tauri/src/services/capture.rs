@@ -27,22 +27,44 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HFONT, HGDIOBJ, SRCCOPY, TRANSPARENT, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, CAPTUREBLT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SendInput, SetCapture, UnregisterHotKey,
     HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_ESCAPE,
     VK_RETURN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, KillTimer, PeekMessageW,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, KillTimer, PeekMessageW,
     PostQuitMessage, RegisterClassW, SetCursorPos, SetTimer, SetWindowLongPtrW, SetWindowPos, SetForegroundWindow, ShowWindow,
     TranslateMessage, WindowFromPoint, WNDCLASSW, GA_ROOT, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
     WS_POPUP, WS_VISIBLE, GWLP_USERDATA, HWND_TOPMOST, PM_REMOVE, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, UpdateLayeredWindow, WHEEL_DELTA,
+    SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, UpdateLayeredWindow, WHEEL_DELTA,
 };
+
+/// 强制把目标窗口切到前台。选区浮层关闭后本进程可能已失去前台资格，
+/// 直接 SetForegroundWindow 会被系统拒绝，导致随后 SendInput 的滚轮送不到目标窗口。
+unsafe fn force_foreground(hwnd: HWND) {
+    if hwnd.0.is_null() || GetForegroundWindow() == hwnd {
+        return;
+    }
+    if IsIconic(hwnd).as_bool() {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+    }
+    let cur = GetCurrentThreadId();
+    let fg = GetForegroundWindow();
+    let fg_thread = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+    let attached = fg_thread != 0 && fg_thread != cur && AttachThreadInput(cur, fg_thread, true).as_bool();
+    let _ = BringWindowToTop(hwnd);
+    let _ = SetForegroundWindow(hwnd);
+    if attached {
+        let _ = AttachThreadInput(cur, fg_thread, false);
+    }
+}
 
 const OVERLAY_CLASS: &str = "M1CaptureOverlay";
 const HOTKEY_CLASS: &str = "M1CaptureHotkey";
@@ -1232,6 +1254,8 @@ struct SessionUi {
     max_height: usize,
     finished: bool,
     cancelled: bool,
+    tail_rect: Option<Rect>,
+    target_root: HWND,
     border_hwnd: HWND,
     bar_hwnd: HWND,
     border_dib: LayerDib,
@@ -1372,6 +1396,30 @@ unsafe fn draw_session_border(ui: &SessionUi) {
     let _ = UpdateLayeredWindow(ui.border_hwnd, HDC::default(), Some(&pt), Some(&sz), ui.border_dib.dc, Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
 }
 
+/// 滚动到底部时，选区底边可能高于可滚动视口底边，导致页面最下方的内容从未进入选区。
+/// 这里在结束前临时隐藏覆盖层，把选区底边到视口底边之间的尾部内容补齐拼接到长图末尾。
+unsafe fn append_bottom_tail(ui: &mut SessionUi) {
+    let Some(tail) = ui.tail_rect.take() else { return };
+    if ui.finished || ui.cancelled {
+        return;
+    }
+    let tail_h = tail.height() as usize;
+    if tail_h == 0 || ui.est_height + tail_h > ui.max_height {
+        return;
+    }
+    if !ui.bar_hwnd.0.is_null() {
+        let _ = ShowWindow(ui.bar_hwnd, SW_HIDE);
+    }
+    if !ui.border_hwnd.0.is_null() {
+        let _ = ShowWindow(ui.border_hwnd, SW_HIDE);
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    if let Some(img) = grab_screen(tail) {
+        ui.est_height += img.height() as usize;
+        ui.strips.push(img);
+    }
+}
+
 unsafe fn end_session(ui: &mut SessionUi, cancelled: bool) {
     if ui.finished || ui.cancelled {
         return;
@@ -1502,6 +1550,7 @@ unsafe extern "system" fn session_wndproc(
                         let waited = ui.last_wheel.elapsed();
                         if waited >= Duration::from_millis(1200) && ui.same_ticks >= 10 {
                             // 连续多帧画面完全不变：已滚到底部
+                            append_bottom_tail(ui);
                             end_session(ui, false);
                             return LRESULT(0);
                         }
@@ -1510,6 +1559,7 @@ unsafe extern "system" fn session_wndproc(
                             // 不提前放弃：保留上一帧继续发滚轮，只有连续多次完全无进展才结束。
                             ui.stall_wheels += 1;
                             if ui.stall_wheels >= 3 {
+                                append_bottom_tail(ui);
                                 end_session(ui, false);
                                 return LRESULT(0);
                             }
@@ -1520,6 +1570,7 @@ unsafe extern "system" fn session_wndproc(
                         }
                         return LRESULT(0);
                     }
+                    force_foreground(ui.target_root);
                     let scroll = INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
@@ -1586,11 +1637,43 @@ fn run_capture_session(
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
         let target = WindowFromPoint(POINT { x: cx, y: cy });
-        if !target.0.is_null() {
-            let root = GetAncestor(target, GA_ROOT);
-            let root = if root.0.is_null() { target } else { root };
-            let _ = SetForegroundWindow(root);
+        let root = if target.0.is_null() {
+            HWND::default()
+        } else {
+            let r = GetAncestor(target, GA_ROOT);
+            if r.0.is_null() { target } else { r }
+        };
+        force_foreground(root);
+        // 估算可滚动视口底边，用于在滚动到底部时补齐选区底边之外的最后一段内容
+        let mut viewport_bottom = bounds.bottom;
+        if !root.0.is_null() {
+            let mut cr = RECT::default();
+            if GetClientRect(root, &mut cr).is_ok() {
+                let mut pt = POINT { x: cr.right, y: cr.bottom };
+                if ClientToScreen(root, &mut pt).as_bool() {
+                    viewport_bottom = viewport_bottom.min(pt.y).min(bounds.bottom);
+                }
+            }
+            if !target.0.is_null() && target != root {
+                let mut hr = RECT::default();
+                if GetWindowRect(target, &mut hr).is_ok() {
+                    let hit_w = hr.right - hr.left;
+                    if hit_w * 5 >= rect.width() * 4 {
+                        viewport_bottom = viewport_bottom.min(hr.bottom);
+                    }
+                }
+            }
         }
+        let tail_rect = if kind == SessionKind::Scroll && viewport_bottom > rect.bottom + 4 {
+            Some(Rect {
+                left: rect.left,
+                top: rect.bottom,
+                right: rect.right,
+                bottom: viewport_bottom.min(bounds.bottom),
+            })
+        } else {
+            None
+        };
         std::thread::sleep(Duration::from_millis(90));
 
         let hinst = HINSTANCE::from(GetModuleHandleW(PCWSTR::null()).unwrap_or_default());
@@ -1685,6 +1768,8 @@ fn run_capture_session(
             max_height,
             finished: false,
             cancelled: false,
+            tail_rect,
+            target_root: root,
             border_hwnd,
             bar_hwnd,
             border_dib,
@@ -1733,6 +1818,15 @@ fn run_capture_session(
         ui.bar_dib.release();
         let _ = DeleteObject(ui.bar_font);
         let cancelled = ui.cancelled;
+        if ui.kind == SessionKind::Scroll {
+            crate::log::warn(format!(
+                "滚动截屏会话结束：帧 {}，高度 {} px，滚轮 {} 次，取消={}",
+                ui.strips.len(),
+                ui.est_height,
+                ui.wheel_sends,
+                cancelled
+            ));
+        }
         let output = if cancelled {
             None
         } else if ui.kind == SessionKind::Scroll {

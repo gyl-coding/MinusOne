@@ -369,26 +369,6 @@ impl AppCore {
 
         // Initial display state
         self.initialize_display_on_startup(start_minimized);
-
-        if let Ok(test_action) = std::env::var("M1_CAPTURE_TEST") {
-            let c = self.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
-                let msg = json!({"type": "captureAction", "action": test_action, "instanceId": "test"});
-                let mut result = c.capture.handle_action(&msg).await;
-                if test_action == "color" {
-                    if let Some(hex) = result.get("hex").and_then(Value::as_str) {
-                        let copied = c.clipboard.copy_plain_text_suppressed(hex, 800);
-                        result["copied"] = Value::Bool(copied);
-                    }
-                }
-                crate::log::warn(format!("TESTHOOK result {}", result));
-                if !result.is_null() {
-                    c.post_to_web(result);
-                }
-                c.slide_in_floating();
-            });
-        }
     }
 
     fn spawn_background_loops(self: &Arc<Self>) {
