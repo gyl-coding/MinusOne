@@ -3,7 +3,10 @@
   "name": "正在播放",
   "description": "联动 Windows 系统媒体控制（QQ/网易云/汽水/Spotify/浏览器），支持真实专辑封面、公开 LRC 同步歌词（https://lrclib.net）与多音源播放历史",
   "version": "1.2.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Medium",
   "isProOnly": false,
   "webEntry": "widget.js"

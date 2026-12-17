@@ -5,4 +5,4 @@
   - 历史记录配置文件：`<安装目录>\Data\Plugins\plugin.clipboard\config.json`
   - 图片截图缩略与原图缓存：`<安装目录>\Data\Plugins\plugin.clipboard\cache\`（淘汰或清空时自动同步清理图片文件）
 - **联网说明**：纯本地离线运行，零网络请求。
-- **作者与仓库**：MinusOne Studio · https://github.com/gyl-coding/MinusOne · https://gitee.com/gyl_coding/minus-one
+- **作者与主页**：[gyl](https://gyl-coding.github.io/gyl_coding/) · 仓库：https://github.com/gyl-coding/MinusOne · https://gitee.com/gyl_coding/minus-one

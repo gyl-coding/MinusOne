@@ -71,10 +71,12 @@ if (Test-Path $tauriConf) {
 Write-Host ""
 Write-Host "MinusOne v$version (Tauri / Rust)  ->  $dist" -ForegroundColor White
 
-# ---------- 停掉正在运行的实例 ----------
-$running = Get-Process -Name MinusOne -ErrorAction SilentlyContinue
-if ($running) {
-    Write-Host "    停止正在运行的 MinusOne ..." -ForegroundColor Yellow
+# ---------- 停掉 dist\MinusOne 下的旧实例（不干扰用户自用目录） ----------
+$running = @(Get-Process -Name MinusOne -ErrorAction SilentlyContinue | Where-Object {
+    try { $_.Path -and $_.Path.StartsWith($appOut, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+})
+if ($running.Count -gt 0) {
+    Write-Host "    停止 dist\MinusOne 下运行中的实例 ..." -ForegroundColor Yellow
     $running | Stop-Process -Force
     Start-Sleep -Milliseconds 500
 }
@@ -85,6 +87,7 @@ $dataDir = Join-Path $appOut "Data"
 if (Test-Path $dataDir) {
     $dataBackup = Join-Path $env:TEMP ("MinusOne-Data-" + [guid]::NewGuid().ToString("N"))
     Copy-Item $dataDir $dataBackup -Recurse -Force
+    Remove-Item $dataDir -Recurse -Force
     Write-Host "    已备份 Data\（打包后还原）" -ForegroundColor DarkGray
 }
 

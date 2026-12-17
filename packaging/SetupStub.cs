@@ -92,7 +92,12 @@ namespace MinusOneSetup
             {
                 try
                 {
-                    InstallerCore.Install(targetDir, true, true, null, null);
+                    bool isUpgrade = File.Exists(Path.Combine(targetDir, "MinusOne.exe"));
+                    string desktopLnk = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                        "MinusOne 灵动负一屏.lnk");
+                    bool createDesktop = !isUpgrade || File.Exists(desktopLnk);
+                    InstallerCore.Install(targetDir, createDesktop, true, null, null);
                     return 0;
                 }
                 catch (Exception ex)
@@ -368,7 +373,7 @@ namespace MinusOneSetup
             {
                 try
                 {
-                    if (!p.WaitForExit(1200))
+                    if (!p.WaitForExit(2500))
                     {
                         p.Kill();
                         p.WaitForExit(3000);
@@ -419,12 +424,12 @@ namespace MinusOneSetup
                             }
                             catch (IOException)
                             {
-                                if (attempt >= 8) throw;
+                                if (attempt >= 15) throw;
                                 System.Threading.Thread.Sleep(350);
                             }
                             catch (UnauthorizedAccessException)
                             {
-                                if (attempt >= 8) throw;
+                                if (attempt >= 15) throw;
                                 System.Threading.Thread.Sleep(350);
                             }
                         }
@@ -456,12 +461,24 @@ namespace MinusOneSetup
             if (launchNow && File.Exists(exePath))
             {
                 if (reportStatus != null) reportStatus("正在启动 MinusOne...");
-                Process.Start(new ProcessStartInfo
+                try
                 {
-                    FileName = exePath,
-                    WorkingDirectory = installDir,
-                    UseShellExecute = true
-                });
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        WorkingDirectory = installDir,
+                        UseShellExecute = true
+                    });
+                }
+                catch
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        WorkingDirectory = installDir,
+                        UseShellExecute = false
+                    });
+                }
             }
         }
 

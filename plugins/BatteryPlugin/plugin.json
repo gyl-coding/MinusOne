@@ -3,10 +3,10 @@
   "name": "电量",
   "description": "本机电源与已连接蓝牙外设电量环形监控，支持多设备翻页切换",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
-  "homepage": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
   "webEntry": "widget.js"

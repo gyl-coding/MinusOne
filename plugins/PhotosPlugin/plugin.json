@@ -3,7 +3,10 @@
   "name": "回忆",
   "description": "读取「图片\\MinusOne」里的照片铺成回忆墙（无照片时展示柔和艺术渐变）",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Large",
   "isProOnly": false,
   "webEntry": "widget.js"

@@ -3,10 +3,10 @@
   "name": "日历",
   "description": "当月迷你日历与今日高亮，内置农历、节气、法定节假日休班标记与 .ics 订阅",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
-  "homepage": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
   "webEntry": "widget.js"

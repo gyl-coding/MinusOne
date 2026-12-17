@@ -3,10 +3,10 @@
   "name": "天气",
   "description": "实时天气与逐时、未来五日温度预报，支持内联城市搜索切换",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
-  "homepage": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Medium",
   "isProOnly": false,
   "webEntry": "widget.js"

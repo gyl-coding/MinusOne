@@ -2806,12 +2806,162 @@ body[data-edit-trigger="longPress"] .panel:not(.editing) .ba-btn[data-act="edit"
 .lib-group-title{
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text);
   letter-spacing: .2px;
   margin-bottom: 9px;
+}
+.lib-group-title-main{
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.lib-group-author{
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  max-width: 58%;
+  height: 23px;
+  padding: 0 8px 0 3.5px;
+  border-radius: 999px;
+  border: .5px solid var(--widget-bd);
+  background: var(--ctl-chip);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.4;
+}
+.lib-group-author.is-compact{
+  height: 21px;
+  padding: 0 7px 0 2.5px;
+  gap: 3px;
+  font-size: 10.5px;
+  max-width: 64%;
+}
+.lib-author-avatar{
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .08);
+}
+.lib-group-author.is-compact .lib-author-avatar{
+  width: 15px;
+  height: 15px;
+  font-size: 9px;
+}
+.lib-author-avatar-img{
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+.lib-author-avatar-img.is-loaded{
+  opacity: 1;
+}
+.lib-author-dot{
+  flex: none;
+  color: var(--text-2);
+  font-weight: 700;
+  line-height: 1;
+}
+.lib-author-name{
+  display: block;
+  line-height: 1.42;
+  padding-bottom: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lib-group-author svg{
+  width: 10.5px;
+  height: 10.5px;
+  flex: none;
+  color: var(--accent);
+  opacity: .95;
+  transition: transform .15s ease, opacity .15s ease;
+}
+.lib-group-author.is-link{
+  cursor: pointer;
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.lib-group-author.is-link:hover{
+  color: var(--accent);
+  background: rgba(10, 132, 255, .12);
+  border-color: rgba(10, 132, 255, .3);
+}
+.lib-group-author.is-link:hover svg{
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+/* 编辑模式下每个非堆叠/已展开堆叠组件下方的「组件名 + 作者」行（退出编辑态自动隐藏） */
+.panel:not(.editing) .w-edit-caption{
+  display: none !important;
+}
+.w-edit-caption{
+  position: absolute;
+  z-index: 7;
+  height: 22px;
+  padding: 0 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  pointer-events: none;
+  transition:
+    left .38s var(--ease),
+    top .38s var(--ease),
+    width .38s var(--ease),
+    opacity .15s ease;
+}
+.w-edit-caption .lib-group-author.is-link{
+  pointer-events: auto;
+}
+.w-edit-caption.is-dragging-hide{
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.w-edit-cap-name{
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.4;
+  padding-bottom: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.w-edit-cap-sep{
+  flex: none;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.panel.is-scrolling .w-edit-caption,
+.panel.dragging .w-edit-caption{
+  transition: none !important;
 }
 .lib-group.is-locked .lib-prev-card{
   opacity: .72;
@@ -3416,11 +3566,13 @@ body[data-license="pro"] .seg-pro-sup{
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.upd-box[data-status="ready"] .upd-msg{
+.upd-box[data-status="ready"] .upd-msg,
+.upd-box[data-status="installing"] .upd-msg{
   color: var(--text);
   font-weight: 620;
 }
-.upd-box[data-status="ready"] .upd-msg::before{
+.upd-box[data-status="ready"] .upd-msg::before,
+.upd-box[data-status="installing"] .upd-msg::before{
   content: "";
   display: inline-block;
   width: 6px;

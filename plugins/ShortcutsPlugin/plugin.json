@@ -3,7 +3,10 @@
   "name": "快捷开关",
   "description": "Wi-Fi、蓝牙、显示亮度与勿扰专注设置快捷入口（Wi-Fi 实时高亮）",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
   "webEntry": "widget.js"

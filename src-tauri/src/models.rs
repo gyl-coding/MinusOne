@@ -380,6 +380,8 @@ pub struct WebPluginDescriptor {
     pub description: String,
     pub version: String,
     pub author: String,
+    pub homepage: String,
+    pub avatar: String,
     pub default_size: WidgetSize,
     pub is_pro_only: bool,
     pub slot_name: String,

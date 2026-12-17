@@ -3,7 +3,10 @@
   "name": "提醒事项",
   "description": "随手待办清单，点击即可勾选完成（状态本地自动保存）",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Medium",
   "isProOnly": false,
   "webEntry": "widget.js"

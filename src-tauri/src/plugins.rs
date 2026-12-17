@@ -21,6 +21,12 @@ struct PluginManifest {
     version: String,
     #[serde(default)]
     author: String,
+    #[serde(default, alias = "authorHomepage", alias = "authorUrl")]
+    homepage: String,
+    #[serde(default, alias = "authorAvatar")]
+    avatar: String,
+    #[serde(default)]
+    contact: String,
     #[serde(default)]
     default_size: Option<WidgetSize>,
     #[serde(default)]
@@ -226,6 +232,17 @@ fn scan_directory(
                     .unwrap_or(1765200000000)
             });
 
+        let author = manifest.author.trim().to_string();
+        let homepage_clean = sanitize_homepage_url(&manifest.homepage);
+        let avatar_clean = sanitize_homepage_url(&manifest.avatar).unwrap_or_default();
+        let contact_clean = manifest.contact.trim();
+        if author.is_empty() || homepage_clean.is_none() || contact_clean.is_empty() {
+            crate::log::warn(format!(
+                "插件清单缺少必填作者信息（author / homepage / contact）：{}",
+                manifest_file.display()
+            ));
+        }
+
         out.insert(
             manifest.id.to_ascii_lowercase(),
             WebPluginDescriptor {
@@ -233,7 +250,9 @@ fn scan_directory(
                 name: manifest.name,
                 description: manifest.description,
                 version: manifest.version,
-                author: manifest.author,
+                author,
+                homepage: homepage_clean.unwrap_or_default(),
+                avatar: avatar_clean,
                 default_size: manifest.default_size.unwrap_or(WidgetSize::Small),
                 is_pro_only: manifest.is_pro_only,
                 slot_name: rel_dir,
@@ -282,10 +301,71 @@ fn find_dev_repo_plugins_dir(start: &Path) -> Option<PathBuf> {
     None
 }
 
+fn sanitize_homepage_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() <= 10 {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("https://") || low.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
     let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
     ca.to_string_lossy()
         .trim_end_matches('\\')
         .eq_ignore_ascii_case(cb.to_string_lossy().trim_end_matches('\\'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_homepage_url_allows_only_http_https() {
+        assert_eq!(
+            sanitize_homepage_url(" https://gyl-coding.github.io/gyl_coding/ "),
+            Some("https://gyl-coding.github.io/gyl_coding/".to_string())
+        );
+        assert_eq!(sanitize_homepage_url("javascript:alert(1)"), None);
+        assert_eq!(sanitize_homepage_url(""), None);
+        assert_eq!(sanitize_homepage_url("https://"), None);
+    }
+
+    #[test]
+    fn all_repo_plugins_include_required_author_metadata() {
+        let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .join("plugins");
+        let mut manifests = Vec::new();
+        collect_manifests(&plugins_dir, &mut manifests);
+        assert_eq!(manifests.len(), 14, "expected 14 built-in plugin manifests");
+
+        for mf in manifests {
+            let text = fs::read_to_string(&mf).expect("read plugin.json");
+            let parsed: PluginManifest = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", mf.display()));
+            assert!(
+                !parsed.author.trim().is_empty(),
+                "missing author in {}",
+                mf.display()
+            );
+            assert!(
+                sanitize_homepage_url(&parsed.homepage).is_some(),
+                "missing or invalid homepage in {}",
+                mf.display()
+            );
+            assert!(
+                !parsed.contact.trim().is_empty(),
+                "missing contact in {}",
+                mf.display()
+            );
+        }
+    }
 }

@@ -3,7 +3,10 @@
   "name": "快捷启动",
   "description": "一键打开终端、资源管理器、计算器与记事本",
   "version": "1.0.0",
-  "author": "MinusOne Studio",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
   "webEntry": "widget.js"

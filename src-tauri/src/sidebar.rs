@@ -573,7 +573,7 @@ impl AppCore {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(6)).await;
             c_upd.update.check_and_auto_download(false).await;
-            c_upd.try_auto_apply_ready_update();
+            c_upd.try_auto_apply_ready_update(false).await;
 
             let mut interval = tokio::time::interval(Duration::from_secs(300));
             loop {
@@ -582,7 +582,7 @@ impl AppCore {
                 if c_upd.update.should_run_scheduled_check(hrs) {
                     c_upd.update.check_and_auto_download(false).await;
                 }
-                c_upd.try_auto_apply_ready_update();
+                c_upd.try_auto_apply_ready_update(false).await;
             }
         });
     }
@@ -2114,7 +2114,17 @@ impl AppCore {
         val
     }
 
-    fn try_auto_apply_ready_update(self: &Arc<Self>) -> bool {
+    fn exit_for_update(&self) {
+        self.clipboard.detach();
+        self.file_drop.stop();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            std::process::exit(0);
+        });
+        self.app.exit(0);
+    }
+
+    async fn try_auto_apply_ready_update(self: &Arc<Self>, manual_trigger: bool) -> bool {
         let (enabled, busy_ui, game_mode) = {
             let st = self.state.lock();
             (
@@ -2123,7 +2133,10 @@ impl AppCore {
                 st.settings.game_mode_enabled,
             )
         };
-        if !enabled || busy_ui || (game_mode && is_fullscreen_game_running()) {
+        if !enabled || busy_ui {
+            return false;
+        }
+        if !manual_trigger && game_mode && is_fullscreen_game_running() {
             return false;
         }
         let snap = self.update.current();
@@ -2133,19 +2146,23 @@ impl AppCore {
         let Some(ver) = snap.latest_version.as_deref() else {
             return false;
         };
-        if !self.update.can_auto_install_version(ver) {
+        if !manual_trigger && !self.update.can_auto_install_version(ver) {
             return false;
         }
         self.update.mark_auto_install_launched(ver);
+        self.update.mark_installing();
+        tokio::time::sleep(Duration::from_millis(400)).await;
         match self.update.try_launch_pending_update() {
             Ok(()) => {
-                self.clipboard.detach();
-                self.file_drop.stop();
-                self.app.exit(0);
+                self.exit_for_update();
                 true
             }
             Err(err) => {
                 crate::log::warn(format!("自动更新静默启动失败：{err}"));
+                let mut err_snap = self.update.current();
+                err_snap.status = "error".to_string();
+                err_snap.message = err;
+                self.post_to_web(json!({ "type": "updateState", "update": err_snap }));
                 false
             }
         }
@@ -2577,7 +2594,10 @@ impl AppCore {
                     !st.is_editing_in_web && !st.is_settings_open_in_web && !st.is_modal_dialog_open
                 };
                 if can_try_upd {
-                    self.try_auto_apply_ready_update();
+                    let c_upd = self.clone();
+                    tauri::async_runtime::spawn(async move {
+                        c_upd.try_auto_apply_ready_update(false).await;
+                    });
                 }
             }
             "setColumns" => {
@@ -2714,7 +2734,10 @@ impl AppCore {
                             self.storage.save_json("settings.json", &st.settings);
                         }
                         if val {
-                            self.try_auto_apply_ready_update();
+                            let c_upd = self.clone();
+                            tauri::async_runtime::spawn(async move {
+                                c_upd.try_auto_apply_ready_update(false).await;
+                            });
                         }
                     }
                     "notificationShowDetails" => {
@@ -3553,30 +3576,32 @@ impl AppCore {
                         let c_upd = self.clone();
                         tauri::async_runtime::spawn(async move {
                             c_upd.update.check_and_auto_download(false).await;
-                            c_upd.try_auto_apply_ready_update();
+                            c_upd.try_auto_apply_ready_update(false).await;
                         });
                     }
                 }
             }
             "checkUpdateNow" => {
-                let upd = self.update.clone();
+                let c_upd = self.clone();
                 tauri::async_runtime::spawn(async move {
-                    upd.check_and_auto_download(true).await;
+                    c_upd.update.check_and_auto_download(true).await;
+                    c_upd.try_auto_apply_ready_update(true).await;
                 });
             }
-            "installUpdate" => match self.update.try_launch_pending_update() {
-                Ok(()) => {
-                    self.clipboard.detach();
-                    self.file_drop.stop();
-                    self.app.exit(0);
+            "installUpdate" => {
+                self.update.mark_installing();
+                match self.update.try_launch_pending_update() {
+                    Ok(()) => {
+                        self.exit_for_update();
+                    }
+                    Err(err) => {
+                        let mut snap = self.update.current();
+                        snap.status = "error".to_string();
+                        snap.message = err;
+                        self.post_to_web(json!({ "type": "updateState", "update": snap }));
+                    }
                 }
-                Err(err) => {
-                    let mut snap = self.update.current();
-                    snap.status = "error".to_string();
-                    snap.message = err;
-                    self.post_to_web(json!({ "type": "updateState", "update": snap }));
-                }
-            },
+            }
             "openFeedback" => {
                 self.open_feedback_issues();
             }

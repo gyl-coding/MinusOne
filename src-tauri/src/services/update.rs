@@ -97,7 +97,7 @@ impl UpdateService {
             {
                 let mut st = self.state.lock();
                 st.status = "checking".to_string();
-                st.message = "正在检查更新...".to_string();
+                st.message = "正在检查更新（Gitee 优先）...".to_string();
             }
             self.emit();
         }
@@ -115,59 +115,46 @@ impl UpdateService {
     }
 
     async fn run_check_inner(&self) -> Result<(), String> {
-        let client = reqwest::Client::builder()
+        let gitee_client = reqwest::Client::builder()
             .user_agent("MinusOne-Updater/0.3")
-            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(8))
             .build()
             .map_err(|e| e.to_string())?;
 
-        let (gitee_opt, github_opt) =
-            tokio::join!(probe_gitee(&client), probe_github(&client));
+        let (best_ver, best_ver_str, source_repo, urls) =
+            if let Some((gv, gs, mut gu)) = probe_gitee(&gitee_client).await {
+                push_unique_url(
+                    &mut gu,
+                    format!(
+                        "https://github.com/gyl-coding/MinusOne/releases/download/v{gs}/MinusOne-Setup-v{gs}-win-x64.exe"
+                    ),
+                );
+                (gv, gs, "Gitee".to_string(), gu)
+            } else {
+                {
+                    let mut st = self.state.lock();
+                    st.status = "checking".to_string();
+                    st.message = "Gitee 暂不可用，正在从 GitHub 校验更新...".to_string();
+                }
+                self.emit();
 
-        if gitee_opt.is_none() && github_opt.is_none() {
-            return Err("检查更新失败，请稍后重试".to_string());
-        }
+                let github_client = reqwest::Client::builder()
+                    .user_agent("MinusOne-Updater/0.3")
+                    .connect_timeout(Duration::from_secs(6))
+                    .timeout(Duration::from_secs(10))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+
+                if let Some((hv, hs, hu)) = probe_github(&github_client).await {
+                    (hv, hs, "GitHub".to_string(), hu)
+                } else {
+                    return Err("检查更新失败（Gitee 与 GitHub 均不可达），请稍后重试".to_string());
+                }
+            };
 
         let cur_ver_str = self.state.lock().current_version.clone();
         let cur_tuple = parse_semver(&cur_ver_str).unwrap_or((0, 0, 0));
-
-        let mut best_ver = cur_tuple;
-        let mut best_ver_str = cur_ver_str.clone();
-        let mut source_repo = "Gitee".to_string();
-        let mut urls: Vec<String> = Vec::new();
-
-        match (gitee_opt, github_opt) {
-            (Some((gv, gs, gu)), Some((hv, hs, hu))) => {
-                if hv > gv {
-                    best_ver = hv;
-                    best_ver_str = hs;
-                    source_repo = "GitHub".to_string();
-                    urls.extend(hu);
-                    urls.extend(gu);
-                } else {
-                    best_ver = gv;
-                    best_ver_str = gs;
-                    source_repo = "Gitee".to_string();
-                    urls.extend(gu);
-                    if hv == gv {
-                        urls.extend(hu);
-                    }
-                }
-            }
-            (Some((gv, gs, gu)), None) => {
-                best_ver = gv;
-                best_ver_str = gs;
-                source_repo = "Gitee".to_string();
-                urls = gu;
-            }
-            (None, Some((hv, hs, hu))) => {
-                best_ver = hv;
-                best_ver_str = hs;
-                source_repo = "GitHub".to_string();
-                urls = hu;
-            }
-            (None, None) => {}
-        }
 
         let now_ms = Utc::now().timestamp_millis();
         if best_ver <= cur_tuple {
@@ -175,6 +162,7 @@ impl UpdateService {
             st.status = "idle".to_string();
             st.has_update = false;
             st.latest_version = Some(cur_ver_str);
+            st.source_repo = Some(source_repo);
             st.message = "当前已是最新版本".to_string();
             st.last_checked_unix_ms = now_ms;
             drop(st);
@@ -222,6 +210,17 @@ impl UpdateService {
             .map_err(|e| e.to_string())?;
 
         for url in urls {
+            let active_source = if url.contains("github.com") {
+                "GitHub"
+            } else {
+                "Gitee"
+            };
+            {
+                let mut st = self.state.lock();
+                st.source_repo = Some(active_source.to_string());
+            }
+            self.emit();
+
             if self
                 .try_download_from(&dl_client, &url, &target_exe, &best_ver_str)
                 .await
@@ -302,6 +301,10 @@ impl UpdateService {
         let _ = file.flush().await;
         drop(file);
 
+        if total > 0 && received != total {
+            let _ = fs::remove_file(&part);
+            return false;
+        }
         if !is_valid_downloaded_exe(&part) {
             let _ = fs::remove_file(&part);
             return false;
@@ -343,6 +346,21 @@ impl UpdateService {
             .save_json("Updates/auto_install_guard.json", &payload);
     }
 
+    pub fn mark_installing(&self) {
+        let mut st = self.state.lock();
+        let ver_txt = st
+            .latest_version
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .map(|v| format!("v{v}"))
+            .unwrap_or_else(|| "新版本".to_string());
+        st.status = "installing".to_string();
+        st.progress_percent = 100;
+        st.message = format!("正在自动安装 {ver_txt} 并重启...");
+        drop(st);
+        self.emit();
+    }
+
     pub fn try_launch_pending_update(&self) -> Result<(), String> {
         let Some(exe) = self.ready_exe_path.lock().clone() else {
             return Err("尚未准备好更新安装包".to_string());
@@ -357,10 +375,18 @@ impl UpdateService {
             .to_string();
         let temp_dir = std::env::temp_dir();
 
-        Command::new(&exe)
+        let launch_exe = exe
+            .file_name()
+            .map(|name| temp_dir.join(name))
+            .filter(|staged| {
+                fs::copy(&exe, staged).is_ok() && is_valid_downloaded_exe(staged)
+            })
+            .unwrap_or(exe);
+
+        Command::new(&launch_exe)
             .arg("--silent")
             .arg(format!("--dir={install_dir}"))
-            .current_dir(temp_dir)
+            .current_dir(&temp_dir)
             .spawn()
             .map_err(|e| format!("启动更新程序失败：{e}"))?;
         Ok(())
@@ -406,37 +432,81 @@ fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
     ))
 }
 
+fn parse_semver_strict_line(raw: &str) -> Option<(u32, u32, u32)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^v?(\d+)\.(\d+)\.(\d+)$").unwrap());
+    let cleaned = raw.trim().trim_start_matches('\u{feff}').trim();
+    let cap = re.captures(cleaned)?;
+    Some((
+        cap.get(1)?.as_str().parse().ok()?,
+        cap.get(2)?.as_str().parse().ok()?,
+        cap.get(3)?.as_str().parse().ok()?,
+    ))
+}
+
+fn parse_github_release_location(loc: &str) -> Option<(u32, u32, u32)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"/releases/tag/v?(\d+)\.(\d+)\.(\d+)").unwrap());
+    let cap = re.captures(loc)?;
+    Some((
+        cap.get(1)?.as_str().parse().ok()?,
+        cap.get(2)?.as_str().parse().ok()?,
+        cap.get(3)?.as_str().parse().ok()?,
+    ))
+}
+
+fn push_unique_url(urls: &mut Vec<String>, url: String) {
+    if !urls.iter().any(|u| u == &url) {
+        urls.push(url);
+    }
+}
+
+fn append_gitee_download_urls(urls: &mut Vec<String>, ver_str: &str) {
+    push_unique_url(
+        urls,
+        format!(
+            "https://gitee.com/gyl_coding/minus-one/releases/download/v{ver_str}/MinusOne-Setup-v{ver_str}-win-x64.exe"
+        ),
+    );
+    push_unique_url(
+        urls,
+        format!(
+            "https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-v{ver_str}-win-x64.exe"
+        ),
+    );
+    push_unique_url(
+        urls,
+        "https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe"
+            .to_string(),
+    );
+}
+
 async fn probe_gitee(client: &reqwest::Client) -> Option<((u32, u32, u32), String, Vec<String>)> {
     if let Ok(resp) = client
         .get("https://gitee.com/api/v5/repos/gyl_coding/minus-one/releases/latest")
         .send()
         .await
     {
-        if let Ok(json) = resp.json::<Value>().await {
-            if let Some(tag) = json.get("tag_name").and_then(Value::as_str) {
-                if let Some(ver) = parse_semver(tag) {
-                    let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
-                    let mut urls = Vec::new();
-                    if let Some(assets) = json.get("assets").and_then(Value::as_array) {
-                        for a in assets {
-                            if let Some(u) = a.get("browser_download_url").and_then(Value::as_str) {
-                                if u.to_ascii_lowercase().ends_with(".exe") {
-                                    urls.push(u.to_string());
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<Value>().await {
+                if let Some(tag) = json.get("tag_name").and_then(Value::as_str) {
+                    if let Some(ver) = parse_semver_strict_line(tag) {
+                        let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
+                        let mut urls = Vec::new();
+                        if let Some(assets) = json.get("assets").and_then(Value::as_array) {
+                            for a in assets {
+                                if let Some(u) =
+                                    a.get("browser_download_url").and_then(Value::as_str)
+                                {
+                                    if u.to_ascii_lowercase().ends_with(".exe") {
+                                        push_unique_url(&mut urls, u.to_string());
+                                    }
                                 }
                             }
                         }
+                        append_gitee_download_urls(&mut urls, &ver_str);
+                        return Some((ver, ver_str, urls));
                     }
-                    urls.push(format!(
-                        "https://gitee.com/gyl_coding/minus-one/releases/download/v{ver_str}/MinusOne-Setup-v{ver_str}-win-x64.exe"
-                    ));
-                    urls.push(format!(
-                        "https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-v{ver_str}-win-x64.exe"
-                    ));
-                    urls.push(
-                        "https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe"
-                            .to_string(),
-                    );
-                    return Some((ver, ver_str, urls));
                 }
             }
         }
@@ -447,18 +517,17 @@ async fn probe_gitee(client: &reqwest::Client) -> Option<((u32, u32, u32), Strin
         .send()
         .await
     {
-        if let Ok(txt) = resp.text().await {
-            if let Some(first) = txt.lines().next() {
-                if let Some(ver) = parse_semver(first) {
-                    let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
-                    let urls = vec![
-                        format!(
-                            "https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-v{ver_str}-win-x64.exe"
-                        ),
-                        "https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe"
-                            .to_string(),
-                    ];
-                    return Some((ver, ver_str, urls));
+        if resp.status().is_success() {
+            if let Ok(txt) = resp.text().await {
+                if txt.len() < 256 {
+                    if let Some(first) = txt.lines().next() {
+                        if let Some(ver) = parse_semver_strict_line(first) {
+                            let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
+                            let mut urls = Vec::new();
+                            append_gitee_download_urls(&mut urls, &ver_str);
+                            return Some((ver, ver_str, urls));
+                        }
+                    }
                 }
             }
         }
@@ -472,24 +541,31 @@ async fn probe_github(client: &reqwest::Client) -> Option<((u32, u32, u32), Stri
         .send()
         .await
     {
-        if let Ok(json) = resp.json::<Value>().await {
-            if let Some(tag) = json.get("tag_name").and_then(Value::as_str) {
-                if let Some(ver) = parse_semver(tag) {
-                    let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
-                    let mut urls = Vec::new();
-                    if let Some(assets) = json.get("assets").and_then(Value::as_array) {
-                        for a in assets {
-                            if let Some(u) = a.get("browser_download_url").and_then(Value::as_str) {
-                                if u.to_ascii_lowercase().ends_with(".exe") {
-                                    urls.push(u.to_string());
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<Value>().await {
+                if let Some(tag) = json.get("tag_name").and_then(Value::as_str) {
+                    if let Some(ver) = parse_semver_strict_line(tag) {
+                        let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
+                        let mut urls = Vec::new();
+                        if let Some(assets) = json.get("assets").and_then(Value::as_array) {
+                            for a in assets {
+                                if let Some(u) =
+                                    a.get("browser_download_url").and_then(Value::as_str)
+                                {
+                                    if u.to_ascii_lowercase().ends_with(".exe") {
+                                        push_unique_url(&mut urls, u.to_string());
+                                    }
                                 }
                             }
                         }
+                        push_unique_url(
+                            &mut urls,
+                            format!(
+                                "https://github.com/gyl-coding/MinusOne/releases/download/v{ver_str}/MinusOne-Setup-v{ver_str}-win-x64.exe"
+                            ),
+                        );
+                        return Some((ver, ver_str, urls));
                     }
-                    urls.push(format!(
-                        "https://github.com/gyl-coding/MinusOne/releases/download/v{ver_str}/MinusOne-Setup-v{ver_str}-win-x64.exe"
-                    ));
-                    return Some((ver, ver_str, urls));
                 }
             }
         }
@@ -498,19 +574,67 @@ async fn probe_github(client: &reqwest::Client) -> Option<((u32, u32, u32), Stri
     let no_redir = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("MinusOne-Updater/0.3")
-        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(8))
         .build()
         .ok()?;
-    let resp = no_redir
-        .head("https://github.com/gyl-coding/MinusOne/releases/latest")
-        .send()
-        .await
-        .ok()?;
-    let loc = resp.headers().get("location")?.to_str().ok()?;
-    let ver = parse_semver(loc)?;
+    let latest_url = "https://github.com/gyl-coding/MinusOne/releases/latest";
+    let loc = match no_redir.head(latest_url).send().await {
+        Ok(r) => r
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        Err(_) => None,
+    };
+    let loc = match loc {
+        Some(l) => l,
+        None => no_redir
+            .get(latest_url)
+            .send()
+            .await
+            .ok()?
+            .headers()
+            .get("location")?
+            .to_str()
+            .ok()?
+            .to_string(),
+    };
+    let ver = parse_github_release_location(&loc)?;
     let ver_str = format!("{}.{}.{}", ver.0, ver.1, ver.2);
     let urls = vec![format!(
         "https://github.com/gyl-coding/MinusOne/releases/download/v{ver_str}/MinusOne-Setup-v{ver_str}-win-x64.exe"
     )];
     Some((ver, ver_str, urls))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_semver_line_handles_bom_and_rejects_html() {
+        assert_eq!(parse_semver_strict_line("v0.3.7"), Some((0, 3, 7)));
+        assert_eq!(parse_semver_strict_line("0.3.8"), Some((0, 3, 8)));
+        assert_eq!(parse_semver_strict_line("\u{feff}v0.3.7\r\n"), Some((0, 3, 7)));
+        assert_eq!(
+            parse_semver_strict_line("<html><center>nginx/1.24.0</center></html>"),
+            None
+        );
+        assert_eq!(parse_semver_strict_line("Updated: 2026-12-17"), None);
+    }
+
+    #[test]
+    fn github_release_location_extracts_tag_only() {
+        assert_eq!(
+            parse_github_release_location(
+                "https://github.com/gyl-coding/MinusOne/releases/tag/v0.3.8"
+            ),
+            Some((0, 3, 8))
+        );
+        assert_eq!(
+            parse_github_release_location("https://github.com/login?return_to=1.2.3"),
+            None
+        );
+    }
 }

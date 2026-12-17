@@ -2461,6 +2461,8 @@ function computeLayout(widgets, cols) {
   const occ = new Set();
   const placements = [];
   let maxHalfRow = 0;
+  let maxVisualBottom = 0;
+  const vGap = state.editing ? EDIT_ROW_VGAP : GAP;
 
   const isFree = (col, hr, cw, hrSpan) => {
     for (let r = hr; r < hr + hrSpan; r++)
@@ -2475,13 +2477,11 @@ function computeLayout(widgets, cols) {
     const cardHeight = baseHrSpan * HALF_ROW + (baseHrSpan - 1) * GAP;
     const isExpanded = Boolean(state.editing && unit.stackId && expandedStackId === unit.stackId && unit.members.length >= 2);
     const headH = 34;
-    const innerGap = 12;
-    const padB = 12;
     const zoneHeight = isExpanded
-      ? (headH + unit.members.length * cardHeight + (unit.members.length - 1) * innerGap + padB)
+      ? (headH + unit.members.length * cardHeight + (unit.members.length - 1) * EXPANDED_STACK_ITEM_GAP + EXPANDED_STACK_PAD_B)
       : cardHeight;
     const hrSpan = isExpanded
-      ? Math.max(baseHrSpan, Math.ceil((zoneHeight + GAP) / (HALF_ROW + GAP)))
+      ? Math.max(baseHrSpan, Math.ceil((zoneHeight + vGap) / (HALF_ROW + vGap)))
       : baseHrSpan;
 
     let col = 0, hr = 0, found = false;
@@ -2495,9 +2495,15 @@ function computeLayout(widgets, cols) {
         occ.add(`${c},${r}`);
 
     const left = col * (UNIT + GAP);
-    const top = hr * (HALF_ROW + GAP);
+    const top = hr * (HALF_ROW + vGap);
     const width = cw * UNIT + (cw - 1) * GAP;
     const height = isExpanded ? zoneHeight : cardHeight;
+    const visualBottom = isExpanded
+      ? (top + zoneHeight + 4)
+      : (state.editing && (!unit.stackId || unit.members.length < 2)
+        ? (top + cardHeight + 26)
+        : (top + cardHeight + (unit.stackId && unit.members.length >= 2 ? 10 : 0)));
+    maxVisualBottom = Math.max(maxVisualBottom, visualBottom);
     placements.push({
       inst: unit.activeInst,
       members: unit.members,
@@ -2518,8 +2524,67 @@ function computeLayout(widgets, cols) {
     maxHalfRow = Math.max(maxHalfRow, hr + hrSpan);
   }
 
-  const contentH = maxHalfRow === 0 ? UNIT : maxHalfRow * HALF_ROW + (maxHalfRow - 1) * GAP;
+  const baseContentH = maxHalfRow === 0 ? UNIT : maxHalfRow * HALF_ROW + (maxHalfRow - 1) * vGap;
+  const contentH = maxHalfRow === 0 ? UNIT : Math.max(baseContentH, maxVisualBottom);
   return { placements, contentH, maxHalfRow };
+}
+
+const EDIT_ROW_VGAP = 32;
+const EXPANDED_STACK_ITEM_GAP = 36;
+const EXPANDED_STACK_PAD_B = 34;
+const editCaptions = new Map();
+
+function resolvePluginMetaForInstance(inst) {
+  const tid = normalizeWidgetTypeId(inst?.typeId);
+  const p = state.plugins.find(x => normalizeWidgetTypeId(x.id) === tid);
+  return {
+    name: String(p?.name || tid || "").trim(),
+    author: String(p?.author || "").trim(),
+    homepage: String(p?.homepage || "").trim(),
+    avatar: String(p?.avatar || "").trim()
+  };
+}
+
+function syncEditCaptionForWidget(inst, left, top, width, isDragging, activeCaptionIds) {
+  const meta = resolvePluginMetaForInstance(inst);
+  if (!meta.name && !meta.author) return;
+  activeCaptionIds.add(inst.id);
+
+  let capEl = editCaptions.get(inst.id);
+  const sig = `${meta.name}|${meta.author}|${meta.homepage}|${meta.avatar}`;
+  if (!capEl) {
+    capEl = document.createElement("div");
+    capEl.className = "w-edit-caption";
+    capEl.dataset.for = inst.id;
+    gridWrap.appendChild(capEl);
+    editCaptions.set(inst.id, capEl);
+  }
+  if (capEl.dataset.sig !== sig) {
+    capEl.dataset.sig = sig;
+    capEl.innerHTML = "";
+    if (meta.name) {
+      const nameEl = document.createElement("span");
+      nameEl.className = "w-edit-cap-name";
+      nameEl.textContent = meta.name;
+      capEl.appendChild(nameEl);
+    }
+    if (meta.name && meta.author) {
+      const sepEl = document.createElement("span");
+      sepEl.className = "w-edit-cap-sep";
+      sepEl.setAttribute("aria-hidden", "true");
+      sepEl.textContent = "·";
+      capEl.appendChild(sepEl);
+    }
+    if (meta.author) {
+      capEl.appendChild(createAuthorBadgeEl(meta, true));
+    }
+  }
+  capEl.classList.toggle("is-dragging-hide", !!isDragging);
+  if (!isDragging) {
+    capEl.style.left = `${left}px`;
+    capEl.style.top = `${top}px`;
+    capEl.style.width = `${width}px`;
+  }
 }
 
 const stackDeckMaskCache = new Map();
@@ -2603,6 +2668,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
   const topOffset = getNotificationTopOffset();
   const activeDeckIds = new Set();
   const activeZoneIds = new Set();
+  const activeCaptionIds = new Set();
 
   for (const p of placements) {
     const effTop = p.top + topOffset;
@@ -2615,7 +2681,11 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
       el.dataset.size = p.inst.size;
       el.classList.remove("is-in-stack", "is-stack-hidden", "is-stack-expanded-item");
       el.classList.toggle("bottom-row", isBottom);
-      if (p.inst.id === skipInstanceId) continue;
+      const isDraggingThis = p.inst.id === skipInstanceId;
+      if (state.editing) {
+        syncEditCaptionForWidget(p.inst, p.left, effTop + p.cardHeight + 4, p.width, isDraggingThis, activeCaptionIds);
+      }
+      if (isDraggingThis) continue;
       el.style.left = `${p.left}px`;
       el.style.top = `${effTop}px`;
       el.style.width = `${p.width}px`;
@@ -2644,8 +2714,12 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
         el.classList.add("is-stack-expanded-item");
         el.classList.toggle("bottom-row", isBottom && idx === p.members.length - 1);
 
-        if (m.id === skipInstanceId) return;
-        const mTop = effTop + 34 + idx * (p.cardHeight + 12);
+        const mTop = effTop + 34 + idx * (p.cardHeight + EXPANDED_STACK_ITEM_GAP);
+        const isDraggingThis = m.id === skipInstanceId;
+        if (state.editing) {
+          syncEditCaptionForWidget(m, p.left, mTop + p.cardHeight + 4, p.width, isDraggingThis, activeCaptionIds);
+        }
+        if (isDraggingThis) return;
         el.style.left = `${p.left}px`;
         el.style.top = `${mTop}px`;
         el.style.width = `${p.width}px`;
@@ -2762,6 +2836,12 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
     if (!activeZoneIds.has(sid)) {
       zEl.remove();
       stackZones.delete(sid);
+    }
+  }
+  for (const [cid, capEl] of [...editCaptions.entries()]) {
+    if (!activeCaptionIds.has(cid)) {
+      capEl.remove();
+      editCaptions.delete(cid);
     }
   }
 
@@ -2980,6 +3060,7 @@ window.addEventListener("pointermove", e => {
     if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
     dragState.active = true;
     dragState.el.classList.add("dragging-card");
+    editCaptions.get(dragState.inst.id)?.classList.add("is-dragging-hide");
     if (!dragState.isExpandedItem && dragState.stackId) {
       const pair = stackDecks.get(dragState.stackId);
       if (pair) {
@@ -3016,7 +3097,7 @@ window.addEventListener("pointermove", e => {
       let targetIdx = curIdx;
       let bestDy = Infinity;
       for (let i = 0; i < members.length; i++) {
-        const slotCenterY = p.top + topOffset + 34 + i * (p.cardHeight + 12) + p.cardHeight / 2;
+        const slotCenterY = p.top + topOffset + 34 + i * (p.cardHeight + EXPANDED_STACK_ITEM_GAP) + p.cardHeight / 2;
         const d = Math.abs(cy - slotCenterY);
         if (d < bestDy) { bestDy = d; targetIdx = i; }
       }
@@ -3493,6 +3574,144 @@ async function mountPreviewPluginCard(stageEl, inst, pluginDesc, scale, gen) {
   }
 }
 
+const resolvedAuthorAvatarCache = new Map();
+const giteeAvatarPromiseCache = new Map();
+
+function resolveGiteeUserAvatarAsync(giteeUser) {
+  const key = String(giteeUser || "").trim().toLowerCase();
+  if (!key) return Promise.resolve("");
+  if (giteeAvatarPromiseCache.has(key)) return giteeAvatarPromiseCache.get(key);
+  const p = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const resp = await fetch(`https://gitee.com/api/v5/users/${encodeURIComponent(giteeUser)}`, {
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!resp.ok) return "";
+      const data = await resp.json();
+      const url = String(data?.avatar_url || "").trim();
+      return /^https?:\/\//i.test(url) ? url : "";
+    } catch {
+      return "";
+    }
+  })();
+  giteeAvatarPromiseCache.set(key, p);
+  return p;
+}
+
+function buildAuthorAvatarCandidates(def) {
+  const list = [];
+  const push = url => {
+    if (url && /^https?:\/\//i.test(url) && !list.includes(url)) list.push(url);
+  };
+  const cacheKey = `${def.avatar || ""}|${def.homepage || ""}`;
+  const cached = resolvedAuthorAvatarCache.get(cacheKey);
+  if (cached) push(cached);
+
+  if (def.avatar) push(def.avatar);
+
+  const hp = String(def.homepage || "").trim();
+  if (/^https?:\/\//i.test(hp)) {
+    const ghProfile = hp.match(/^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9-]+)(?:\/|$|\?|#)/i);
+    const ghPages = hp.match(/^https?:\/\/([A-Za-z0-9-]+)\.github\.io(?:\/|$|\?|#)/i);
+    const ghUser = ghProfile?.[1] || ghPages?.[1] || "";
+    if (ghUser) {
+      push(`https://github.com/${ghUser}.png?size=64`);
+    }
+    try {
+      const u = new URL(hp);
+      const dirPath = u.pathname.endsWith("/")
+        ? u.pathname
+        : u.pathname.replace(/[^/]*$/, "");
+      const baseDir = `${u.origin}${dirPath}`;
+      push(`${baseDir}favicon.png`);
+      push(`${baseDir}favicon.ico`);
+      push(`${u.origin}/favicon.png`);
+      push(`${u.origin}/favicon.ico`);
+      push(`${u.origin}/apple-touch-icon.png`);
+    } catch {}
+  }
+  return { cacheKey, urls: list };
+}
+
+function createAuthorBadgeEl(def, compact = false) {
+  const hasValidHomepage = /^https?:\/\//i.test(def.homepage || "");
+  const authorEl = document.createElement(hasValidHomepage ? "button" : "span");
+  authorEl.className = "lib-group-author"
+    + (hasValidHomepage ? " is-link" : "")
+    + (compact ? " is-compact" : "");
+  if (hasValidHomepage) {
+    authorEl.type = "button";
+    authorEl.title = "访问作者";
+  }
+
+  const avatarBox = document.createElement("span");
+  avatarBox.className = "lib-author-avatar";
+  avatarBox.textContent = def.author.slice(0, 1).toUpperCase();
+  const { cacheKey, urls: avatarCandidates } = buildAuthorAvatarCandidates(def);
+  const hpStr = String(def.homepage || "").trim();
+  const giteeMatch = !def.avatar && hpStr.match(/^https?:\/\/(?:www\.)?gitee\.com\/([A-Za-z0-9_-]+)(?:\/|$|\?|#)/i);
+  const attachImgWithCandidates = urls => {
+    if (!urls.length) return;
+    const img = document.createElement("img");
+    img.className = "lib-author-avatar-img";
+    img.alt = "";
+    img.decoding = "async";
+    let candIdx = 0;
+    img.addEventListener("load", () => {
+      img.classList.add("is-loaded");
+      resolvedAuthorAvatarCache.set(cacheKey, img.currentSrc || urls[candIdx]);
+    });
+    img.addEventListener("error", () => {
+      candIdx += 1;
+      if (candIdx < urls.length) {
+        img.src = urls[candIdx];
+      } else {
+        img.remove();
+      }
+    });
+    img.src = urls[0];
+    avatarBox.appendChild(img);
+  };
+  if (giteeMatch?.[1] && !resolvedAuthorAvatarCache.has(cacheKey)) {
+    resolveGiteeUserAvatarAsync(giteeMatch[1]).then(gUrl => {
+      if (!avatarBox.isConnected) return;
+      const merged = gUrl ? [gUrl, ...avatarCandidates.filter(u => u !== gUrl)] : avatarCandidates;
+      attachImgWithCandidates(merged);
+    });
+  } else {
+    attachImgWithCandidates(avatarCandidates);
+  }
+  authorEl.appendChild(avatarBox);
+
+  const dotEl = document.createElement("span");
+  dotEl.className = "lib-author-dot";
+  dotEl.setAttribute("aria-hidden", "true");
+  dotEl.textContent = "·";
+  authorEl.appendChild(dotEl);
+
+  const authorTxt = document.createElement("span");
+  authorTxt.className = "lib-author-name";
+  authorTxt.textContent = def.author;
+  authorEl.appendChild(authorTxt);
+
+  if (hasValidHomepage) {
+    authorEl.insertAdjacentHTML(
+      "beforeend",
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7"/><path d="M8 7h9v9"/></svg>'
+    );
+    authorEl.addEventListener("pointerdown", e => e.stopPropagation());
+    authorEl.addEventListener("click", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      postHost({ type: "launch", target: def.homepage });
+    });
+  }
+  return authorEl;
+}
+
 function renderLibrary() {
   disposeLibraryPreviews();
   const gen = ++libRenderGen;
@@ -3508,6 +3727,9 @@ function renderLibrary() {
       typeId: p.id,
       name: p.name,
       desc: p.description,
+      author: String(p.author || "").trim(),
+      homepage: String(p.homepage || "").trim(),
+      avatar: String(p.avatar || "").trim(),
       defaultSize: p.defaultSize || "Small",
       createdUnixMs: p.createdUnixMs || FALLBACK_PLUGIN_DEV_TS[p.id] || (1800000000000 + idx),
       isPlugin: true,
@@ -3574,14 +3796,21 @@ function renderLibrary() {
 
     const title = document.createElement("div");
     title.className = "lib-group-title";
+    const titleMain = document.createElement("div");
+    titleMain.className = "lib-group-title-main";
     const titleTxt = document.createElement("span");
     titleTxt.textContent = def.name;
-    title.appendChild(titleTxt);
+    titleMain.appendChild(titleTxt);
     if (def.isProOnly) {
       const badge = document.createElement("i");
       badge.className = "pro-tag";
       badge.textContent = "PRO";
-      title.appendChild(badge);
+      titleMain.appendChild(badge);
+    }
+    title.appendChild(titleMain);
+
+    if (def.author) {
+      title.appendChild(createAuthorBadgeEl(def, false));
     }
     group.appendChild(title);
 
@@ -4256,7 +4485,12 @@ function syncUpdateControls() {
   box.dataset.status = st;
 
   if (st === "checking") {
-    msgEl.textContent = u.message || "正在从 Gitee 与 GitHub 检查更新...";
+    msgEl.textContent = u.message || "正在检查更新（Gitee 优先）...";
+    actBtn.classList.add("is-hidden");
+    actBtn.classList.remove("primary");
+  } else if (st === "installing") {
+    const verTxt = u.latestVersion ? `v${u.latestVersion}` : "新版本";
+    msgEl.textContent = u.message || `正在自动安装 ${verTxt} 并重启...`;
     actBtn.classList.add("is-hidden");
     actBtn.classList.remove("primary");
   } else if (st === "downloading") {
