@@ -1,0 +1,15 @@
+{
+  "id": "plugin.calculator",
+  "name": "计算器",
+  "description": "轻量桌面计算器，支持四则运算、括号、百分号、键盘输入与历史记录，纯本地零联网",
+  "version": "1.0.0",
+  "author": "sk",
+  "contact": "https://gitee.com/yuanlinyan/minus-one/issues",
+  "repository": "https://gitee.com/yuanlinyan/minus-one",
+  "homepage": "https://gitee.com/yuanlinyan",
+  "avatar": "https://foruda.gitee.com/avatar/1761026813449644236/2097216_gls666_1761026813.png",
+  "defaultSize": "Small",
+  "isProOnly": false,
+  "createdAt": "2026-12-16T11:05:00+08:00",
+  "webEntry": "widget.js"
+}

@@ -89,10 +89,13 @@ export function mount(el, ctx) {
     subEl.textContent = configuring ? "点击格子右上角「选择」换图" : "";
 
     if (sz === "Slim") {
-      const firstPhoto = photos.find(Boolean) || "";
-      const fallback = FALLBACK_GRADIENTS[0];
-      const thumbStyle = firstPhoto
-        ? `background-image:url('${esc(firstPhoto)}')`
+      const validPhotos = photos.filter(Boolean);
+      const pickPhoto = validPhotos.length
+        ? validPhotos[((cfg.offset % validPhotos.length) + validPhotos.length) % validPhotos.length]
+        : "";
+      const fallback = FALLBACK_GRADIENTS[((cfg.offset % FALLBACK_GRADIENTS.length) + FALLBACK_GRADIENTS.length) % FALLBACK_GRADIENTS.length];
+      const thumbStyle = pickPhoto
+        ? `background-image:url('${esc(pickPhoto)}')`
         : `background-image:${fallback.bg}`;
       gridEl.innerHTML = `<div class="ph-slim-thumb" style="${thumbStyle}"></div>`;
       return;
@@ -165,6 +168,18 @@ export function mount(el, ctx) {
       const slotIdx = Number(pickBtn.dataset.pickSlot);
       if (!Number.isNaN(slotIdx) && slotIdx >= 0) {
         ctx.pickPhotoFiles?.(false, slotIdx);
+      }
+      return;
+    }
+
+    const slimThumb = e.target.closest(".ph-slim-thumb");
+    if (slimThumb && !configuring) {
+      e.stopPropagation();
+      const photos = ctx.getPhotos() || [];
+      if (photos.filter(Boolean).length > 1) {
+        cfg.offset = (cfg.offset || 0) + 1;
+        persist();
+        render();
       }
       return;
     }

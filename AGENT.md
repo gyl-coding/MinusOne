@@ -124,13 +124,14 @@
 1. **先 Fork 仓库**：开发者请先在 GitHub（`https://github.com/gyl-coding/MinusOne`）或 Gitee（`https://gitee.com/gyl_coding/minus-one`）**Fork** 本仓库到个人账号下，严禁直接向主分支强推。
 2. **独立分支开发**：基于最新 `main` 分支创建特性分支（推荐命名：`feat/plugin-<插件英文名>`，如 `feat/plugin-pomodoro`），仅在 `plugins\<Name>Plugin\` 目录下新增或修改本插件文件；非必要不得改动宿主 C# 与主界面核心代码（若确需扩展宿主 `ctx` 桥接接口，请先提 Issue 沟通）。
 3. **提交 Pull Request（PR）请求合并**：完成自测（见 §4.10）后向主仓库 `main` 发起 Pull Request，按要求附上插件介绍与演示图/视频，经维护者完成安全、体积、性能及视觉审核后合并入库并随下一小版本发布。
+4. **贡献授权声明（CLA）**：向本仓库提交 Pull Request 即表示贡献者确认该贡献系本人原创或拥有合法授权，并授予项目维护者按本仓库 [LICENSE](LICENSE)（PolyForm Noncommercial License 1.0.0）及官方发行版（含 Microsoft Store 版本与商业授权版本）永久、免费集成与分发的许可；项目将永久保留贡献者在组件库与卡片上的作者署名及主页链接。
 
 ### 4.3 插件介绍、作者联系信息与视觉演示（必填）
 每个插件在提交 PR 时（并同步写入 `plugins\<Name>Plugin\README.md` 与 `plugin.json`），**必须完整提供插件介绍、作者联系与主页信息，以及真实运行截图或演示视频（图 / 视频二选一必须提供，缺项不予合并）**：
 - **文字介绍（必填）**：插件名称与 `id`、核心功能与适用场景、交互操作说明、是否联网及数据来源、可配置项说明。
 - **作者三要素（必填，缺一不可，缺失将在日志产生清单告警且 PR 不予合并）**：
   - **作者名（`author`，必填）**：开发者署名，将在宿主「组件库」对应插件卡片右上角公开展示；
-  - **作者主页（`homepage`，必填）**：作者的 GitHub / Gitee 个人主页或个人博客/网站地址（仅允许 `https://` 或 `http://`），用户在「组件库」点击 `头像 · 作者名 ↗` 即可直接跳转访问；宿主会自动从 `homepage` 解析作者头像（优先 GitHub / `*.github.io` 头像，自动回退博客网站 `favicon` 图标，也支持在 `plugin.json` 中额外填写可选的 `"avatar": "https://..."`）；
+  - **作者主页（`homepage`，必填）**：作者的 GitHub / Gitee 个人主页或个人博客/网站地址（仅允许 `https://` 或 `http://`），用户在「组件库」点击 `头像 · 作者名 ↗` 即可直接跳转访问；宿主会自动从 `homepage` 解析作者头像（优先 GitHub / `*.github.io` 头像，自动回退博客网站 `favicon` 图标，也支持在 `plugin.json` 中额外填写可选的 `"avatar": "https://..."`）；同时，所有已合入插件作者的缺省头像（`64×64` PNG）会统一打包在 `webui/assets/avatars/<author>.png` 并随 `MinusOne.exe` 内嵌分发，联网可达时自动无缝刷新为实时远程头像，离线或外网受限时默认展示内嵌缺省头像；
   - **联系方式（`contact`，必填）**：存放在仓库关联插件的 `plugin.json` 中（开发者邮箱、Issues 或公开可触达渠道，便于宿主升级兼容或反馈 Bug 时第一时间协同联系；**前端界面暂不做展示，宿主亦不会下发至 WebUI**，请填写公开渠道，勿填敏感私人隐私）；
   - **插件仓库（`repository`，推荐）**：该插件对应的 Fork 仓库或独立源码维护仓库地址。
 - **视觉演示（图 / 视频二选一必选）**：
@@ -219,6 +220,14 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 5. **文档组件清单与作者元数据核验**：
    - 确认 `plugin.json` 已完整填写必填的 **`author`（作者名）、`homepage`（作者主页）、`contact`（联系方式，仓库关联留档、界面不展示）**，在「组件库」右上角可正常看到作者署名并点击跳转主页，且 `cargo test` 内置插件清单校验单测全部通过；
    - 确认已在 `README.md` 下方的 `## 目前开放的组件与功能一览` 表格中补充新组件说明并更新开放组件总数（同时同步 `AGENT.md` §6 `plugins\` 目录结构）。
+
+### 4.11 原生桥接扩展与全局快捷键规范
+1. **纯 Web 优先，严控原生宿主扩展**：纯前端可实现的小组件（如计算器、便签、倒计时、公开 HTTPS 数据卡片）必须 100% 保持在 `plugins\<Name>Plugin\` 内独立实现，不得修改 `src-tauri\`；仅当 WebView2 沙箱确实无法完成系统级图形或设备交互（如 GDI 抓屏/屏幕取色 `ctx.capture`）时，才允许在 `src-tauri\src\services\` 新增零驱动、零 UAC、零全局钩子的受控服务并通过 `ctx` 最小接口暴露。
+2. **全局快捷键强制合规**：
+   - **严禁使用 `WH_KEYBOARD_LL` / `SetWindowsHookExW` 全局低级键盘钩子**，也禁止使用 `PeekMessageW + sleep` 忙轮询线程；必须仅使用标准 Win32 `RegisterHotKey` + 阻塞式 `GetMessageW`（0% 空闲 CPU，退出时通过 `PostThreadMessageW(WM_QUIT)` 立即结束）。
+   - **默认快捷键必须包含修饰键组合**（如 `Alt+Shift+1~5`），**严禁默认绑定无修饰键的 `F1~F12` 或单键**，以免劫持资源管理器重命名（`F2`）、浏览器刷新（`F5`）等系统与其他软件常用热键。
+   - **按需注册与卸载注销**：仅当插件已被添加到面板时才注册快捷键；用户从面板移除该插件最后一个实例后必须立即注销快捷键并退出监听线程（遵守「未放置 = 0 后台占用」）。
+   - **禁止流水账告警日志**：常规快捷键注册、触发或会话正常结束严禁调用 `crate::log::warn` 落盘，仅在真正注册失败或 Win32 异常时记录日志。
 
 ---
 
@@ -312,11 +321,14 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 │   ├── pack.ps1                          # 一键编译与打包
 │   ├── publish-release.ps1               # 双仓代码与发行版同步发布
 │   └── sign-license.ps1                  # 激活码签发（私钥不入库）
-├── plugins\                              # 全部 14 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
+├── plugins\                              # 全部 17 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
 │   ├── BatteryPlugin\                    # 电量（本机电源 + 蓝牙外设）
+│   ├── CalculatorPlugin\                 # 计算器（递归下降解析，零 eval）
+│   ├── CapturePlugin\                    # 截图工具（全屏/选区/自动滚动无缝拼接长图/标注/固定到桌面贴图/本地 GIF 录屏）
 │   ├── CalendarPlugin\                   # 日历（农历/节气/休班/.ics 订阅）
 │   ├── ClipboardPlugin\                  # 剪贴板历史
 │   ├── ClockPlugin\                      # 时钟（数字/表盘/世界时钟/秒表）
+│   ├── ColorPickerPlugin\                # 屏幕取色（放大镜预览 + HEX/RGB 复制）
 │   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）
 │   ├── FocusPlugin\                      # 专注计时（番茄钟 + 到期通知）
 │   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话 + 同步歌词）
@@ -345,7 +357,9 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
         ├── edge_trigger.rs               # 原生 Win32 分层右侧贴边触发条（零全局钩子、零额外 WebView2）
         ├── notification.rs               # 原生 Win32 分层毛玻璃横幅通知栈
         ├── sidebar.rs                    # 侧边栏状态机（防闪烁预唤醒抬升）与 49 类 WebUI 消息路由
-        └── services\                     # 系统遥测、快捷控制、SMTC 媒体、蓝牙/罗技电量、剪贴板、局域网快传、天气、自动更新等
+        ├── services\                     # 系统遥测、快捷控制、SMTC 媒体、蓝牙/罗技电量、剪贴板、局域网快传、天气、自动更新等
+        │   └── capture.rs                # 截图原生服务：GDI 抓屏/选区/滚动拼接/固定贴图/取色/水印/GIF 录屏/快捷键
+
 ```
 
 ---

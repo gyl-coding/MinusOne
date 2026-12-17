@@ -148,6 +148,9 @@ fn known_plugin_dev_timestamp(id: &str) -> Option<i64> {
         "plugin.music" => Some(1765101799000),
         "plugin.clipboard" => Some(1796865300000),
         "plugin.filedrop" => Some(1796900000000),
+        "plugin.capture" => Some(1797390000000),
+        "plugin.calculator" => Some(1797390300000),
+        "plugin.colorpicker" => Some(1797390600000),
         _ => None,
     }
 }
@@ -345,7 +348,7 @@ mod tests {
             .join("plugins");
         let mut manifests = Vec::new();
         collect_manifests(&plugins_dir, &mut manifests);
-        assert_eq!(manifests.len(), 14, "expected 14 built-in plugin manifests");
+        assert_eq!(manifests.len(), 17, "expected 17 built-in plugin manifests");
 
         for mf in manifests {
             let text = fs::read_to_string(&mf).expect("read plugin.json");

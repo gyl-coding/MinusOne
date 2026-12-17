@@ -19,6 +19,9 @@ export const NTF_CATEGORY_LABELS = {
   notes: "备忘录",
   photos: "回忆",
   quicklinks: "快捷启动",
+  capture: "截图工具",
+  calculator: "计算器",
+  colorpicker: "取色器",
   system: "系统通知",
   default: "通知提醒"
 };

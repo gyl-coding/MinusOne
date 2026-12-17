@@ -10,6 +10,7 @@ use crate::plugins::WidgetPluginManager;
 use crate::services::{
     audio_spectrum::AudioSpectrumService,
     bluetooth::BluetoothBatteryService,
+    capture::CaptureService,
     clipboard::{ClipboardHistoryService, WM_CLIPBOARDUPDATE_MSG},
     file_drop::FileDropService,
     metrics::{is_wifi_connected, SystemMetricsService},
@@ -45,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
+    Arc, OnceLock, Weak,
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -112,6 +113,7 @@ pub struct AppCore {
     pub system_control: Arc<SystemControlService>,
     pub clipboard: ClipboardHistoryService,
     pub file_drop: FileDropService,
+    pub capture: Arc<CaptureService>,
     pub plugins: Arc<WidgetPluginManager>,
     pub edge_trigger: Mutex<Option<EdgeTriggerWindow>>,
     pub state: Mutex<SidebarRuntimeState>,
@@ -187,6 +189,24 @@ impl AppCore {
         let system_control = Arc::new(SystemControlService::new());
         let clipboard = ClipboardHistoryService::new(storage.clone());
         let file_drop = FileDropService::new();
+        // 截图插件的原生服务：快捷键直接在本进程触发截图动作，不再绕行隐藏的侧边栏 WebView（避免 WebView 挂起导致数秒延迟）。
+        let hotkey_core: Arc<OnceLock<Weak<AppCore>>> = Arc::new(OnceLock::new());
+        let hotkey_core_ref = hotkey_core.clone();
+        let capture = CaptureService::new(
+            app.clone(),
+            storage.clone(),
+            Arc::new(move |action: String| {
+                if let Some(core) = hotkey_core_ref.get().and_then(|w| w.upgrade()) {
+                    tauri::async_runtime::spawn(async move {
+                        core.dispatch_capture_action(&json!({
+                            "type": "captureAction",
+                            "action": action,
+                            "instanceId": "",
+                        })).await;
+                    });
+                }
+            }),
+        );
 
         // Restore FileDrop custom receiveDir
         if let Some(fd_cfg) = storage.load_scoped_config(true, "plugin.filedrop") {
@@ -217,6 +237,7 @@ impl AppCore {
             system_control,
             clipboard,
             file_drop,
+            capture,
             plugins,
             edge_trigger: Mutex::new(None),
             state: Mutex::new(SidebarRuntimeState {
@@ -263,6 +284,8 @@ impl AppCore {
             floating_watch_running: AtomicBool::new(false),
             telemetry_interval_notify: tokio::sync::Notify::new(),
         });
+
+        let _ = hotkey_core.set(Arc::downgrade(&core));
 
         // Wire live service callbacks
         let c1 = core.clone();
@@ -315,6 +338,44 @@ impl AppCore {
         );
 
         core
+    }
+
+    /// 截图动作统一分发：侧边栏 WebView 消息与全局快捷键共用同一路径。
+    async fn dispatch_capture_action(self: &Arc<Self>, msg: &Value) {
+        let action = msg.get("action").and_then(Value::as_str);
+        if action == Some("unmountHotkeys") {
+            let has_capture = self
+                .state
+                .lock()
+                .settings
+                .widgets
+                .iter()
+                .any(|w| w.type_id.eq_ignore_ascii_case("plugin.capture"));
+            if !has_capture {
+                self.capture.clear_hotkeys();
+            }
+            return;
+        }
+        if matches!(action, Some("editRegion" | "editFullscreen" | "color" | "scroll" | "record" | "systemRecording")) {
+            self.slide_out();
+            // 仅在侧边栏真正处于滑出动画时才等待收起完成；面板本来就没展开时立即进入截图
+            if self.state.lock().is_sliding_out {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+        }
+        let mut result = self.capture.handle_action(msg).await;
+        if action == Some("color") {
+            if let Some(hex) = result.get("hex").and_then(Value::as_str) {
+                let copied = self.clipboard.copy_plain_text_suppressed(hex, 800);
+                result["copied"] = Value::Bool(copied);
+            }
+        }
+        if !result.is_null() {
+            self.post_to_web(result);
+        }
+        if matches!(action, Some("color" | "scroll" | "record" | "systemRecording")) {
+            self.slide_in_floating();
+        }
     }
 
     pub fn attach_notify_overlay_hwnd(&self, hwnd: HWND) {
@@ -2610,9 +2671,16 @@ impl AppCore {
                     if let Ok(parsed) =
                         serde_json::from_value::<Vec<WidgetInstance>>(w_val.clone())
                     {
+                        let has_capture = parsed
+                            .iter()
+                            .any(|w| w.type_id.eq_ignore_ascii_case("plugin.capture"));
                         let mut st = self.state.lock();
                         st.settings.widgets = parsed;
                         self.storage.save_json("settings.json", &st.settings);
+                        drop(st);
+                        if !has_capture {
+                            self.capture.clear_hotkeys();
+                        }
                     }
                     self.sync_audio_spectrum_active();
                 }
@@ -3056,6 +3124,10 @@ impl AppCore {
                 ) {
                     let _ = self.storage.save_scoped_config(false, wt, cfg);
                 }
+            }
+            "captureAction" => {
+                // 截图插件原生动作（截图/滚动拼接/固定到桌面/取色/格式转换/录屏/快捷键）
+                self.dispatch_capture_action(&msg).await;
             }
             "readScopedCache" => {
                 let req_id = msg
@@ -4169,6 +4241,9 @@ fn resolve_notification_category_label(category: &str, custom_label: Option<&str
         "sysmon" => "系统占用",
         "battery" => "电量",
         "notes" | "plugin.notes" => "备忘录",
+        "capture" | "plugin.capture" => "截图工具",
+        "calculator" | "plugin.calculator" => "计算器",
+        "colorpicker" | "plugin.colorpicker" => "取色器",
         "system" => "系统通知",
         _ => "通知提醒",
     }

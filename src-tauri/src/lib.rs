@@ -27,7 +27,7 @@ use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
-const WEBVIEW_BROWSER_ARGS: &str = "--process-per-site --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,TranslateUI";
+pub(crate) const WEBVIEW_BROWSER_ARGS: &str = "--process-per-site --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,TranslateUI";
 
 #[tauri::command]
 async fn host_message(core: State<'_, Arc<AppCore>>, msg: Value) -> Result<(), String> {
@@ -35,6 +35,67 @@ async fn host_message(core: State<'_, Arc<AppCore>>, msg: Value) -> Result<(), S
     tauri::async_runtime::spawn(async move {
         c.handle_web_message(msg).await;
     });
+    Ok(())
+}
+
+#[tauri::command]
+async fn capture_image_data(
+    window: tauri::WebviewWindow,
+    core: State<'_, Arc<AppCore>>,
+    name: String,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let label = window.label();
+    if !(label.starts_with("capture_editor_") || label.starts_with("pin_"))
+        || !name.starts_with("capture-")
+        || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+    {
+        return Err("无效的截图文件".into());
+    }
+    let path = core.capture.cache_dir().join(&name);
+    let bytes = tokio::fs::read(&path).await.map_err(|e| format!("截图读取失败：{e}"))?;
+    let mime = guess_mime(&path);
+    if !mime.starts_with("image/") {
+        return Err("截图格式无效".into());
+    }
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+async fn edited_capture(
+    window: tauri::WebviewWindow,
+    core: State<'_, Arc<AppCore>>,
+    action: String,
+    png: Option<String>,
+) -> Result<(), String> {
+    if !window.label().starts_with("capture_editor_") {
+        return Err("无效的截图编辑窗口".into());
+    }
+    if action == "close" {
+        return window.close().map_err(|e| e.to_string());
+    }
+    if action == "ready" {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    if action == "topOn" || action == "topOff" {
+        return window
+            .set_always_on_top(action == "topOn")
+            .map_err(|e| e.to_string());
+    }
+    let service = core.capture.clone();
+    let editor = window.clone();
+    let png = png.ok_or("截图数据为空")?;
+    let exported = tauri::async_runtime::spawn_blocking(move || {
+        service.export_edited(&editor, &action, &png)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if exported {
+        window.close().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -58,7 +119,7 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
     let plugins_for_protocol = plugins.clone();
 
     let builder = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![host_message])
+        .invoke_handler(tauri::generate_handler![host_message, edited_capture, capture_image_data])
         .register_uri_scheme_protocol("m1asset", move |ctx, request| {
             serve_m1_asset(
                 ctx.app_handle(),
@@ -297,6 +358,8 @@ fn serve_m1_asset(
         safe_join(plugins.user_plugins_directory(), rel)
     } else if let Some(rel) = clean.strip_prefix("photos/") {
         safe_join(&storage.get_plugin_cache_directory("plugin.photos"), rel)
+    } else if let Some(rel) = clean.strip_prefix("capture/") {
+        safe_join(&storage.get_plugin_cache_directory("plugin.capture"), rel)
     } else if clean.starts_with("wallpaper/") {
         app.try_state::<Arc<AppCore>>()
             .and_then(|core| core.state.lock().current_wallpaper_path.clone())

@@ -13,7 +13,7 @@
     ·
     <a href="https://github.com/gyl-coding/MinusOne/releases/latest">GitHub Releases</a>
     ·
-    <a href="#目前开放的组件与功能一览">14 款组件一览</a>
+    <a href="#目前开放的组件与功能一览">17 款组件一览</a>
     ·
     <a href="#用户交流群">用户交流群</a>
     ·
@@ -25,7 +25,7 @@
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4">
     <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2.0%20(Rust)-FFC131">
     <img alt="Zero Runtime" src="https://img.shields.io/badge/.NET-免运行库单文件-22C55E">
-    <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0-blue">
+    <img alt="License" src="https://img.shields.io/badge/license-PolyForm--Noncommercial--1.0.0-blue">
     <img alt="Gitee" src="https://img.shields.io/badge/mirror-Gitee-C71D23">
   </p>
 
@@ -75,7 +75,7 @@ MinusOne 是一款面向 Windows 10 / 11 的轻量级桌面负一屏。采用原
 
 ## 一直开着也不心疼
 
-所有 14 款组件均为纯 Web 按需插件（`plugin.json` + `widget.js`）。未添加到面板的组件**不加载、不执行、零内存占用**；面板收起隐藏后自动暂停一切轮询与动画，日志系统仅在异常或风险点懒落盘，日常使用对磁盘与 CPU 几乎零负担。
+所有 17 款组件均为纯 Web 按需插件（`plugin.json` + `widget.js`）。未添加到面板的组件**不加载、不执行、零内存占用**；面板收起隐藏后自动暂停一切轮询与动画，日志系统仅在异常或风险点懒落盘，日常使用对磁盘与 CPU 几乎零负担。
 
 <p align="center"><img src="docs/assets/memory.webp" width="820" alt="任务管理器低资源占用参考：空闲 CPU 趋近 0%，电源使用情况非常低"></p>
 
@@ -104,7 +104,7 @@ MinusOne 是一款面向 Windows 10 / 11 的轻量级桌面负一屏。采用原
 
 ## 目前开放的组件与功能一览
 
-目前已全部开放 **14 款独立按需加载的小组件**，每款组件均完整适配 **细 (`148×66`) / 小 (`148×148`) / 中 (`312×148`) / 大 (`312×312`)** 四档尺寸，可自由组合摆放或同尺寸堆叠：
+目前已全部开放 **17 款独立按需加载的小组件**，每款组件均完整适配 **细 (`148×66`) / 小 (`148×148`) / 中 (`312×148`) / 大 (`312×312`)** 四档尺寸，可自由组合摆放或同尺寸堆叠：
 
 | 组件名称 | 支持尺寸 | 默认尺寸 | 提供的核心功能 |
 | --- | --- | --- | --- |
@@ -122,6 +122,9 @@ MinusOne 是一款面向 Windows 10 / 11 的轻量级桌面负一屏。采用原
 | **备忘录** | 细 / 小 / 中 / 大 | 中 | 桌面快速便签本，输入内容防抖自动落盘到本地独立配置，小尺寸自动切换清爽预览 |
 | **回忆** | 细 / 小 / 中 / 大 | 大 | 读取本地「图片\MinusOne」或自定义精选照片生成圆角回忆墙，定时柔和轮播并生成本地缩略图缓存 |
 | **快捷启动** | 细 / 小 / 中 / 大 | 小 | 常用应用、文件夹、网址桌面宫格入口，自动提取高清原生应用图标，点击一键直达 |
+| **截图工具** | 细 / 小 / 中 / 大 | 中 | 区域与全屏截图、自动滚动无缝长截图拼接、标注、复制、保存，以及固定到桌面贴图与本地 GIF 录屏 |
+| **计算器** | 细 / 小 / 中 / 大 | 小 | 四则运算、括号、百分号、键盘输入、历史记录，递归下降解析零 eval |
+| **取色器** | 细 / 小 / 中 / 大 | 小 | 屏幕像素放大镜取色，HEX/RGB 一键复制与最近色卡 |
 
 <p align="center">
   <img src="docs/assets/d-weather.webp" width="265" alt="天气组件：逐小时预报、降水概率与明天概览">
@@ -151,4 +154,4 @@ MinusOne 是一款面向 Windows 10 / 11 的轻量级桌面负一屏。采用原
 ## 参与贡献与许可
 
 - 想开发自定义小组件或参与项目共建，请查阅 [开发与插件架构规范（AGENT.md）](AGENT.md)。
-- 本项目基于 [AGPL-3.0](LICENSE) 开源许可发布。
+- 本项目基于 [PolyForm Noncommercial License 1.0.0](LICENSE) 非商用源码公开协议发布：允许个人免费使用、学习研究与提交社区插件 PR；严禁未经作者书面授权的任何商业使用、收费分发、倒卖安装包或移除授权校验二次分发。

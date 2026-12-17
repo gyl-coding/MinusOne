@@ -98,7 +98,7 @@ $forbiddenPatterns = @(
     '(^|/)\.workbuddy(/|$)', '(^|/)\.idea(/|$)',
     '(^|/)Data(/|$)', '(^|/)settings\.json$', '(^|/)license\.json$', '(^|/)weather-cache\.json$',
     'MinusOne\.log',
-    '(src/MinusOne/WebUI|webui)/assets/(?!qr-(author|group)\.png$).*\.(png|jpg|jpeg)$'
+    '(src/MinusOne/WebUI|webui)/assets/(?!(qr-(author|group)|avatars/[a-z0-9_-]+)\.png$).*\.(png|jpg|jpeg)$'
 )
 $violations = New-Object System.Collections.Generic.List[string]
 foreach ($file in $tracked) {

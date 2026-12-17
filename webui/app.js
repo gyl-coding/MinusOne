@@ -591,6 +591,17 @@ function handleHostMessage(msg) {
       eachCtrl(ctrl => ctrl.onLyricsResult?.(msg));
       break;
 
+    case "captureResult":
+      eachCtrl(ctrl => {
+        if (msg.instanceId && ctrl.instance.id !== msg.instanceId) return;
+        ctrl.onCaptureResult?.(msg);
+      });
+      break;
+
+    case "captureHotkey":
+      eachCtrl(ctrl => ctrl.onCaptureHotkey?.(msg));
+      break;
+
     case "audioSpectrum":
       if (Array.isArray(msg.bands)) {
         eachActiveCtrl(ctrl => ctrl.onAudioSpectrum?.(msg.bands));
@@ -2458,11 +2469,74 @@ function computeLayout(widgets, cols) {
     units.push({ stackId: null, members: [w], activeInst: w, size: w.size });
   }
 
-  const occ = new Set();
   const placements = [];
   let maxHalfRow = 0;
-  let maxVisualBottom = 0;
-  const vGap = state.editing ? EDIT_ROW_VGAP : GAP;
+
+  if (state.editing) {
+    // 编辑模式采用像素级列天际线排布，确保细/小/中/大组件与折叠/展开堆叠区下边距完全一致（统一 16px）
+    const colNextTop = new Array(cols).fill(0);
+    let maxVisualBottom = 0;
+
+    for (const unit of units) {
+      const [rawCw, baseHrSpan] = SIZE_SPANS[unit.size] || SIZE_SPANS.Small;
+      const cw = Math.min(rawCw, cols);
+      const cardHeight = baseHrSpan * HALF_ROW + (baseHrSpan - 1) * GAP;
+      const isExpanded = Boolean(unit.stackId && expandedStackId === unit.stackId && unit.members.length >= 2);
+      const isCollapsedStack = Boolean(unit.stackId && unit.members.length >= 2 && !isExpanded);
+      const headH = 34;
+      const zoneHeight = isExpanded
+        ? (headH + unit.members.length * cardHeight + (unit.members.length - 1) * EXPANDED_STACK_ITEM_GAP + EXPANDED_STACK_PAD_B)
+        : cardHeight;
+      const unitFootH = isExpanded
+        ? (zoneHeight + 4)
+        : (isCollapsedStack ? (cardHeight + 8) : (cardHeight + EDIT_CAPTION_FOOT));
+
+      let bestCol = 0;
+      let bestTop = Infinity;
+      for (let c = 0; c <= cols - cw; c++) {
+        let candTop = 0;
+        for (let k = c; k < c + cw; k++) {
+          if (colNextTop[k] > candTop) candTop = colNextTop[k];
+        }
+        if (candTop < bestTop) {
+          bestTop = candTop;
+          bestCol = c;
+        }
+      }
+
+      const nextTop = bestTop + unitFootH + GAP;
+      for (let k = bestCol; k < bestCol + cw; k++) {
+        colNextTop[k] = nextTop;
+      }
+      maxVisualBottom = Math.max(maxVisualBottom, bestTop + unitFootH);
+
+      const left = bestCol * (UNIT + GAP);
+      const width = cw * UNIT + (cw - 1) * GAP;
+      const height = isExpanded ? zoneHeight : cardHeight;
+      placements.push({
+        inst: unit.activeInst,
+        members: unit.members,
+        stackId: unit.stackId,
+        expanded: isExpanded,
+        col: bestCol,
+        hr: 0,
+        cw,
+        hrSpan: baseHrSpan,
+        baseHrSpan,
+        cardHeight,
+        zoneHeight,
+        left,
+        top: bestTop,
+        width,
+        height
+      });
+    }
+
+    const contentH = units.length === 0 ? UNIT : maxVisualBottom;
+    return { placements, contentH, maxHalfRow: 0 };
+  }
+
+  const occ = new Set();
 
   const isFree = (col, hr, cw, hrSpan) => {
     for (let r = hr; r < hr + hrSpan; r++)
@@ -2475,14 +2549,7 @@ function computeLayout(widgets, cols) {
     const [rawCw, baseHrSpan] = SIZE_SPANS[unit.size] || SIZE_SPANS.Small;
     const cw = Math.min(rawCw, cols);
     const cardHeight = baseHrSpan * HALF_ROW + (baseHrSpan - 1) * GAP;
-    const isExpanded = Boolean(state.editing && unit.stackId && expandedStackId === unit.stackId && unit.members.length >= 2);
-    const headH = 34;
-    const zoneHeight = isExpanded
-      ? (headH + unit.members.length * cardHeight + (unit.members.length - 1) * EXPANDED_STACK_ITEM_GAP + EXPANDED_STACK_PAD_B)
-      : cardHeight;
-    const hrSpan = isExpanded
-      ? Math.max(baseHrSpan, Math.ceil((zoneHeight + vGap) / (HALF_ROW + vGap)))
-      : baseHrSpan;
+    const hrSpan = baseHrSpan;
 
     let col = 0, hr = 0, found = false;
     for (let r = 0; r < 400 && !found; r++) {
@@ -2495,42 +2562,34 @@ function computeLayout(widgets, cols) {
         occ.add(`${c},${r}`);
 
     const left = col * (UNIT + GAP);
-    const top = hr * (HALF_ROW + vGap);
+    const top = hr * (HALF_ROW + GAP);
     const width = cw * UNIT + (cw - 1) * GAP;
-    const height = isExpanded ? zoneHeight : cardHeight;
-    const visualBottom = isExpanded
-      ? (top + zoneHeight + 4)
-      : (state.editing && (!unit.stackId || unit.members.length < 2)
-        ? (top + cardHeight + 26)
-        : (top + cardHeight + (unit.stackId && unit.members.length >= 2 ? 10 : 0)));
-    maxVisualBottom = Math.max(maxVisualBottom, visualBottom);
     placements.push({
       inst: unit.activeInst,
       members: unit.members,
       stackId: unit.stackId,
-      expanded: isExpanded,
+      expanded: false,
       col,
       hr,
       cw,
       hrSpan,
       baseHrSpan,
       cardHeight,
-      zoneHeight,
+      zoneHeight: cardHeight,
       left,
       top,
       width,
-      height
+      height: cardHeight
     });
     maxHalfRow = Math.max(maxHalfRow, hr + hrSpan);
   }
 
-  const baseContentH = maxHalfRow === 0 ? UNIT : maxHalfRow * HALF_ROW + (maxHalfRow - 1) * vGap;
-  const contentH = maxHalfRow === 0 ? UNIT : Math.max(baseContentH, maxVisualBottom);
+  const contentH = maxHalfRow === 0 ? UNIT : maxHalfRow * HALF_ROW + (maxHalfRow - 1) * GAP;
   return { placements, contentH, maxHalfRow };
 }
 
-const EDIT_ROW_VGAP = 32;
-const EXPANDED_STACK_ITEM_GAP = 36;
+const EDIT_CAPTION_FOOT = 26;
+const EXPANDED_STACK_ITEM_GAP = 40;
 const EXPANDED_STACK_PAD_B = 34;
 const editCaptions = new Map();
 
@@ -3318,7 +3377,8 @@ async function mountPluginWidget(inst, pluginDesc) {
         }
       },
       pickQuickLink: () => postHost({ type: "pickQuickLink" }),
-      pickPhotoFiles: (append, slot) => postHost({ type: "pickPhotoFiles", append: !!append, slot: typeof slot === "number" ? slot : -1 })
+      pickPhotoFiles: (append, slot) => postHost({ type: "pickPhotoFiles", append: !!append, slot: typeof slot === "number" ? slot : -1 }),
+      capture: (action, extra) => postHost(Object.assign({ type: "captureAction", action, instanceId: inst.id }, extra || {}))
     };
 
     const handle = mod.mount(el, hostCtx);
@@ -3339,6 +3399,8 @@ async function mountPluginWidget(inst, pluginDesc) {
       ctrl.onResize = handle.onResize;
       ctrl.onSwitchesUpdated = handle.onSwitchesUpdated;
       ctrl.onLyricsResult = handle.onLyricsResult;
+      ctrl.onCaptureResult = handle.onCaptureResult;
+      ctrl.onCaptureHotkey = handle.onCaptureHotkey;
       ctrl.onAudioSpectrum = handle.onAudioSpectrum;
       ctrl.onQuickLinkPicked = handle.onQuickLinkPicked;
       ctrl.onPhotoFilesPicked = handle.onPhotoFilesPicked;
@@ -3434,8 +3496,11 @@ const FALLBACK_PLUGIN_DEV_TS = {
   "plugin.shortcuts":  1765101725000,
   "plugin.reminders":  1765101771000,
   "plugin.music":      1765101799000,
-  "plugin.clipboard":  1796865300000,
-  "plugin.filedrop":   1796900000000
+  "plugin.clipboard":   1796865300000,
+  "plugin.filedrop":    1796900000000,
+  "plugin.capture":     1797390000000,
+  "plugin.calculator":  1797390300000,
+  "plugin.colorpicker": 1797390600000
 };
 
 let libPreviewUnmounts = [];
@@ -3574,8 +3639,13 @@ async function mountPreviewPluginCard(stageEl, inst, pluginDesc, scale, gen) {
   }
 }
 
+const BUNDLED_AUTHOR_AVATARS = {
+  gyl: "assets/avatars/gyl.png",
+  sk: "assets/avatars/sk.png"
+};
 const resolvedAuthorAvatarCache = new Map();
 const giteeAvatarPromiseCache = new Map();
+const liveAvatarProbeCache = new Map();
 
 function resolveGiteeUserAvatarAsync(giteeUser) {
   const key = String(giteeUser || "").trim().toLowerCase();
@@ -3636,6 +3706,64 @@ function buildAuthorAvatarCandidates(def) {
   return { cacheKey, urls: list };
 }
 
+function probeImageUrlAsync(url, timeoutMs = 5000) {
+  return new Promise(resolve => {
+    if (!url || !/^https?:\/\//i.test(url)) {
+      resolve("");
+      return;
+    }
+    const probe = new Image();
+    probe.decoding = "async";
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      probe.onload = null;
+      probe.onerror = null;
+      resolve(ok ? (probe.currentSrc || url) : "");
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    probe.onload = () => finish(probe.naturalWidth > 0);
+    probe.onerror = () => finish(false);
+    probe.src = url;
+  });
+}
+
+function probeLiveAuthorAvatarAsync(def) {
+  const probeKey = `${def.author || ""}|${def.avatar || ""}|${def.homepage || ""}`;
+  if (liveAvatarProbeCache.has(probeKey)) return liveAvatarProbeCache.get(probeKey);
+  const { cacheKey, urls: baseCandidates } = buildAuthorAvatarCandidates(def);
+  const hpStr = String(def.homepage || "").trim();
+  const giteeMatch = !def.avatar && hpStr.match(/^https?:\/\/(?:www\.)?gitee\.com\/([A-Za-z0-9_-]+)(?:\/|$|\?|#)/i);
+
+  const task = (async () => {
+    let candidates = baseCandidates;
+    if (giteeMatch?.[1] && !resolvedAuthorAvatarCache.has(cacheKey)) {
+      const gUrl = await resolveGiteeUserAvatarAsync(giteeMatch[1]);
+      if (gUrl) {
+        candidates = [gUrl, ...baseCandidates.filter(u => u !== gUrl)];
+      }
+    }
+    for (const url of candidates) {
+      const loaded = await probeImageUrlAsync(url, 5000);
+      if (loaded) {
+        resolvedAuthorAvatarCache.set(cacheKey, loaded);
+        return loaded;
+      }
+    }
+    setTimeout(() => {
+      if (liveAvatarProbeCache.get(probeKey) === task) {
+        liveAvatarProbeCache.delete(probeKey);
+      }
+    }, 60000);
+    return "";
+  })();
+
+  liveAvatarProbeCache.set(probeKey, task);
+  return task;
+}
+
 function createAuthorBadgeEl(def, compact = false) {
   const hasValidHomepage = /^https?:\/\//i.test(def.homepage || "");
   const authorEl = document.createElement(hasValidHomepage ? "button" : "span");
@@ -3650,39 +3778,38 @@ function createAuthorBadgeEl(def, compact = false) {
   const avatarBox = document.createElement("span");
   avatarBox.className = "lib-author-avatar";
   avatarBox.textContent = def.author.slice(0, 1).toUpperCase();
-  const { cacheKey, urls: avatarCandidates } = buildAuthorAvatarCandidates(def);
-  const hpStr = String(def.homepage || "").trim();
-  const giteeMatch = !def.avatar && hpStr.match(/^https?:\/\/(?:www\.)?gitee\.com\/([A-Za-z0-9_-]+)(?:\/|$|\?|#)/i);
-  const attachImgWithCandidates = urls => {
-    if (!urls.length) return;
-    const img = document.createElement("img");
-    img.className = "lib-author-avatar-img";
-    img.alt = "";
-    img.decoding = "async";
-    let candIdx = 0;
-    img.addEventListener("load", () => {
-      img.classList.add("is-loaded");
-      resolvedAuthorAvatarCache.set(cacheKey, img.currentSrc || urls[candIdx]);
-    });
+
+  const authorKey = String(def.author || "").trim().toLowerCase();
+  const bundledSrc = BUNDLED_AUTHOR_AVATARS[authorKey] || "";
+  const img = document.createElement("img");
+  img.className = "lib-author-avatar-img";
+  img.alt = "";
+  img.decoding = "async";
+
+  if (bundledSrc) {
+    img.src = bundledSrc;
+    img.classList.add("is-loaded");
     img.addEventListener("error", () => {
-      candIdx += 1;
-      if (candIdx < urls.length) {
-        img.src = urls[candIdx];
-      } else {
-        img.remove();
+      if (img.getAttribute("src") !== bundledSrc) {
+        img.src = bundledSrc;
+        img.classList.add("is-loaded");
       }
     });
-    img.src = urls[0];
     avatarBox.appendChild(img);
-  };
-  if (giteeMatch?.[1] && !resolvedAuthorAvatarCache.has(cacheKey)) {
-    resolveGiteeUserAvatarAsync(giteeMatch[1]).then(gUrl => {
-      if (!avatarBox.isConnected) return;
-      const merged = gUrl ? [gUrl, ...avatarCandidates.filter(u => u !== gUrl)] : avatarCandidates;
-      attachImgWithCandidates(merged);
+    probeLiveAuthorAvatarAsync(def).then(liveUrl => {
+      if (liveUrl && img.isConnected) {
+        img.src = liveUrl;
+        img.classList.add("is-loaded");
+      }
     });
   } else {
-    attachImgWithCandidates(avatarCandidates);
+    probeLiveAuthorAvatarAsync(def).then(liveUrl => {
+      if (!liveUrl || !avatarBox.isConnected) return;
+      img.addEventListener("load", () => img.classList.add("is-loaded"));
+      img.addEventListener("error", () => img.remove());
+      img.src = liveUrl;
+      avatarBox.appendChild(img);
+    });
   }
   authorEl.appendChild(avatarBox);
 
@@ -5238,6 +5365,7 @@ document.addEventListener("keydown", e => {
 });
 
 document.addEventListener("keydown", e => {
+  if (e.defaultPrevented) return;
   if (e.key === "Escape") {
     if (state.licenseOpen) setLicenseOpen(false);
     else if (state.settingsOpen) setSettingsOpen(false);
