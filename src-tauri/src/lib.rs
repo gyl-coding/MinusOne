@@ -27,6 +27,8 @@ use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
+const WEBVIEW_BROWSER_ARGS: &str = "--process-per-site --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,TranslateUI";
+
 #[tauri::command]
 async fn host_message(core: State<'_, Arc<AppCore>>, msg: Value) -> Result<(), String> {
     let c = core.inner().clone();
@@ -144,6 +146,7 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
             let win = WebviewWindowBuilder::new(app, "sidebar", WebviewUrl::App("index.html".into()))
                 .title("MinusOne")
                 .data_directory(webview_data_dir.clone())
+                .additional_browser_args(WEBVIEW_BROWSER_ARGS)
                 .inner_size(width_dip, height_dip)
                 .position((wake_x_px as f64) / m.scale_x, (wake_y_px as f64) / m.scale_y)
                 .decorations(false)
@@ -184,6 +187,7 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
             )
             .title("MinusOneNotify")
             .data_directory(webview_data_dir)
+            .additional_browser_args(WEBVIEW_BROWSER_ARGS)
             .inner_size(width_dip, 96.0)
             .position((wake_x_px as f64) / m.scale_x, (wake_y_px as f64) / m.scale_y)
             .decorations(false)

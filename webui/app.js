@@ -63,6 +63,7 @@ const state = {
     weatherCityName: "上海",
     weatherParentCity: "上海",
     updateCheckIntervalHours: 1,
+    autoUpdateEnabled: true,
     notificationsEnabled: true,
     takeoverSystemNotifications: false,
     notificationPosition: "TopRight",
@@ -125,6 +126,24 @@ const state = {
 function eachCtrl(cb) {
   mounted.forEach(ctrl => {
     try { cb(ctrl); } catch (err) {
+      reportClientError(`widget:${ctrl?.typeId || "?"}`, err?.message || String(err), err?.stack);
+    }
+  });
+}
+function isCtrlHiddenInStack(ctrl) {
+  if (state.editing || !isWidgetStackingEnabled()) return false;
+  if (ctrl?.el?.classList?.contains("is-stack-leaving")) return false;
+  if (ctrl?.el?.classList?.contains("is-stack-hidden")) return true;
+  const inst = ctrl?.instance;
+  if (!inst?.stackId) return false;
+  return !inst.stackActive;
+}
+function eachActiveCtrl(cb) {
+  mounted.forEach(ctrl => {
+    try {
+      if (isCtrlHiddenInStack(ctrl)) return;
+      cb(ctrl);
+    } catch (err) {
       reportClientError(`widget:${ctrl?.typeId || "?"}`, err?.message || String(err), err?.stack);
     }
   });
@@ -345,7 +364,7 @@ function handleHostMessage(msg) {
     case "occluded": {
       const pause = !!msg.occluded || !state.visible;
       document.body.classList.toggle("paused", pause);
-      if (!pause) eachCtrl(ctrl => ctrl.tickClock?.());
+      if (!pause) eachActiveCtrl(ctrl => ctrl.tickClock?.());
       break;
     }
 
@@ -453,7 +472,14 @@ function handleHostMessage(msg) {
         if (state.cpuHistory.length >= 16) state.cpuHistory.shift();
         state.cpuHistory.push(Math.max(8, Math.min(100, msg.metrics.cpu || 8)));
       }
-      if (msg.media) state.telemetry.media = msg.media;
+      if (msg.media) {
+        const prevCover = state.telemetry.media?.coverDataUrl || null;
+        const nextMedia = Object.assign({}, msg.media);
+        if (nextMedia.coverUnchanged && !nextMedia.coverDataUrl && prevCover) {
+          nextMedia.coverDataUrl = prevCover;
+        }
+        state.telemetry.media = nextMedia;
+      }
       if (msg.switches) {
         state.switches = Object.assign({}, state.switches, msg.switches);
         state.switches.notificationsEnabled = state.settings.notificationsEnabled !== false;
@@ -461,7 +487,7 @@ function handleHostMessage(msg) {
       }
       if (Array.isArray(msg.bluetoothBatteries)) state.bluetoothBatteries = msg.bluetoothBatteries;
       if (typeof msg.wifiConnected === "boolean") state.telemetry.wifiConnected = msg.wifiConnected;
-      eachCtrl(ctrl => ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory));
+      eachActiveCtrl(ctrl => ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory));
       break;
 
     case "themeChanged":
@@ -477,7 +503,7 @@ function handleHostMessage(msg) {
         setEditing(false);
         setSettingsOpen(false);
       } else {
-        eachCtrl(ctrl => ctrl.tickClock?.());
+        eachActiveCtrl(ctrl => ctrl.tickClock?.());
       }
       break;
 
@@ -578,7 +604,7 @@ function handleHostMessage(msg) {
 
     case "audioSpectrum":
       if (Array.isArray(msg.bands)) {
-        eachCtrl(ctrl => ctrl.onAudioSpectrum?.(msg.bands));
+        eachActiveCtrl(ctrl => ctrl.onAudioSpectrum?.(msg.bands));
       }
       break;
 
@@ -909,6 +935,9 @@ let isSnapAnimating = false;
 let isPanelPointerDown = false;
 let lastUserWheelOrTouchAt = 0;
 let lastPanelScrollAt = 0;
+let needsUserScrollSnap = false;
+let programmaticScrollGuardUntil = 0;
+let lastClampedSnapTarget = -1;
 
 function cancelSnapAnimation() {
   if (snapAnimRaf) {
@@ -945,19 +974,24 @@ panelBody?.addEventListener("wheel", () => {
   if (bottomBarPeekShown) setBottomBarPeek(false);
   lastUserWheelOrTouchAt = performance.now();
   cancelSnapAnimation();
-  if (!state.editing) scheduleSettledRowSnap(380);
+  if (!state.editing) {
+    needsUserScrollSnap = true;
+    lastClampedSnapTarget = -1;
+    scheduleSettledRowSnap(380);
+  }
 }, { passive: true });
 
 panelBody?.addEventListener("pointerdown", () => {
   isPanelPointerDown = true;
   lastUserWheelOrTouchAt = performance.now();
+  lastClampedSnapTarget = -1;
   cancelSnapAnimation();
 }, { passive: true });
 
 window.addEventListener("pointerup", () => {
   if (!isPanelPointerDown) return;
   isPanelPointerDown = false;
-  if (!state.editing) scheduleSettledRowSnap(280);
+  if (!state.editing && needsUserScrollSnap) scheduleSettledRowSnap(280);
 }, { passive: true });
 
 window.addEventListener("pointercancel", () => {
@@ -967,6 +1001,10 @@ window.addEventListener("pointercancel", () => {
 panelBody?.addEventListener("touchmove", () => {
   lastUserWheelOrTouchAt = performance.now();
   cancelSnapAnimation();
+  if (!state.editing) {
+    needsUserScrollSnap = true;
+    lastClampedSnapTarget = -1;
+  }
 }, { passive: true });
 
 function animateSnapTo(targetTop) {
@@ -976,11 +1014,16 @@ function animateSnapTo(targetTop) {
   const roundPx = v => Math.round(v * dpr) / dpr;
   const startTop = panelBody.scrollTop;
   const delta = targetTop - startTop;
-  if (Math.abs(delta) <= 1) {
-    panelBody.scrollTop = roundPx(targetTop);
+  if (Math.abs(delta) <= 2.2) {
+    needsUserScrollSnap = false;
+    programmaticScrollGuardUntil = performance.now() + 200;
+    if (Math.abs(delta) > 0.5) {
+      panelBody.scrollTop = roundPx(targetTop);
+    }
     return;
   }
   isSnapAnimating = true;
+  needsUserScrollSnap = false;
   const dur = Math.min(210, Math.max(125, Math.abs(delta) * 1.1));
   const t0 = performance.now();
 
@@ -992,10 +1035,20 @@ function animateSnapTo(targetTop) {
     if (p < 1) {
       snapAnimRaf = requestAnimationFrame(step);
     } else {
-      panelBody.scrollTop = roundPx(targetTop);
+      const snappedTarget = roundPx(targetTop);
+      panelBody.scrollTop = snappedTarget;
       snapAnimRaf = 0;
-      isSnapAnimating = false;
-      updateExpandedNotificationStickyAndFade();
+      programmaticScrollGuardUntil = performance.now() + 260;
+      const actualTop = panelBody.scrollTop;
+      if (Math.abs(actualTop - snappedTarget) > 0.75) {
+        lastClampedSnapTarget = Math.round(snappedTarget);
+      } else {
+        lastClampedSnapTarget = -1;
+      }
+      requestAnimationFrame(() => {
+        isSnapAnimating = false;
+        updateExpandedNotificationStickyAndFade();
+      });
     }
   };
   snapAnimRaf = requestAnimationFrame(step);
@@ -1033,8 +1086,12 @@ function collectNotificationSnapStops(maxScroll) {
 }
 
 function performGentleRowSnap() {
-  if (!panelBody || state.editing || isSnapAnimating || isPanelPointerDown) return;
+  if (!panelBody || state.editing || isSnapAnimating || isPanelPointerDown || !needsUserScrollSnap) return;
   const now = performance.now();
+  if (now < programmaticScrollGuardUntil) {
+    needsUserScrollSnap = false;
+    return;
+  }
   const sinceInput = now - lastUserWheelOrTouchAt;
   const sinceScroll = now - lastPanelScrollAt;
   // 必须等滚轮输入与浏览器惯性滚动彻底静止后再轻柔磁吸，杜绝滚动途中抢占抖动
@@ -1045,15 +1102,24 @@ function performGentleRowSnap() {
   }
 
   const maxScroll = Math.max(0, panelBody.scrollHeight - panelBody.clientHeight);
-  if (maxScroll <= 2) return;
+  if (maxScroll <= 2.5) {
+    needsUserScrollSnap = false;
+    return;
+  }
   const cur = panelBody.scrollTop;
-  if (cur <= 1 || cur >= maxScroll - 1) return;
+  if (cur <= 2.5 || cur >= maxScroll - 2.5) {
+    needsUserScrollSnap = false;
+    return;
+  }
 
   // 有展开通知时，窗口内吸附不再按小组件行高，而是按顶部单条通知消息对齐吸附
   if (hasExpandedNotificationGroup()) {
     const ntfStops = collectNotificationSnapStops(maxScroll);
     const lastNtfStop = ntfStops[ntfStops.length - 1] ?? 0;
-    if (cur > lastNtfStop + 1) return;
+    if (cur > lastNtfStop + 1) {
+      needsUserScrollSnap = false;
+      return;
+    }
 
     let s0 = 0;
     let s1 = lastNtfStop;
@@ -1065,12 +1131,20 @@ function performGentleRowSnap() {
       }
     }
     const span = s1 - s0;
-    if (span <= 2) return;
+    if (span <= 2.5) {
+      needsUserScrollSnap = false;
+      return;
+    }
     const cardGap = 8;
     const halfThreshold = span > cardGap * 2 ? (span - cardGap) * 0.5 : span * 0.5;
     const target = (cur - s0) < halfThreshold ? s0 : s1;
-    if (Math.abs(target - cur) > 1) {
+    if (
+      Math.abs(target - cur) > 2 &&
+      !(lastClampedSnapTarget >= 0 && Math.abs(target - lastClampedSnapTarget) <= 3)
+    ) {
       animateSnapTo(target);
+    } else {
+      needsUserScrollSnap = false;
     }
     return;
   }
@@ -1093,20 +1167,30 @@ function performGentleRowSnap() {
     }
   }
   const span = s1 - s0;
-  if (span <= 2) return;
+  if (span <= 2.5) {
+    needsUserScrollSnap = false;
+    return;
+  }
 
   // 以顶部正在隐藏的小组件本体高度（扣除行间距 GAP）的严格 1/2 为分界：无中间死区
   const halfThreshold = span > GAP * 2 ? (span - GAP) * 0.5 : span * 0.5;
   const target = (cur - s0) < halfThreshold ? s0 : s1;
 
-  if (Math.abs(target - cur) > 1) {
+  if (
+    Math.abs(target - cur) > 2 &&
+    !(lastClampedSnapTarget >= 0 && Math.abs(target - lastClampedSnapTarget) <= 3)
+  ) {
     animateSnapTo(target);
+  } else {
+    needsUserScrollSnap = false;
   }
 }
 
 panelBody?.addEventListener("scroll", () => {
-  if (!isSnapAnimating) {
-    lastPanelScrollAt = performance.now();
+  const now = performance.now();
+  const inProgrammaticGuard = isSnapAnimating || now < programmaticScrollGuardUntil;
+  if (!inProgrammaticGuard) {
+    lastPanelScrollAt = now;
   }
   panel.classList.add("is-scrolling");
   if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
@@ -1125,7 +1209,7 @@ panelBody?.addEventListener("scroll", () => {
   updateExpandedNotificationStickyAndFade();
   if (bottomBarPeekShown) syncDockAvoidOffset();
 
-  if (!isSnapAnimating && !state.editing) {
+  if (!inProgrammaticGuard && !state.editing && needsUserScrollSnap) {
     scheduleSettledRowSnap(340);
   }
 }, { passive: true });
@@ -2207,6 +2291,14 @@ function switchStackActive(stackId, targetIdxOrDelta, isDelta = false) {
   }
   layout();
 
+  const nextCtrl = mounted.get(members[nextIdx].id);
+  if (nextCtrl) {
+    try {
+      nextCtrl.tickClock?.();
+      nextCtrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
+    } catch {}
+  }
+
   if (prevEl) {
     const leaveCls = goingForward ? "stk-leave-up" : "stk-leave-down";
     void prevEl.offsetWidth;
@@ -2241,7 +2333,7 @@ function switchStackActive(stackId, targetIdxOrDelta, isDelta = false) {
   stackPersistTimer = setTimeout(() => {
     stackPersistTimer = null;
     persistWidgets();
-  }, 400);
+  }, 120);
 }
 
 function unstackWidgetMember(inst) {
@@ -3473,6 +3565,10 @@ function pushUiState() {
 
 function setEditing(on) {
   if (state.editing === on) return;
+  cancelSnapAnimation();
+  needsUserScrollSnap = false;
+  lastClampedSnapTarget = -1;
+  programmaticScrollGuardUntil = performance.now() + 450;
   state.editing = on;
   if (!on) expandedStackId = null;
   panel.classList.toggle("editing", on);
@@ -3482,13 +3578,27 @@ function setEditing(on) {
   if (on) {
     setSettingsOpen(false);
     setLicenseOpen(false);
-    eachCtrl(ctrl => ctrl.closeSearch?.());
+    eachCtrl(ctrl => {
+      ctrl.closeSearch?.();
+      ctrl.tickClock?.();
+      ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
+    });
     postHost({ type: "refreshPlugins" });
     renderLibrary();
   } else {
     disposeLibraryPreviews();
     pruneUnusedPluginModules();
     if (wlibGrid) wlibGrid.innerHTML = "";
+    if (panelBody) {
+      const maxScroll = Math.max(0, panelBody.scrollHeight - panelBody.clientHeight);
+      if (panelBody.scrollTop > maxScroll) {
+        panelBody.scrollTop = maxScroll;
+      }
+      if ((state.settings.widgetTransparency || 0) > 0) {
+        panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
+      }
+      programmaticScrollGuardUntil = performance.now() + 450;
+    }
   }
   pushUiState();
 }
@@ -3551,13 +3661,18 @@ function bakeBlurredWallpaperTextures(img, screenW) {
       if (!octx) return null;
       octx.filter = filterCss;
       octx.drawImage(srcCanvas, -pad, -pad);
-      return out.toDataURL("image/jpeg", 0.86);
+      const dataUrl = out.toDataURL("image/jpeg", 0.86);
+      out.width = 0;
+      out.height = 0;
+      return dataUrl;
     };
 
     const rDark = Math.max(4, +(26 / dispRatio).toFixed(2));
     const rLight = Math.max(4, +(28 / dispRatio).toFixed(2));
     const darkDataUrl = renderVariant(`blur(${rDark}px) saturate(1.75) brightness(0.92)`);
     const lightDataUrl = renderVariant(`blur(${rLight}px) saturate(1.35) brightness(1.36)`);
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
     if (!darkDataUrl || !lightDataUrl) return null;
     return { darkDataUrl, lightDataUrl };
   } catch {
@@ -3592,12 +3707,13 @@ function applyWallpaperVars(w, iw, ih, baked) {
   }
 
   const s = document.documentElement.style;
-  s.setProperty("--wallpaper", `url("${w.url}")`);
   if (baked && baked.darkDataUrl && baked.lightDataUrl) {
+    s.removeProperty("--wallpaper");
     s.setProperty("--wallpaper-blur-dark", `url("${baked.darkDataUrl}")`);
     s.setProperty("--wallpaper-blur-light", `url("${baked.lightDataUrl}")`);
     document.body.classList.remove("wall-unbaked");
   } else {
+    s.setProperty("--wallpaper", `url("${w.url}")`);
     s.removeProperty("--wallpaper-blur-dark");
     s.removeProperty("--wallpaper-blur-light");
     document.body.classList.add("wall-unbaked");
@@ -3635,6 +3751,11 @@ function applyWallpaper(w) {
         applyWallpaperVars(w, img.naturalWidth, img.naturalHeight, baked);
       } else {
         body.dataset.wallpaper = "0";
+      }
+      if (img) {
+        img.onload = null;
+        img.onerror = null;
+        img.src = "";
       }
       resolve();
     };
@@ -3761,10 +3882,9 @@ function syncSettingsSectionModeControls(animate = false) {
   applyAccordionActiveIndex(activeAccIdx, animate);
 }
 
-// 自动展开模式：拦截滚轮/触控板滑动，采用单步手势锁确保用力滑一下也严格只切换展开一个分组（scrollTop 恒为 0）
+// 自动展开模式：拦截滚轮/触控板滑动；若当前分组超高先内部滚动到底/顶，再单步切换展开下一个分组
 sheetBodyEl?.addEventListener("wheel", e => {
   if (!state.settingsOpen || !isSettingsAccordionAuto()) return;
-  e.preventDefault();
 
   const secs = getAccordionSections();
   if (secs.length <= 1) return;
@@ -3775,6 +3895,17 @@ sheetBodyEl?.addEventListener("wheel", e => {
   if (Math.abs(dy) < 0.2) return;
 
   const dir = dy > 0 ? 1 : -1;
+  const maxBodyScroll = Math.max(0, sheetBodyEl.scrollHeight - sheetBodyEl.clientHeight);
+  if (maxBodyScroll > 2) {
+    const canScrollDown = dir > 0 && sheetBodyEl.scrollTop < maxBodyScroll - 2;
+    const canScrollUp = dir < 0 && sheetBodyEl.scrollTop > 2;
+    if (canScrollDown || canScrollUp) {
+      accWheelAccum = 0;
+      accWheelLockedDir = 0;
+      return;
+    }
+  }
+  e.preventDefault();
   const absDy = Math.abs(dy);
   const now = performance.now();
   const gapMs = now - accLastWheelEventAt;
@@ -4041,10 +4172,11 @@ function formatBytesMB(bytes) {
 
 function syncUpdateControls() {
   const u = state.update || {};
-  const sec = document.getElementById("secUpdate");
-  if (sec) {
-    sec.classList.toggle("is-gone", u.isSupported === false);
+  const wrap = document.getElementById("updControlsWrap");
+  if (wrap) {
+    wrap.classList.toggle("is-gone", u.isSupported === false);
   }
+  document.getElementById("swAutoUpdate")?.classList.toggle("on", state.settings.autoUpdateEnabled !== false);
 
   const hasUpd = !!(u.isSupported !== false && u.hasUpdate);
   document.body.dataset.hasUpdate = hasUpd ? "1" : "0";
@@ -4126,6 +4258,7 @@ function syncAppearanceAndControls() {
   document.getElementById("swAutoHide")?.classList.toggle("on", !!state.settings.autoHideOnMouseLeave);
   document.getElementById("swGameMode")?.classList.toggle("on", !!state.settings.gameModeEnabled);
   document.getElementById("swStartup")?.classList.toggle("on", !!state.startupEnabled);
+  document.getElementById("swAutoUpdate")?.classList.toggle("on", state.settings.autoUpdateEnabled !== false);
   syncNotificationControls();
 
   const isPro = !!state.license?.isPro;
@@ -4830,8 +4963,19 @@ document.addEventListener("keydown", e => {
 // 1s clock ticker (skips work when panel is hidden or occluded behind apps)
 setInterval(() => {
   if (!state.visible || document.body.classList.contains("paused")) return;
-  eachCtrl(ctrl => ctrl.tickClock?.());
+  eachActiveCtrl(ctrl => ctrl.tickClock?.());
 }, 1000);
+
+// 切回桌面或窗口从系统遮挡态恢复可见时，0ms 解除暂停并通知宿主立刻复核遮挡状态
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.visible) {
+    if (document.body.classList.contains("paused")) {
+      document.body.classList.remove("paused");
+      eachActiveCtrl(ctrl => ctrl.tickClock?.());
+    }
+    postHost({ type: "checkOcclusionNow" });
+  }
+});
 
 // 全局统一「样式 B」胶囊浮层提示（拦截并替代所有浏览器原生 title 样式 A）
 (function installGlobalStyleBTooltip() {

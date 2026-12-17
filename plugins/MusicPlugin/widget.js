@@ -139,20 +139,7 @@ export function mount(el, ctx) {
         <div class="mu-list-pane"></div>
       </div>
 
-      <div class="mu-spectrum" aria-hidden="true">${Array.from({ length: 32 }, (_, i) => {
-        const pos = i / 31;
-        // 双峰频谱包络（低频鼓点 + 人声中频峰，两端自然收束）
-        const env = 0.44 + 0.56 * Math.max(
-          Math.exp(-Math.pow((pos - 0.24) / 0.22, 2)),
-          0.92 * Math.exp(-Math.pow((pos - 0.68) / 0.24, 2))
-        );
-        const scale = Math.min(1, Math.max(0.50, env * (0.86 + ((i * 7) % 5) * 0.04))).toFixed(2);
-        const band = i % 4;
-        const durs = [0.46, 0.62, 0.54, 0.74];
-        const dur = (durs[band] + ((i * 11) % 7) * 0.03).toFixed(2);
-        const delay = (-(((i * 19 + 5) % 29) * 0.027)).toFixed(3);
-        return `<i class="b${band}" style="--eq-scale:${scale};--eq-dur:${dur}s;--eq-delay:${delay}s"></i>`;
-      }).join("")}</div>
+      <div class="mu-spectrum" aria-hidden="true"><canvas class="mu-spec-canvas"></canvas></div>
     </div>`;
 
   const slimTitle = root.querySelector(".mu-slim-title");
@@ -183,7 +170,8 @@ export function mount(el, ctx) {
   const lrcWallEl = root.querySelector(".mu-lrc-wall");
   const listPaneEl = root.querySelector(".mu-list-pane");
   const spectrumEl = root.querySelector(".mu-spectrum");
-  const specBars = spectrumEl ? [...spectrumEl.querySelectorAll("i")] : [];
+  const specCanvas = root.querySelector(".mu-spec-canvas");
+  const specCtx = specCanvas ? specCanvas.getContext("2d", { alpha: true, desynchronized: false }) : null;
 
   const playBtns = [...root.querySelectorAll(".mu-btn.play")];
   root.querySelectorAll(".mu-btn.prev").forEach(b => b.addEventListener("click", e => {
@@ -215,6 +203,12 @@ export function mount(el, ctx) {
   function syncVinylState() {
     el.classList.toggle("mu-vinyl", !!cfg.vinylMode);
     el.classList.toggle("mu-playing", !!isPlaying);
+    if (!cfg.vinylMode) {
+      vinylAngleDeg = 0;
+      artEl.style.transform = "";
+    }
+    applyArtwork(latestCoverUrl);
+    syncPlaybackLoop();
   }
 
   // 点击歌曲头像/唱片切换唱片模式与方形封面
@@ -734,13 +728,8 @@ export function mount(el, ctx) {
       } else {
         wallTrack.style.transform = `translateY(${offsetY}px)`;
       }
-      if (idx !== prevIdx && prevIdx >= 0 && isPlaying && spectrumEl && !spectrumEl.classList.contains("is-live")) {
-        spectrumEl.classList.add("is-kick");
-        if (beatKickTimer) clearTimeout(beatKickTimer);
-        beatKickTimer = setTimeout(() => {
-          beatKickTimer = null;
-          spectrumEl.classList.remove("is-kick");
-        }, 180);
+      if (idx !== prevIdx && prevIdx >= 0 && isPlaying && performance.now() >= liveAudioUntilMs) {
+        syntheticKickUntilMs = performance.now() + 180;
       }
     }
   }
@@ -861,14 +850,10 @@ export function mount(el, ctx) {
     playBtns.forEach(b => { b.innerHTML = btnSvg; });
     syncVinylState();
 
-    if (m.hasSession && m.coverDataUrl) {
-      artEl.style.backgroundImage = `url("${m.coverDataUrl}")`;
-      artEl.classList.add("has-cover");
-      artEl.innerHTML = "";
-    } else {
-      artEl.style.backgroundImage = "";
-      artEl.classList.remove("has-cover");
-      artEl.innerHTML = NOTE_SVG;
+    const nextCoverUrl = (m.hasSession && m.coverDataUrl) ? m.coverDataUrl : "";
+    if (nextCoverUrl !== latestCoverUrl) {
+      latestCoverUrl = nextCoverUrl;
+      applyArtwork(nextCoverUrl);
     }
 
     const trackKey = streamDetect.active
@@ -947,48 +932,412 @@ export function mount(el, ctx) {
     renderLyricsAndProgress();
   }
 
+  // 1) 唱片中心孔一次性离屏烘焙：消除旋转帧 120Hz CSS mask-image 离屏 RenderPass，零视觉损耗
+  let latestCoverUrl = "";
+  let lastAppliedArtKey = "";
+  let artBakeSeq = 0;
+  const bakedVinylCache = new Map();
+
+  function punchVinylCenterHole(ctx2d, size) {
+    const cx = size * 0.5;
+    const holeR = size * 0.091; // 与 Large 106px / 9.5px 中心孔比例一致
+    ctx2d.save();
+    ctx2d.globalCompositeOperation = "destination-out";
+    const g = ctx2d.createRadialGradient(cx, cx, Math.max(1, holeR - 1.2), cx, cx, holeR + 0.9);
+    g.addColorStop(0, "rgba(0,0,0,1)");
+    g.addColorStop(0.7, "rgba(0,0,0,1)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx2d.fillStyle = g;
+    ctx2d.beginPath();
+    ctx2d.arc(cx, cx, holeR + 1.2, 0, Math.PI * 2);
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
+  function bakeDefaultVinylDataUrl(theme) {
+    const size = 220;
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = size;
+    const gctx = c.getContext("2d");
+    if (!gctx) return "";
+    const cx = size * 0.5;
+    gctx.save();
+    gctx.beginPath();
+    gctx.arc(cx, cx, cx, 0, Math.PI * 2);
+    gctx.clip();
+
+    const isLight = theme === "light";
+    if (typeof gctx.createConicGradient === "function") {
+      const cg = gctx.createConicGradient((18 * Math.PI) / 180, cx, cx);
+      const stops = isLight
+        ? [
+            [0.0, "#9ca4b4"], [0.072, "#bcc4d2"], [0.122, "rgba(128,216,255,.95)"],
+            [0.155, "rgba(255,255,255,.98)"], [0.194, "rgba(255,154,196,.92)"],
+            [0.261, "#aeb6c6"], [0.417, "#8b93a4"], [0.561, "#b5bdcc"],
+            [0.617, "rgba(168,148,255,.92)"], [0.655, "rgba(255,255,255,.98)"],
+            [0.694, "rgba(118,228,212,.92)"], [0.761, "#aeb6c6"], [1.0, "#9ca4b4"]
+          ]
+        : [
+            [0.0, "#2a2d37"], [0.072, "#424756"], [0.122, "rgba(130,226,255,.92)"],
+            [0.155, "rgba(255,255,255,.96)"], [0.194, "rgba(255,152,198,.88)"],
+            [0.255, "#343846"], [0.411, "#22252f"], [0.561, "#3b4050"],
+            [0.617, "rgba(164,142,255,.90)"], [0.655, "rgba(255,255,255,.95)"],
+            [0.694, "rgba(116,232,218,.88)"], [0.761, "#343846"], [1.0, "#2a2d37"]
+          ];
+      for (const [p, col] of stops) cg.addColorStop(p, col);
+      gctx.fillStyle = cg;
+    } else {
+      gctx.fillStyle = isLight ? "#aeb6c6" : "#2e313d";
+    }
+    gctx.fillRect(0, 0, size, size);
+
+    gctx.strokeStyle = isLight ? "rgba(255,255,255,.20)" : "rgba(255,255,255,.07)";
+    gctx.lineWidth = 1;
+    for (let r = 28; r < cx - 2; r += 6) {
+      gctx.beginPath();
+      gctx.arc(cx, cx, r, 0, Math.PI * 2);
+      gctx.stroke();
+    }
+    gctx.restore();
+    punchVinylCenterHole(gctx, size);
+    const out = c.toDataURL("image/png");
+    c.width = 0;
+    c.height = 0;
+    return out;
+  }
+
+  function applyArtwork(coverUrl) {
+    const theme = document.body.dataset.theme || "dark";
+    const key = `${cfg.vinylMode ? "v" : "s"}|${theme}|${coverUrl || ""}`;
+    if (key === lastAppliedArtKey) return;
+    lastAppliedArtKey = key;
+
+    if (!cfg.vinylMode) {
+      artBakeSeq++;
+      if (coverUrl) {
+        artEl.style.backgroundImage = `url("${coverUrl}")`;
+        artEl.classList.add("has-cover");
+        artEl.innerHTML = "";
+      } else {
+        artEl.style.backgroundImage = "";
+        artEl.classList.remove("has-cover");
+        artEl.innerHTML = NOTE_SVG;
+      }
+      return;
+    }
+
+    const cacheKey = `${theme}|${coverUrl || "__default__"}`;
+    const cached = bakedVinylCache.get(cacheKey);
+    if (cached) {
+      artEl.style.backgroundImage = `url("${cached}")`;
+      artEl.classList.add("has-cover");
+      artEl.innerHTML = "";
+      return;
+    }
+
+    if (!coverUrl) {
+      const defUrl = bakeDefaultVinylDataUrl(theme);
+      if (defUrl) {
+        bakedVinylCache.set(cacheKey, defUrl);
+        artEl.style.backgroundImage = `url("${defUrl}")`;
+        artEl.classList.add("has-cover");
+        artEl.innerHTML = "";
+      } else {
+        artEl.style.backgroundImage = "";
+        artEl.classList.remove("has-cover");
+        artEl.innerHTML = NOTE_SVG;
+      }
+      return;
+    }
+
+    // 先显示原图实现 0ms 切换，随后 <3ms 完成中心孔烘焙替换
+    artEl.style.backgroundImage = `url("${coverUrl}")`;
+    artEl.classList.add("has-cover");
+    artEl.innerHTML = "";
+    const mySeq = ++artBakeSeq;
+    const img = new Image();
+    img.onload = () => {
+      try {
+        if (mySeq !== artBakeSeq || !cfg.vinylMode) return;
+        const size = 220;
+        const c = document.createElement("canvas");
+        c.width = size;
+        c.height = size;
+        const gctx = c.getContext("2d");
+        if (!gctx) return;
+        const iw = img.naturalWidth || size;
+        const ih = img.naturalHeight || size;
+        const sc = Math.max(size / iw, size / ih);
+        const dw = iw * sc;
+        const dh = ih * sc;
+        gctx.save();
+        gctx.beginPath();
+        gctx.arc(size * 0.5, size * 0.5, size * 0.5, 0, Math.PI * 2);
+        gctx.clip();
+        gctx.drawImage(img, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
+        gctx.restore();
+        punchVinylCenterHole(gctx, size);
+        const dataUrl = c.toDataURL("image/png");
+        c.width = 0;
+        c.height = 0;
+        if (bakedVinylCache.size > 12) bakedVinylCache.clear();
+        bakedVinylCache.set(cacheKey, dataUrl);
+        if (mySeq === artBakeSeq && cfg.vinylMode) {
+          artEl.style.backgroundImage = `url("${dataUrl}")`;
+        }
+      } finally {
+        img.onload = null;
+        img.onerror = null;
+        img.src = "";
+      }
+    };
+    img.onerror = () => {
+      img.onload = null;
+      img.onerror = null;
+      img.src = "";
+    };
+    img.src = coverUrl;
+  }
+
+  // 2) 黑胶旋转 + 32 柱 HiDPI Canvas 频谱共帧 60Hz 渲染（120Hz+ 高刷屏锁 60fps 省一半 DWM/GPU 合成，休眠 0% 占用）
+  const BAND_COUNT = 32;
+  const specEnvelopes = new Float32Array(BAND_COUNT);
+  const specPhases = new Float32Array(BAND_COUNT);
+  const specSpeeds = new Float32Array(BAND_COUNT);
+  for (let i = 0; i < BAND_COUNT; i++) {
+    const pos = i / (BAND_COUNT - 1);
+    const env = 0.44 + 0.56 * Math.max(
+      Math.exp(-Math.pow((pos - 0.24) / 0.22, 2)),
+      0.92 * Math.exp(-Math.pow((pos - 0.68) / 0.24, 2))
+    );
+    specEnvelopes[i] = Math.min(1, Math.max(0.50, env * (0.86 + ((i * 7) % 5) * 0.04)));
+    specPhases[i] = ((i * 19 + 5) % 29) * 0.41;
+    specSpeeds[i] = 5.4 + (i % 4) * 1.15 + ((i * 11) % 7) * 0.22;
+  }
+  const targetBands = new Float32Array(BAND_COUNT);
+  const renderBands = new Float32Array(BAND_COUNT).fill(0.16);
+  let vinylAngleDeg = 0;
+  let animRafId = 0;
+  let lastFrameDrawMs = 0;
+  let liveAudioUntilMs = 0;
+  let syntheticKickUntilMs = 0;
+  let liveKickActive = false;
+  let specCssW = 0;
+  let specCssH = 0;
+  let specDpr = 0;
+  let specGradTheme = "";
+  let specGradNormal = null;
+  let specGradKick = null;
+  let specCanvasDirty = true;
+
+  function ensureSpecCanvasReady() {
+    if (!specCanvas || !specCtx || !spectrumEl) return false;
+    const w = spectrumEl.clientWidth - 4;
+    const h = spectrumEl.clientHeight - 2;
+    if (w <= 4 || h <= 4) return false;
+    const dpr = window.devicePixelRatio || 1;
+    const theme = document.body.dataset.theme || "dark";
+    if (w !== specCssW || h !== specCssH || dpr !== specDpr) {
+      specCssW = w;
+      specCssH = h;
+      specDpr = dpr;
+      specCanvas.width = Math.max(1, Math.round(w * dpr));
+      specCanvas.height = Math.max(1, Math.round(h * dpr));
+      specGradTheme = "";
+      specCanvasDirty = true;
+    }
+    if (specGradTheme !== theme || !specGradNormal || !specGradKick) {
+      specGradTheme = theme;
+      const g1 = specCtx.createLinearGradient(0, 0, 0, h);
+      const g2 = specCtx.createLinearGradient(0, 0, 0, h);
+      if (theme === "light") {
+        g1.addColorStop(0, "#ff6b4a");
+        g1.addColorStop(0.5, "#f02d6e");
+        g1.addColorStop(1, "#7a49ff");
+        g2.addColorStop(0, "#ff8266");
+        g2.addColorStop(0.5, "#ff4d88");
+        g2.addColorStop(1, "#946bff");
+      } else {
+        g1.addColorStop(0, "#ff7a59");
+        g1.addColorStop(0.48, "#ff3d77");
+        g1.addColorStop(1, "#8b5cff");
+        g2.addColorStop(0, "#ff9375");
+        g2.addColorStop(0.48, "#ff5c8e");
+        g2.addColorStop(1, "#a47dff");
+      }
+      specGradNormal = g1;
+      specGradKick = g2;
+      specCanvasDirty = true;
+    }
+    return true;
+  }
+
+  function drawSpectrumCanvas(kickNow) {
+    if (!ensureSpecCanvasReady()) return;
+    const w = specCssW;
+    const h = specCssH;
+    const dpr = specDpr;
+    specCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    specCtx.clearRect(0, 0, w, h);
+
+    const gap = 3;
+    const barW = Math.max(2, (w - gap * (BAND_COUNT - 1)) / BAND_COUNT);
+    const radius = barW * 0.5;
+    specCtx.fillStyle = kickNow ? specGradKick : specGradNormal;
+    const baseRestAlpha = (document.body.dataset.theme === "light") ? 0.68 : 0.72;
+
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const val = Math.max(0.10, Math.min(1, renderBands[i]));
+      const barH = Math.max(barW, val * h);
+      const x = i * (barW + gap);
+      const y = h - barH;
+      specCtx.globalAlpha = isPlaying ? (0.36 + val * 0.64) : baseRestAlpha;
+      specCtx.beginPath();
+      if (typeof specCtx.roundRect === "function") {
+        specCtx.roundRect(x, y, barW, barH, radius);
+      } else {
+        specCtx.rect(x, y, barW, barH);
+      }
+      specCtx.fill();
+    }
+    specCtx.globalAlpha = 1;
+    specCanvasDirty = false;
+  }
+
+  function isSpectrumVisible() {
+    return (ctx.instance.size || "Medium") === "Large";
+  }
+
+  function isUiPausedOrHidden() {
+    return document.body.classList.contains("paused") || el.classList.contains("is-stack-hidden");
+  }
+
+  function hasSpectrumSettledAtRest() {
+    for (let i = 0; i < BAND_COUNT; i++) {
+      if (Math.abs(renderBands[i] - 0.16) > 0.008) return false;
+    }
+    return true;
+  }
+
+  function stopPlaybackLoop() {
+    if (animRafId) {
+      cancelAnimationFrame(animRafId);
+      animRafId = 0;
+    }
+    lastFrameDrawMs = 0;
+  }
+
+  function tickPlaybackAnim(now) {
+    animRafId = 0;
+    if (isUiPausedOrHidden()) {
+      lastFrameDrawMs = 0;
+      return;
+    }
+    const specVis = isSpectrumVisible();
+    const needSpin = isPlaying && !!cfg.vinylMode;
+    const needSpec = specVis && (isPlaying || !hasSpectrumSettledAtRest());
+    if (!needSpin && !needSpec) {
+      if (specVis && specCanvasDirty) drawSpectrumCanvas(false);
+      lastFrameDrawMs = 0;
+      return;
+    }
+
+    // 120Hz/144Hz/240Hz 显示器上锁定 60 FPS（每 2 帧垂直同步提交 1 次），60Hz 屏保持满帧 60 FPS
+    if (lastFrameDrawMs > 0 && (now - lastFrameDrawMs) < 15.4) {
+      animRafId = requestAnimationFrame(tickPlaybackAnim);
+      return;
+    }
+    const dtSec = lastFrameDrawMs > 0 ? Math.min(0.1, (now - lastFrameDrawMs) / 1000) : (1 / 60);
+    lastFrameDrawMs = now;
+
+    if (needSpin) {
+      vinylAngleDeg = (vinylAngleDeg + dtSec * (360 / 9.5)) % 360;
+      artEl.style.transform = `rotate(${vinylAngleDeg.toFixed(2)}deg)`;
+    }
+
+    if (specVis) {
+      const liveMode = isPlaying && now < liveAudioUntilMs;
+      const tSec = now * 0.001;
+      const lerpK = Math.min(1, dtSec * (liveMode ? 22 : 14));
+      let maxDelta = 0;
+      for (let i = 0; i < BAND_COUNT; i++) {
+        let tgt = 0.16;
+        if (isPlaying) {
+          if (liveMode) {
+            tgt = 0.10 + targetBands[i] * 0.90;
+          } else {
+            const wave = 0.5 + 0.5 * Math.sin(tSec * specSpeeds[i] + specPhases[i]);
+            tgt = (0.18 + 0.78 * wave * wave) * specEnvelopes[i];
+          }
+        }
+        const prev = renderBands[i];
+        const next = prev + (tgt - prev) * lerpK;
+        const d = Math.abs(next - prev);
+        if (d > maxDelta) maxDelta = d;
+        renderBands[i] = next;
+      }
+      const kickNow = isPlaying && (liveMode ? liveKickActive : now < syntheticKickUntilMs);
+      if (maxDelta > 0.0025 || specCanvasDirty) {
+        drawSpectrumCanvas(kickNow);
+      }
+    }
+
+    animRafId = requestAnimationFrame(tickPlaybackAnim);
+  }
+
+  function syncPlaybackLoop() {
+    if (isUiPausedOrHidden()) {
+      stopPlaybackLoop();
+      return;
+    }
+    const specVis = isSpectrumVisible();
+    const shouldRun = (isPlaying && (!!cfg.vinylMode || specVis)) || (specVis && !hasSpectrumSettledAtRest());
+    if (shouldRun) {
+      if (!animRafId) {
+        lastFrameDrawMs = 0;
+        animRafId = requestAnimationFrame(tickPlaybackAnim);
+      }
+    } else {
+      stopPlaybackLoop();
+      if (specVis && specCanvasDirty) drawSpectrumCanvas(false);
+    }
+  }
+
+  function clearLiveSpectrum() {
+    liveAudioUntilMs = 0;
+    liveKickActive = false;
+    targetBands.fill(0);
+    syncPlaybackLoop();
+  }
+
+  function onAudioSpectrum(bands) {
+    if (!specCanvas || !Array.isArray(bands) || !bands.length) return;
+    if (isUiPausedOrHidden() || !isPlaying) return;
+    liveAudioUntilMs = performance.now() + 1100;
+    for (let i = 0; i < BAND_COUNT; i++) {
+      targetBands[i] = Math.max(0, Math.min(100, Number(bands[i]) || 0)) / 100;
+    }
+    const lowAvg = ((Number(bands[0]) || 0) + (Number(bands[1]) || 0) + (Number(bands[2]) || 0)) / 3;
+    liveKickActive = lowAvg > 66;
+    syncPlaybackLoop();
+  }
+
+  // 监听面板暂停态、主题切换与堆叠显隐，实现 0ms 休眠与唤醒
+  const stateObs = new MutationObserver(() => {
+    applyArtwork(latestCoverUrl);
+    specCanvasDirty = true;
+    syncPlaybackLoop();
+  });
+  stateObs.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme"] });
+  stateObs.observe(el, { attributes: true, attributeFilter: ["class"] });
+
   syncTabs();
   syncVinylState();
   syncVolumeFromSwitches(ctx.getSwitches?.());
   el.prepend(root);
-  let liveSpecTimer = null;
-  function clearLiveSpectrum() {
-    if (liveSpecTimer) {
-      clearTimeout(liveSpecTimer);
-      liveSpecTimer = null;
-    }
-    if (!spectrumEl || !spectrumEl.classList.contains("is-live")) return;
-    spectrumEl.classList.remove("is-live", "is-kick");
-    specBars.forEach(b => {
-      b.style.transform = "";
-      b.style.opacity = "";
-    });
-  }
-
-  function onAudioSpectrum(bands) {
-    if (!spectrumEl || !specBars.length || !Array.isArray(bands) || !bands.length) return;
-    if (document.body.classList.contains("paused")) return;
-    const hasSignal = isPlaying && bands.some(v => Number(v) > 2);
-    if (!hasSignal) {
-      if (!isPlaying) clearLiveSpectrum();
-      return;
-    }
-    if (!spectrumEl.classList.contains("is-live")) {
-      spectrumEl.classList.add("is-live");
-    }
-    if (liveSpecTimer) clearTimeout(liveSpecTimer);
-    liveSpecTimer = setTimeout(clearLiveSpectrum, 750);
-    const n = specBars.length;
-    for (let i = 0; i < n; i++) {
-      const raw = Math.max(0, Math.min(100, Number(bands[i]) || 0)) / 100;
-      const scale = (0.10 + raw * 0.90).toFixed(3);
-      const op = (0.36 + raw * 0.64).toFixed(2);
-      const b = specBars[i];
-      b.style.transform = `scaleY(${scale})`;
-      b.style.opacity = op;
-    }
-    const lowAvg = ((Number(bands[0]) || 0) + (Number(bands[1]) || 0) + (Number(bands[2]) || 0)) / 3;
-    spectrumEl.classList.toggle("is-kick", lowAvg > 66);
+  if (isSpectrumVisible()) {
+    requestAnimationFrame(() => drawSpectrumCanvas(false));
   }
 
   updateFromMedia(ctx.getTelemetry()?.media);
@@ -1043,12 +1392,16 @@ export function mount(el, ctx) {
     },
     onResize() {
       lastActiveLyricIdx = -2;
+      specCanvasDirty = true;
       renderLyricsAndProgress(true);
       renderListPane();
+      syncPlaybackLoop();
     },
     unmount() {
       if (volCommitTimer) clearTimeout(volCommitTimer);
       if (beatKickTimer) clearTimeout(beatKickTimer);
+      stopPlaybackLoop();
+      stateObs.disconnect();
       clearLiveSpectrum();
       clearRetryTimer();
       clearNextLyricWake();

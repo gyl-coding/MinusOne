@@ -2,8 +2,8 @@ use crate::edge_trigger::EdgeTriggerWindow;
 use crate::licensing::LicenseService;
 use crate::models::{
     calculate_max_columns_for_screen, calculate_panel_height, calculate_panel_width,
-    get_max_allowed_columns, AppSettings, ThemeMode, WallpaperInfo, WidgetInstance, WidgetSize,
-    EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT, EDGE_MARGIN_TOP, MIN_COLS,
+    get_max_allowed_columns, AppSettings, MediaSnapshot, ThemeMode, WallpaperInfo, WidgetInstance,
+    WidgetSize, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT, EDGE_MARGIN_TOP, MIN_COLS,
 };
 use crate::notification::{AbsorbedBannerItem, NotificationService};
 use crate::plugins::WidgetPluginManager;
@@ -30,7 +30,8 @@ use crate::win32::{
     activate_window, apply_win11_backdrop, get_cursor_pos_px, get_wallpaper_path,
     get_wallpaper_style_and_tile, hide_from_alt_tab, is_area_covered_by_visible_app_window,
     is_foreground_in_fullscreen_mode, is_fullscreen_game_running, is_mouse_button_down,
-    is_window_foreground, move_to_docked_desktop_bottom, move_to_docked_topmost,
+    is_sidebar_occluded_or_fullscreen_present, is_window_covered_in_z_order, is_window_foreground,
+    move_to_docked_desktop_bottom, move_to_docked_topmost,
     move_to_invisible_wakeup_corner_and_promote, primary_screen_metrics, promote_topmost,
     reassert_desktop_bottom, set_click_through, set_desktop_owner, set_topmost,
     show_notify_overlay_topmost,
@@ -89,6 +90,7 @@ pub struct SidebarRuntimeState {
     pub focus_deadline_body: String,
     pub reminder_check_tick: u32,
     pub current_wallpaper_path: Option<PathBuf>,
+    pub last_pushed_cover_sig: String,
 }
 
 pub struct AppCore {
@@ -267,6 +269,7 @@ impl AppCore {
                 focus_deadline_body: String::new(),
                 reminder_check_tick: 0,
                 current_wallpaper_path: None,
+                last_pushed_cover_sig: String::new(),
             }),
             auto_hide_gen: AtomicU64::new(0),
             hide_fallback_gen: AtomicU64::new(0),
@@ -312,10 +315,20 @@ impl AppCore {
         core.native_data.set_media_listener(
             move || c_med_open.state.lock().is_open,
             move |media| {
-                c_med_push.post_to_web(json!({
-                    "type": "telemetry",
-                    "media": media
-                }));
+                let is_playing = media.has_session && media.is_playing;
+                let is_occ = {
+                    let mut st = c_med_push.state.lock();
+                    st.last_media_playing = is_playing;
+                    st.is_occluded_paused
+                };
+                c_med_push.sync_audio_spectrum_active();
+                if !is_occ {
+                    let media_val = c_med_push.prepare_media_payload(media, false);
+                    c_med_push.post_to_web(json!({
+                        "type": "telemetry",
+                        "media": media_val
+                    }));
+                }
             },
         );
 
@@ -375,6 +388,7 @@ impl AppCore {
         let delay_ms = self.state.lock().settings.hover_trigger_delay_ms;
         let c_sup = self.clone();
         let c_trig = self.clone();
+        let c_env = self.clone();
         let et = EdgeTriggerWindow::create(
             delay_ms,
             move || {
@@ -391,6 +405,22 @@ impl AppCore {
             },
             move || {
                 c_trig.on_right_edge_triggered();
+            },
+            move || {
+                let should_check = {
+                    let st = c_env.state.lock();
+                    st.is_open && !st.is_floating_overlay
+                };
+                if should_check {
+                    let c_chk = c_env.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let was_occ = c_chk.state.lock().is_occluded_paused;
+                        let now_occ = c_chk.sync_occlusion_pause();
+                        if was_occ && !now_occ {
+                            c_chk.push_live_telemetry(false).await;
+                        }
+                    });
+                }
             },
         );
         *self.edge_trigger.lock() = Some(et);
@@ -495,9 +525,10 @@ impl AppCore {
                 last_pos_at = Instant::now();
                 if sig != last_sig || pos_jumped {
                     last_sig = sig;
+                    let media_val = c_med.prepare_media_payload(media, false);
                     c_med.post_to_web(json!({
                         "type": "telemetry",
-                        "media": media
+                        "media": media_val
                     }));
                 }
             }
@@ -585,6 +616,7 @@ impl AppCore {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(6)).await;
             c_upd.update.check_and_auto_download(false).await;
+            c_upd.try_auto_apply_ready_update();
 
             let mut interval = tokio::time::interval(Duration::from_secs(300));
             loop {
@@ -593,6 +625,7 @@ impl AppCore {
                 if c_upd.update.should_run_scheduled_check(hrs) {
                     c_upd.update.check_and_auto_download(false).await;
                 }
+                c_upd.try_auto_apply_ready_update();
             }
         });
     }
@@ -988,21 +1021,29 @@ impl AppCore {
     }
 
     pub fn should_allow_right_edge_trigger(&self) -> bool {
-        let (right_enabled, active_float, desktop_always) = {
+        let (right_enabled, active_float, desktop_always, is_visible, h_raw) = {
             let st = self.state.lock();
             (
                 st.settings.right_edge_float_enabled,
                 st.is_floating_overlay && !st.is_sliding_out,
                 st.settings.desktop_always_visible,
+                st.is_visible,
+                st.hwnd,
             )
         };
-        if !right_enabled || active_float {
+        if !right_enabled {
             return false;
         }
-        if !desktop_always {
+        let (l, t, w, h) = self.panel_bounds_dip();
+        let hwnd = HWND(h_raw as *mut c_void);
+        if active_float {
+            return h_raw != 0 && is_window_covered_in_z_order(hwnd, l, t, w, h);
+        }
+        if !desktop_always || !is_visible {
             return true;
         }
-        self.is_sidebar_area_occluded() || is_foreground_in_fullscreen_mode()
+        is_sidebar_occluded_or_fullscreen_present(hwnd, l, t, w, h, 0.002)
+            || is_foreground_in_fullscreen_mode()
     }
 
     fn on_ui_thread<F>(&self, f: F)
@@ -1112,6 +1153,10 @@ impl AppCore {
             let has_large_music = st.settings.widgets.iter().any(|w| {
                 (w.type_id == "plugin.music" || w.type_id == "music")
                     && matches!(w.size, WidgetSize::Large)
+                    && (!st.settings.widget_stacking_enabled
+                        || w.stack_id.is_none()
+                        || w.stack_active
+                        || st.is_editing_in_web)
             });
             st.is_open
                 && !st.is_sliding_out
@@ -1437,6 +1482,8 @@ impl AppCore {
                 if st.is_elevating {
                     return;
                 }
+                st.floating_opened_at = Some(Instant::now());
+                let cur_seq = st.elevate_seq;
                 let hr = st.hwnd;
                 drop(st);
                 self.on_ui_thread(move || {
@@ -1445,6 +1492,8 @@ impl AppCore {
                     activate_window(h);
                     promote_topmost(h);
                 });
+                self.post_to_web(json!({ "type": "slideIn", "seq": cur_seq }));
+                self.start_floating_dismiss_watch();
                 return;
             }
             st.is_sliding_out = false;
@@ -1731,6 +1780,15 @@ impl AppCore {
         cx >= left && cy >= top && cy <= top + h
     }
 
+    fn is_cursor_in_right_edge_band(&self) -> bool {
+        let (cx_px, cy_px) = get_cursor_pos_px();
+        let m = primary_screen_metrics();
+        let cx = (cx_px as f64) / m.scale_x;
+        let cy = (cy_px as f64) / m.scale_y;
+        let (left, _, _, _) = self.panel_bounds_dip();
+        cx >= left && cy >= 38.0
+    }
+
     fn schedule_auto_hide(self: &Arc<Self>) {
         let gen = self.auto_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let delay_ms = {
@@ -1762,9 +1820,10 @@ impl AppCore {
         let c = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(90));
+            let mut leave_hide_scheduled = false;
             loop {
                 interval.tick().await;
-                let (keep_running, can_dismiss_click, opened_at) = {
+                let (keep_running, can_dismiss_click, opened_at, h_raw) = {
                     let st = c.state.lock();
                     if !st.is_open || !st.is_floating_overlay || st.is_sliding_out {
                         c.floating_watch_running.store(false, Ordering::SeqCst);
@@ -1774,24 +1833,47 @@ impl AppCore {
                         && !st.is_modal_dialog_open
                         && !st.is_editing_in_web
                         && !st.is_settings_open_in_web;
-                    (true, dismissable, st.floating_opened_at)
+                    (true, dismissable, st.floating_opened_at, st.hwnd)
                 };
                 if !keep_running {
                     c.floating_watch_running.store(false, Ordering::SeqCst);
                     return;
                 }
                 if !can_dismiss_click {
+                    leave_hide_scheduled = false;
                     continue;
                 }
-                if let Some(t0) = opened_at {
-                    if t0.elapsed() < Duration::from_millis(280) {
-                        continue;
-                    }
+                let elapsed = opened_at
+                    .map(|t0| t0.elapsed())
+                    .unwrap_or(Duration::from_secs(10));
+                if elapsed < Duration::from_millis(280) {
+                    continue;
                 }
                 if is_mouse_button_down() && !c.is_cursor_inside_panel_bounds() {
                     c.slide_out();
                     c.floating_watch_running.store(false, Ordering::SeqCst);
                     return;
+                }
+                let inside_or_edge = c.is_cursor_inside_sidebar_or_right_edge();
+                if elapsed >= Duration::from_millis(420) && c.can_auto_hide_now() {
+                    if !inside_or_edge {
+                        if !leave_hide_scheduled {
+                            leave_hide_scheduled = true;
+                            c.schedule_auto_hide();
+                        }
+                    } else {
+                        leave_hide_scheduled = false;
+                    }
+                } else {
+                    leave_hide_scheduled = false;
+                }
+                if elapsed >= Duration::from_millis(750) && !inside_or_edge && h_raw != 0 {
+                    let (l, t, w, h) = c.panel_bounds_dip();
+                    if is_window_covered_in_z_order(HWND(h_raw as *mut c_void), l, t, w, h) {
+                        c.slide_out();
+                        c.floating_watch_running.store(false, Ordering::SeqCst);
+                        return;
+                    }
                 }
             }
         });
@@ -1914,11 +1996,14 @@ impl AppCore {
         }
         if should_slide {
             // When right-edge hover opens the sidebar over a fullscreen app without clicking, Windows Foreground Lock
-            // may bounce activation back to the fullscreen app while the cursor is still inside the sidebar.
+            // may bounce activation back to the fullscreen app while the cursor is still near the right edge.
             if floating_opened_at
-                .map(|t| t.elapsed() < Duration::from_millis(650))
+                .map(|t| {
+                    t.elapsed() < Duration::from_millis(650)
+                        && (t.elapsed() < Duration::from_millis(380)
+                            || self.is_cursor_in_right_edge_band())
+                })
                 .unwrap_or(false)
-                && self.is_cursor_inside_sidebar_or_right_edge()
                 && !is_mouse_button_down()
             {
                 return;
@@ -2010,6 +2095,80 @@ impl AppCore {
         }
     }
 
+    fn prepare_media_payload(&self, mut media: MediaSnapshot, force_cover: bool) -> Value {
+        let cover_sig = match media.cover_data_url.as_deref() {
+            Some(url) if !url.is_empty() => {
+                let bytes = url.as_bytes();
+                let prefix = &bytes[..bytes.len().min(32)];
+                let suffix = &bytes[bytes.len().saturating_sub(32)..];
+                format!(
+                    "{}|{}|{}|{}|{:x?}|{:x?}",
+                    media.app_id,
+                    media.title,
+                    media.artist,
+                    bytes.len(),
+                    prefix,
+                    suffix
+                )
+            }
+            _ => String::new(),
+        };
+        let mut cover_unchanged = false;
+        {
+            let mut st = self.state.lock();
+            if !force_cover && !cover_sig.is_empty() && st.last_pushed_cover_sig == cover_sig {
+                cover_unchanged = true;
+                media.cover_data_url = None;
+            } else {
+                st.last_pushed_cover_sig = cover_sig;
+            }
+        }
+        let mut val = serde_json::to_value(media).unwrap_or(Value::Null);
+        if cover_unchanged {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("coverUnchanged".to_string(), Value::Bool(true));
+            }
+        }
+        val
+    }
+
+    fn try_auto_apply_ready_update(self: &Arc<Self>) -> bool {
+        let (enabled, busy_ui, game_mode) = {
+            let st = self.state.lock();
+            (
+                st.settings.auto_update_enabled,
+                st.is_editing_in_web || st.is_modal_dialog_open,
+                st.settings.game_mode_enabled,
+            )
+        };
+        if !enabled || busy_ui || (game_mode && is_fullscreen_game_running()) {
+            return false;
+        }
+        let snap = self.update.current();
+        if !snap.is_supported || snap.status != "ready" {
+            return false;
+        }
+        let Some(ver) = snap.latest_version.as_deref() else {
+            return false;
+        };
+        if !self.update.can_auto_install_version(ver) {
+            return false;
+        }
+        self.update.mark_auto_install_launched(ver);
+        match self.update.try_launch_pending_update() {
+            Ok(()) => {
+                self.clipboard.detach();
+                self.file_drop.stop();
+                self.app.exit(0);
+                true
+            }
+            Err(err) => {
+                crate::log::warn(format!("自动更新静默启动失败：{err}"));
+                false
+            }
+        }
+    }
+
     async fn push_initial_state(self: &Arc<Self>) {
         let m = primary_screen_metrics();
         let max_screen_cols = calculate_max_columns_for_screen(m.work_width_dip());
@@ -2053,6 +2212,7 @@ impl AppCore {
             )
         };
 
+        let initial_media_val = self.prepare_media_payload(initial_media, true);
         self.post_to_web(json!({
             "type": "init",
             "settings": settings,
@@ -2063,7 +2223,7 @@ impl AppCore {
             "pluginConfigs": plugin_configs,
             "widgetConfigs": widget_configs,
             "switches": switches,
-            "media": initial_media,
+            "media": initial_media_val,
             "bluetoothBatteries": bt_cached,
             "clipboardItems": clipboard_items,
             "fileDrop": file_drop_snap,
@@ -2155,10 +2315,11 @@ impl AppCore {
         let bt = bt_svc.cached();
 
         let media_playing = media.has_session && media.is_playing;
+        let media_val = self.prepare_media_payload(media, false);
         let mut payload = json!({
             "type": "telemetry",
             "metrics": m,
-            "media": media,
+            "media": media_val,
             "switches": switches,
             "bluetoothBatteries": bt,
         });
@@ -2320,6 +2481,7 @@ impl AppCore {
                 }
             }
             "ready" => {
+                self.state.lock().last_pushed_cover_sig.clear();
                 self.push_initial_state().await;
                 let need_tel = {
                     let st = self.state.lock();
@@ -2329,6 +2491,16 @@ impl AppCore {
                     let c = self.clone();
                     tauri::async_runtime::spawn(async move {
                         c.push_live_telemetry(true).await;
+                    });
+                }
+            }
+            "checkOcclusionNow" => {
+                let was_occ = self.state.lock().is_occluded_paused;
+                let now_occ = self.sync_occlusion_pause();
+                if was_occ && !now_occ {
+                    let c = self.clone();
+                    tauri::async_runtime::spawn(async move {
+                        c.push_live_telemetry(false).await;
                     });
                 }
             }
@@ -2404,12 +2576,20 @@ impl AppCore {
                     self.start_settings_focus_watch();
                 }
                 self.apply_backdrop();
+                self.sync_audio_spectrum_active();
                 if should_sink && !self.is_sidebar_area_occluded() {
                     self.sink_to_desktop_in_place();
                 } else if reassert_bottom_h_raw != 0 {
                     self.on_ui_thread(move || {
                         reassert_desktop_bottom(HWND(reassert_bottom_h_raw as *mut c_void));
                     });
+                }
+                let can_try_upd = {
+                    let st = self.state.lock();
+                    !st.is_editing_in_web && !st.is_settings_open_in_web && !st.is_modal_dialog_open
+                };
+                if can_try_upd {
+                    self.try_auto_apply_ready_update();
                 }
             }
             "setColumns" => {
@@ -2532,9 +2712,22 @@ impl AppCore {
                         if !self.license.current().is_pro {
                             return;
                         }
-                        let mut st = self.state.lock();
-                        st.settings.widget_stacking_enabled = val;
-                        self.storage.save_json("settings.json", &st.settings);
+                        {
+                            let mut st = self.state.lock();
+                            st.settings.widget_stacking_enabled = val;
+                            self.storage.save_json("settings.json", &st.settings);
+                        }
+                        self.sync_audio_spectrum_active();
+                    }
+                    "autoUpdateEnabled" => {
+                        {
+                            let mut st = self.state.lock();
+                            st.settings.auto_update_enabled = val;
+                            self.storage.save_json("settings.json", &st.settings);
+                        }
+                        if val {
+                            self.try_auto_apply_ready_update();
+                        }
                     }
                     "notificationShowDetails" => {
                         let mut st = self.state.lock();
@@ -3307,9 +3500,10 @@ impl AppCore {
                     })
                     .await
                     {
+                        let media_val = self.prepare_media_payload(media, false);
                         self.post_to_web(json!({
                             "type": "telemetry",
-                            "media": media
+                            "media": media_val
                         }));
                     }
                     let c_follow = self.clone();
@@ -3372,9 +3566,10 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     if self.update.should_run_scheduled_check(norm) {
-                        let upd = self.update.clone();
+                        let c_upd = self.clone();
                         tauri::async_runtime::spawn(async move {
-                            upd.check_and_auto_download(false).await;
+                            c_upd.update.check_and_auto_download(false).await;
+                            c_upd.try_auto_apply_ready_update();
                         });
                     }
                 }
@@ -3387,6 +3582,8 @@ impl AppCore {
             }
             "installUpdate" => match self.update.try_launch_pending_update() {
                 Ok(()) => {
+                    self.clipboard.detach();
+                    self.file_drop.stop();
                     self.app.exit(0);
                 }
                 Err(err) => {

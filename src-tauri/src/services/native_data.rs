@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, I
 enum SmtcCmd {
     Refresh(Option<SyncSender<MediaSnapshot>>),
     EventTriggered,
+    FollowUpEvent,
     Control {
         action: String,
         app_id: Option<String>,
@@ -54,31 +55,44 @@ struct WatchedSessionTokens {
 #[derive(Default)]
 struct SmtcEventWatcher {
     mgr: Option<GlobalSystemMediaTransportControlsSessionManager>,
+    sessions_dirty: Arc<AtomicBool>,
     bound_ids: Vec<String>,
     watched: Vec<WatchedSessionTokens>,
 }
 
 impl SmtcEventWatcher {
+    fn ensure_manager(
+        &mut self,
+        tx: &Sender<SmtcCmd>,
+    ) -> Option<GlobalSystemMediaTransportControlsSessionManager> {
+        if let Some(ref existing) = self.mgr {
+            return Some(existing.clone());
+        }
+        let fresh_mgr = request_fresh_smtc_manager()?;
+        let tx_s = tx.clone();
+        let dirty_s = self.sessions_dirty.clone();
+        let _ = fresh_mgr.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+            dirty_s.store(true, Ordering::Relaxed);
+            let _ = tx_s.send(SmtcCmd::EventTriggered);
+            Ok(())
+        }));
+        let tx_c = tx.clone();
+        let dirty_c = self.sessions_dirty.clone();
+        let _ = fresh_mgr.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+            dirty_c.store(true, Ordering::Relaxed);
+            let _ = tx_c.send(SmtcCmd::EventTriggered);
+            Ok(())
+        }));
+        self.sessions_dirty.store(true, Ordering::Relaxed);
+        self.mgr = Some(fresh_mgr.clone());
+        Some(fresh_mgr)
+    }
+
     fn sync_subscriptions(
         &mut self,
-        fresh_mgr: &GlobalSystemMediaTransportControlsSessionManager,
         sessions: &[GlobalSystemMediaTransportControlsSession],
         tx: &Sender<SmtcCmd>,
     ) {
-        if self.mgr.is_none() {
-            let tx_s = tx.clone();
-            let _ = fresh_mgr.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_s.send(SmtcCmd::EventTriggered);
-                Ok(())
-            }));
-            let tx_c = tx.clone();
-            let _ = fresh_mgr.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_c.send(SmtcCmd::EventTriggered);
-                Ok(())
-            }));
-            self.mgr = Some(fresh_mgr.clone());
-        }
-
         let ids: Vec<String> = sessions
             .iter()
             .map(|s| {
@@ -88,7 +102,8 @@ impl SmtcEventWatcher {
             })
             .collect();
 
-        if ids == self.bound_ids && self.watched.len() == sessions.len() {
+        let dirty = self.sessions_dirty.swap(false, Ordering::Relaxed);
+        if !dirty && ids == self.bound_ids && self.watched.len() == sessions.len() {
             return;
         }
 
@@ -203,6 +218,9 @@ impl NativeDataService {
                 }
                 let mut watcher = SmtcEventWatcher::default();
                 let mut tl_tracker = SmtcTimelineTracker::default();
+                let followup_pending = Arc::new(AtomicBool::new(false));
+                let mut last_pushed_playing: Option<bool> = None;
+                let mut last_pushed_title = String::new();
                 while let Ok(first_cmd) = smtc_rx.recv() {
                     if matches!(first_cmd, SmtcCmd::EventTriggered) {
                         // Coalesce rapid SMTC event bursts (e.g. PlaybackInfo + Timeline + MediaProperties)
@@ -216,6 +234,7 @@ impl NativeDataService {
                     let mut refresh_waiters: Vec<SyncSender<MediaSnapshot>> = Vec::new();
                     let mut need_refresh = false;
                     let mut event_push = false;
+                    let mut followup_push = false;
 
                     for cmd in pending {
                         match cmd {
@@ -234,6 +253,17 @@ impl NativeDataService {
                                 if panel_open {
                                     need_refresh = true;
                                     event_push = true;
+                                }
+                            }
+                            SmtcCmd::FollowUpEvent => {
+                                let panel_open = open_w
+                                    .lock()
+                                    .as_ref()
+                                    .map(|f| f())
+                                    .unwrap_or(true);
+                                if panel_open {
+                                    need_refresh = true;
+                                    followup_push = true;
                                 }
                             }
                             SmtcCmd::Control {
@@ -258,11 +288,14 @@ impl NativeDataService {
                                     &cover_w,
                                 );
                                 *cache_w.lock() = snap.clone();
+                                last_pushed_playing = Some(snap.is_playing);
+                                last_pushed_title = snap.title.clone();
                                 if let Some(tx) = done {
                                     let _ = tx.try_send(snap);
                                 }
                                 need_refresh = false;
                                 event_push = false;
+                                followup_push = false;
                             }
                         }
                     }
@@ -280,10 +313,31 @@ impl NativeDataService {
                         for tx in refresh_waiters {
                             let _ = tx.try_send(snap.clone());
                         }
-                        if event_push {
+                        let should_emit = if event_push {
+                            true
+                        } else if followup_push {
+                            last_pushed_playing != Some(snap.is_playing)
+                                || last_pushed_title != snap.title
+                        } else {
+                            false
+                        };
+                        if should_emit {
+                            last_pushed_playing = Some(snap.is_playing);
+                            last_pushed_title = snap.title.clone();
                             if let Some(cb) = cb_w.lock().clone() {
                                 cb(snap);
                             }
+                        }
+                        if event_push && !followup_pending.swap(true, Ordering::SeqCst) {
+                            let tx_fu = tx_w.clone();
+                            let flag_fu = followup_pending.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("m1-smtc-fu".to_string())
+                                .spawn(move || {
+                                    std::thread::sleep(Duration::from_millis(180));
+                                    flag_fu.store(false, Ordering::SeqCst);
+                                    let _ = tx_fu.send(SmtcCmd::FollowUpEvent);
+                                });
                         }
                     }
                 }
@@ -1678,11 +1732,22 @@ fn collect_media_snapshot_mta(
     last_active_app_id: &Mutex<Option<String>>,
     cover_cache: &Mutex<HashMap<String, Option<String>>>,
 ) -> MediaSnapshot {
-    let Some(mgr) = request_fresh_smtc_manager() else {
+    let Some(mut mgr) = watcher.ensure_manager(smtc_tx) else {
         return MediaSnapshot::default();
     };
-    let Ok(sessions_vec) = mgr.GetSessions() else {
-        return MediaSnapshot::default();
+    let sessions_vec = match mgr.GetSessions() {
+        Ok(v) => v,
+        Err(_) => {
+            watcher.mgr = None;
+            let Some(fresh) = watcher.ensure_manager(smtc_tx) else {
+                return MediaSnapshot::default();
+            };
+            mgr = fresh;
+            let Ok(v) = mgr.GetSessions() else {
+                return MediaSnapshot::default();
+            };
+            v
+        }
     };
     let count = sessions_vec.Size().unwrap_or(0);
     let mut all: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
@@ -1691,7 +1756,7 @@ fn collect_media_snapshot_mta(
             all.push(s);
         }
     }
-    watcher.sync_subscriptions(&mgr, &all, smtc_tx);
+    watcher.sync_subscriptions(&all, smtc_tx);
 
     if all.is_empty() {
         *last_active_app_id.lock() = None;
@@ -1729,7 +1794,17 @@ fn collect_media_snapshot_mta(
             if let Some(playing_sess) = all.iter().find(|s| is_session_playing(s)) {
                 selected = Some(playing_sess.clone());
             } else {
-                selected = current_opt;
+                let last_id = last_active_app_id.lock().clone();
+                if let Some(ref lid) = last_id {
+                    selected = all.iter().find(|s| {
+                        s.SourceAppUserModelId()
+                            .map(|h| h.to_string_lossy().eq_ignore_ascii_case(lid))
+                            .unwrap_or(false)
+                    }).cloned();
+                }
+                if selected.is_none() {
+                    selected = current_opt;
+                }
             }
         }
     }
