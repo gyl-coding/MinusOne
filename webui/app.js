@@ -116,7 +116,7 @@ const state = {
   visible: true,
   telemetry: {
     metrics: { cpu: 12, ram: 48, downBps: 0, upBps: 0, battery: 100, isCharging: true, hasBattery: false, batteryRemainingSec: -1 },
-    media: { hasSession: false, title: "未在播放", artist: "打开音乐播放器即可联动", isPlaying: false, progressRatio: 0, positionSec: 0, durationSec: 0, positionText: "0:00", durationText: "0:00" },
+    media: { hasSession: false, title: "未在播放", artist: "", isPlaying: false, progressRatio: 0, positionSec: 0, durationSec: 0, positionText: "0:00", durationText: "0:00" },
     wifiConnected: true
   },
   cpuHistory: [14, 18, 16, 22, 20, 26, 22, 30, 26, 28, 24, 26]
@@ -959,7 +959,72 @@ function scheduleSettledRowSnap(delayMs = 360) {
   }, delayMs);
 }
 
+function inspectInnerWidgetWheel(e) {
+  if (state.editing || state.settingsOpen || state.licenseOpen) return "none";
+  const target = e.target;
+  if (!target || typeof target.closest !== "function") return "none";
+  if (target.closest(".stk-hud, .stk-deck")) return "none";
+  const widgetEl = target.closest(".widget");
+  if (!widgetEl) return "none";
+
+  if (target.closest(
+    '[data-no-stack-wheel="1"], [data-wheel-active="1"], .mu-vol.open, .mu-off, .cal-ics-modal.open, .wx-search.open, input[type="range"]'
+  )) {
+    return "delegate";
+  }
+
+  let dy = e.deltaY;
+  let dx = e.deltaX;
+  if (e.deltaMode === 1) { dy *= 32; dx *= 32; }
+  else if (e.deltaMode === 2) { dy *= 240; dx *= 240; }
+
+  let node = target instanceof Element ? target : target.parentElement;
+  while (node && node !== widgetEl && node !== document.body) {
+    if (node.clientWidth > 0 && node.clientHeight > 0) {
+      const cs = window.getComputedStyle(node);
+      const oy = cs.overflowY;
+      const ox = cs.overflowX;
+      const canScrollY = (oy === "auto" || oy === "scroll" || node.tagName === "TEXTAREA") &&
+        (node.scrollHeight > node.clientHeight + 1);
+      const canScrollX = (ox === "auto" || ox === "scroll") &&
+        (node.scrollWidth > node.clientWidth + 1);
+
+      if (canScrollY) {
+        const atTop = node.scrollTop <= 0.5;
+        const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+        if ((dy < -0.1 && atTop) || (dy > 0.1 && atBottom)) {
+          return "boundary-lock";
+        }
+        return "delegate";
+      }
+      if (canScrollX) {
+        const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+        const atLeft = node.scrollLeft <= 0.5;
+        const atRight = node.scrollLeft + node.clientWidth >= node.scrollWidth - 1;
+        if ((delta < -0.1 && atLeft) || (delta > 0.1 && atRight)) {
+          return "boundary-lock";
+        }
+        return "delegate";
+      }
+    }
+    node = node.parentElement;
+  }
+  return "none";
+}
+
 panelBody?.addEventListener("wheel", e => {
+  const innerWheel = inspectInnerWidgetWheel(e);
+  if (innerWheel === "boundary-lock") {
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    cancelLongPressEdit();
+    return;
+  }
+  if (innerWheel === "delegate") {
+    cancelLongPressEdit();
+    return;
+  }
   const hitStackId = resolveWheelStackId(e);
   if (!hitStackId) return;
   e.preventDefault();
@@ -969,9 +1034,10 @@ panelBody?.addEventListener("wheel", e => {
   handleStackWheelEvent(e, hitStackId);
 }, { capture: true, passive: false });
 
-panelBody?.addEventListener("wheel", () => {
+panelBody?.addEventListener("wheel", e => {
   flushPendingDockFloat();
   if (bottomBarPeekShown) setBottomBarPeek(false);
+  if (inspectInnerWidgetWheel(e) !== "none") return;
   lastUserWheelOrTouchAt = performance.now();
   cancelSnapAnimation();
   if (!state.editing) {
@@ -4875,7 +4941,7 @@ const TEST_NTF_SAMPLES = [
   { cat: "focus", catLabel: "专注计时", title: "专注 25 分钟", body: "第 1/4 轮专注达成，起身活动休息 5 分钟吧！" },
   { cat: "reminder", catLabel: "提醒事项", title: "待办提醒", body: "回顾今日核心待办事项（18:00）" },
   { cat: "filedrop", catLabel: "局域网快传", title: "收到文件", body: "设计规范_v3.pdf（来自 Office-PC）" },
-  { cat: "clipboard", catLabel: "剪切板", title: "已复制内容", body: "已自动保存最新剪贴板文本至历史记录" },
+  { cat: "clipboard", catLabel: "剪切板", title: "已复制内容", body: "已自动保存最新剪切板文本至历史记录" },
   { cat: "shortcuts", catLabel: "快捷开关", title: "清理内存", body: "释放 585 MB 内存，系统运行更加流畅" },
   { cat: "focus", catLabel: "专注计时", title: "短休息", body: "休息时间结束，准备进入第 2/4 轮专注（25 分钟）" }
 ];

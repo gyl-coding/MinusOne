@@ -16,7 +16,7 @@ export const NTF_CATEGORY_LABELS = {
   calendar: "日历",
   sysmon: "系统占用",
   battery: "电量",
-  notes: "随手记",
+  notes: "备忘录",
   photos: "回忆",
   quicklinks: "快捷启动",
   system: "系统通知",

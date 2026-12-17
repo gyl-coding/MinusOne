@@ -200,6 +200,7 @@ export function mount(el, ctx) {
     const btList = ctx.getBluetoothBatteries?.() || [];
     const size = ctx.instance.size;
     const devices = buildDisplayEntries(m, btList);
+    stage.dataset.wheelActive = (size !== "Slim" && devices.length > capForSize(size)) ? "1" : "0";
 
     if (size === "Slim") {
       if (slimIdx >= devices.length) slimIdx = (!m.hasBattery && devices.length > 1) ? 1 : 0;
@@ -259,7 +260,7 @@ export function mount(el, ctx) {
       const shown = devices.slice(pageOffset, pageOffset + cap);
       stage.innerHTML = `
         <div class="bt-head-row">
-          <div class="w-title">${BT_KIND_ICONS.device}设备电量</div>
+          <div class="w-title">${BT_KIND_ICONS.device}电量</div>
           ${renderPagerDots(devices.length, cap)}
         </div>
         <div class="bt-ring-grid medium">
@@ -274,7 +275,7 @@ export function mount(el, ctx) {
     const shownLarge = devices.slice(pageOffset, pageOffset + cap);
     stage.innerHTML = `
       <div class="bt-head-row">
-        <div class="w-title">${BT_KIND_ICONS.device}设备电量监控</div>
+        <div class="w-title">${BT_KIND_ICONS.device}电量</div>
         ${renderPagerDots(devices.length, cap)}
       </div>
       <div class="bt-rows large">

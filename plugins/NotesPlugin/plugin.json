@@ -1,6 +1,6 @@
 {
   "id": "plugin.notes",
-  "name": "随手记",
+  "name": "备忘录",
   "description": "轻量桌面便签，输入内容自动防抖保存到本地独立配置",
   "version": "1.0.0",
   "author": "MinusOne Studio",

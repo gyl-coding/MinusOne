@@ -91,7 +91,7 @@ export function mount(el, ctx) {
             </div>
           </div>
           <div class="mu-song">未在播放</div>
-          <div class="mu-artist">打开音乐播放器即可联动</div>
+          <div class="mu-artist"></div>
           <div class="mu-large-ctrl">
             <button type="button" class="mu-btn prev">${PREV_SVG}</button>
             <button type="button" class="mu-btn play lg-play">${PLAY_SVG}</button>
@@ -383,7 +383,8 @@ export function mount(el, ctx) {
     if (!btn) return;
     cfg.largeTab = btn.dataset.tab;
     ctx.savePluginConfig(cfg);
-    syncTabs();
+    compactLegacyConfig();
+  syncTabs();
     renderLyricsAndProgress(true);
     renderListPane();
   });
@@ -530,25 +531,132 @@ export function mount(el, ctx) {
     root.querySelectorAll(".mu-tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   }
 
+  const MAX_HISTORY_ITEMS = 8;
+  const MAX_HIST_COVER_LEN = 2800;
+
+  function shrinkHistoryCover(coverUrl, cb) {
+    if (!coverUrl || typeof coverUrl !== "string") {
+      cb(null);
+      return;
+    }
+    if (coverUrl.length <= MAX_HIST_COVER_LEN) {
+      cb(coverUrl);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 56;
+        const c = document.createElement("canvas");
+        c.width = size;
+        c.height = size;
+        const gctx = c.getContext("2d");
+        if (!gctx) {
+          cb(null);
+          return;
+        }
+        const iw = img.naturalWidth || size;
+        const ih = img.naturalHeight || size;
+        const sc = Math.max(size / iw, size / ih);
+        const dw = iw * sc;
+        const dh = ih * sc;
+        gctx.drawImage(img, (size - dw) * 0.5, (size - dh) * 0.5, dw, dh);
+        const out = c.toDataURL("image/jpeg", 0.78);
+        c.width = 0;
+        c.height = 0;
+        cb(out && out.length <= 8192 ? out : null);
+      } catch {
+        cb(null);
+      } finally {
+        img.onload = null;
+        img.onerror = null;
+        img.src = "";
+      }
+    };
+    img.onerror = () => {
+      img.onload = null;
+      img.onerror = null;
+      img.src = "";
+      cb(null);
+    };
+    img.src = coverUrl;
+  }
+
+  function compactLegacyConfig() {
+    let dirty = false;
+    if ("boundPlayer" in cfg) {
+      delete cfg.boundPlayer;
+      dirty = true;
+    }
+    if (cfg.history.length > MAX_HISTORY_ITEMS) {
+      cfg.history.length = MAX_HISTORY_ITEMS;
+      dirty = true;
+    }
+    const oversized = [];
+    for (let i = 0; i < cfg.history.length; i++) {
+      const h = cfg.history[i];
+      if (h && typeof h.cover === "string" && h.cover.length > MAX_HIST_COVER_LEN) {
+        oversized.push({ item: h, raw: h.cover });
+        h.cover = null;
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      ctx.savePluginConfig(cfg);
+    }
+    if (oversized.length) {
+      let pending = oversized.length;
+      for (const entry of oversized) {
+        shrinkHistoryCover(entry.raw, thumb => {
+          if (thumb && cfg.history.includes(entry.item)) {
+            entry.item.cover = thumb;
+          }
+          pending--;
+          if (pending === 0) {
+            ctx.savePluginConfig(cfg);
+            renderListPane();
+          }
+        });
+      }
+    }
+  }
+
   function recordTrackHistory(m) {
     if (!m.hasSession || !m.title || m.title === "未在播放") return;
     const key = `${m.title}|${m.artist || ""}`;
+    const assignThumb = (targetItem, rawCover) => {
+      if (!rawCover) return;
+      shrinkHistoryCover(rawCover, thumb => {
+        if (!thumb) return;
+        const cur = cfg.history.find(h => `${h.title}|${h.artist || ""}` === key);
+        if (!cur || cur.cover === thumb) return;
+        cur.cover = thumb;
+        ctx.savePluginConfig(cfg);
+        renderListPane();
+      });
+    };
     if (cfg.history[0] && `${cfg.history[0].title}|${cfg.history[0].artist || ""}` === key) {
       if (m.coverDataUrl && !cfg.history[0].cover) {
-        cfg.history[0].cover = m.coverDataUrl;
-        ctx.savePluginConfig(cfg);
+        assignThumb(cfg.history[0], m.coverDataUrl);
       }
       return;
     }
     cfg.history = cfg.history.filter(h => `${h.title}|${h.artist || ""}` !== key);
-    cfg.history.unshift({
+    const immediateCover = (m.coverDataUrl && m.coverDataUrl.length <= MAX_HIST_COVER_LEN)
+      ? m.coverDataUrl
+      : null;
+    const item = {
       title: m.title,
       artist: m.artist || "",
       appName: m.appName || "系统媒体",
-      cover: m.coverDataUrl || null
-    });
-    if (cfg.history.length > 20) cfg.history.length = 20;
+      cover: immediateCover
+    };
+    cfg.history.unshift(item);
+    if (cfg.history.length > MAX_HISTORY_ITEMS) cfg.history.length = MAX_HISTORY_ITEMS;
     ctx.savePluginConfig(cfg);
+    if (m.coverDataUrl && !immediateCover) {
+      assignThumb(item, m.coverDataUrl);
+    }
   }
 
   function getLivePosSec() {
@@ -797,7 +905,7 @@ export function mount(el, ctx) {
     currentAlbum = m.hasSession ? (m.album || "") : "";
     currentTrackId = m.hasSession ? (m.trackId || "") : "";
     const rawTitle = m.hasSession ? (m.title || "未命名曲目") : "未在播放";
-    const artist = m.hasSession ? (m.artist || m.appName || "系统媒体") : "打开音乐播放器即可联动";
+    const artist = m.hasSession ? (m.artist || m.appName || "系统媒体") : "";
     const lyricArtist = m.hasSession ? (m.artist || "") : "";
     const incomingDur = (m.hasSession && typeof m.durationSec === "number" && m.durationSec > 0) ? m.durationSec : 0;
     const incomingPos = (m.hasSession && typeof m.positionSec === "number" && m.positionSec >= 0)
@@ -1332,6 +1440,7 @@ export function mount(el, ctx) {
   stateObs.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme"] });
   stateObs.observe(el, { attributes: true, attributeFilter: ["class"] });
 
+  compactLegacyConfig();
   syncTabs();
   syncVinylState();
   syncVolumeFromSwitches(ctx.getSwitches?.());
