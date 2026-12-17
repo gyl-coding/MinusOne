@@ -8,8 +8,8 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute,
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION,
-    DWM_BB_ENABLE, DWM_BLURBEHIND,
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint,
@@ -38,8 +38,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, CURSORINFO, CURSOR_SHOWING,
     GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
     SPI_GETDESKWALLPAPER, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 
 #[repr(C)]
@@ -222,11 +223,21 @@ pub fn hide_from_alt_tab(hwnd: HWND, no_activate: bool) {
     }
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        ex &= !(WS_EX_APPWINDOW.0 as isize);
         ex |= WS_EX_TOOLWINDOW.0 as isize;
         if no_activate {
             ex |= WS_EX_NOACTIVATE.0 as isize;
         }
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 
@@ -257,6 +268,14 @@ pub fn apply_win11_backdrop(hwnd: HWND, theme: EffectiveTheme) {
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark_mode as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+
+        let disable_transitions: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &disable_transitions as *const _ as *const c_void,
             std::mem::size_of::<i32>() as u32,
         );
 
@@ -695,16 +714,30 @@ pub fn reassert_desktop_bottom(hwnd: HWND) {
         return;
     }
     unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let is_topmost = (ex & WS_EX_TOPMOST.0) != 0;
+        let cur_owner = GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT);
+        let progman_cls: Vec<u16> = "Progman\0".encode_utf16().collect();
+        let progman = FindWindowW(PCWSTR(progman_cls.as_ptr()), PCWSTR::null()).unwrap_or_default();
+        let owner_ok = !progman.0.is_null() && cur_owner == progman.0 as isize;
+
+        if !is_topmost && owner_ok {
+            send_to_desktop_bottom(hwnd);
+            return;
+        }
+
         let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_NOTOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-        );
+        if is_topmost {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
         set_desktop_owner(hwnd, true);
         send_to_desktop_bottom(hwnd);
     }

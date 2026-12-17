@@ -446,9 +446,17 @@ export function mount(el, ctx) {
   });
   root.querySelector(".cal-nav-btn.sub").addEventListener("click", openSubModal);
   eventsEl.addEventListener("wheel", e => {
-    if (ctx.instance.size === "Large" && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      eventsEl.scrollLeft += e.deltaY;
-      e.preventDefault();
+    if (ctx.instance.size === "Large" && eventsEl.scrollWidth > eventsEl.clientWidth + 1) {
+      let dy = e.deltaY;
+      let dx = e.deltaX;
+      if (e.deltaMode === 1) { dy *= 32; dx *= 32; }
+      else if (e.deltaMode === 2) { dy *= 240; dx *= 240; }
+      const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+      if (Math.abs(delta) > 0.1) {
+        eventsEl.scrollLeft += delta;
+        e.preventDefault();
+        e.stopPropagation();
+      }
     }
   }, { passive: false });
   root.querySelector(".cal-sub-open").addEventListener("click", openSubModal);

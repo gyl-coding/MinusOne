@@ -1,6 +1,6 @@
 [package]
 name = "minus-one"
-version = "0.3.6"
+version = "0.3.7"
 description = "MinusOne · 灵动负一屏 — Windows 轻量级毛玻璃桌面小组件负一屏"
 authors = ["MinusOne Studio"]
 license = "AGPL-3.0"

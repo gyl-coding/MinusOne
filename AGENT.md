@@ -318,7 +318,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 │   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）
 │   ├── FocusPlugin\                      # 专注计时（番茄钟 + 到期通知）
 │   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话 + 同步歌词）
-│   ├── NotesPlugin\                      # 随手记（桌面便签）
+│   ├── NotesPlugin\                      # 备忘录（桌面便签）
 │   ├── PhotosPlugin\                     # 回忆相册（缩略图缓存）
 │   ├── QuickLinksPlugin\                 # 快捷启动
 │   ├── RemindersPlugin\                  # 提醒事项

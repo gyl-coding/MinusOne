@@ -52,9 +52,10 @@ use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ShowWindow, HWND_BOTTOM, HWND_NOTOPMOST, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS,
-    WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_SETTINGCHANGE,
-    WM_WINDOWPOSCHANGING,
+    ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, HWND_NOTOPMOST, STYLESTRUCT, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_ACTIVATE, WM_DISPLAYCHANGE,
+    WM_DWMCOMPOSITIONCHANGED, WM_SETTINGCHANGE, WM_STYLECHANGING, WM_WINDOWPOSCHANGING,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 pub struct SidebarRuntimeState {
@@ -83,6 +84,8 @@ pub struct SidebarRuntimeState {
     pub telemetry_tick_count: u32,
     pub last_over_app: bool,
     pub is_occluded_paused: bool,
+    pub unocclude_grace_until: Option<Instant>,
+    pub resting_bounds_px: Option<(i32, i32, i32, i32)>,
     pub last_media_playing: bool,
     pub focus_deadline_unix_ms: i64,
     pub focus_deadline_title: String,
@@ -242,6 +245,8 @@ impl AppCore {
                 telemetry_tick_count: 0,
                 last_over_app: false,
                 is_occluded_paused: false,
+                unocclude_grace_until: None,
+                resting_bounds_px: None,
                 last_media_playing: false,
                 focus_deadline_unix_ms: 0,
                 focus_deadline_title: String::new(),
@@ -954,6 +959,17 @@ impl AppCore {
         (left, top, w, h)
     }
 
+    pub fn panel_bounds_px(&self) -> (i32, i32, i32, i32) {
+        let m = primary_screen_metrics();
+        let (left, top, w, h) = self.panel_bounds_dip();
+        (
+            (left * m.scale_x).round() as i32,
+            (top * m.scale_y).round() as i32,
+            ((w * m.scale_x).round() as i32).max(64),
+            ((h * m.scale_y).round() as i32).max(64),
+        )
+    }
+
     pub fn is_resting_on_desktop_layer(&self) -> bool {
         let st = self.state.lock();
         st.settings.desktop_always_visible && !st.is_floating_overlay && !st.is_sliding_out
@@ -1068,16 +1084,19 @@ impl AppCore {
     }
 
     fn sync_occlusion_pause(&self) -> bool {
-        let (is_open, resting) = {
+        let (is_open, resting, in_grace) = {
             let st = self.state.lock();
             (
                 st.is_open,
                 st.settings.desktop_always_visible && !st.is_floating_overlay,
+                st.unocclude_grace_until
+                    .map(|t| Instant::now() < t)
+                    .unwrap_or(false),
             )
         };
         let occluded = if !is_open {
             true
-        } else if !resting {
+        } else if !resting || in_grace {
             false
         } else {
             let (l, t, w, h) = self.panel_bounds_dip();
@@ -1365,6 +1384,8 @@ impl AppCore {
     fn perform_show_on_desktop_layer(self: &Arc<Self>) {
         self.absorb_standalone_banners_into_sidebar();
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
+        let (left, top, width, height) = self.panel_bounds_dip();
+        let bounds_px = self.panel_bounds_px();
         let h_raw = {
             let mut st = self.state.lock();
             st.is_elevating = false;
@@ -1375,10 +1396,10 @@ impl AppCore {
             st.is_open = true;
             st.is_visible = true;
             st.is_occluded_paused = false;
+            st.resting_bounds_px = Some(bounds_px);
             st.hwnd
         };
 
-        let (left, top, width, height) = self.panel_bounds_dip();
         let eff = self.theme.effective_theme();
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
@@ -1454,6 +1475,7 @@ impl AppCore {
             st.is_open = true;
             st.is_visible = true;
             st.is_occluded_paused = false;
+            st.resting_bounds_px = None;
             st.elevate_seq += 1;
             (st.elevate_seq, st.hwnd)
         };
@@ -1558,6 +1580,8 @@ impl AppCore {
         self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst);
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
 
+        let (left, top, width, height) = self.panel_bounds_dip();
+        let bounds_px = self.panel_bounds_px();
         let h_raw = {
             let mut st = self.state.lock();
             st.is_elevating = false;
@@ -1568,10 +1592,10 @@ impl AppCore {
             st.is_open = true;
             st.is_editing_in_web = false;
             st.is_settings_open_in_web = false;
+            st.resting_bounds_px = Some(bounds_px);
             st.hwnd
         };
 
-        let (left, top, width, height) = self.panel_bounds_dip();
         let eff = self.theme.effective_theme();
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
@@ -1662,6 +1686,8 @@ impl AppCore {
         self.sync_audio_spectrum_active();
         if desktop_always {
             let (left, top, width, height) = self.panel_bounds_dip();
+            let bounds_px = self.panel_bounds_px();
+            self.state.lock().resting_bounds_px = Some(bounds_px);
             let c_after = self.clone();
             self.on_ui_thread(move || {
                 let hwnd = HWND(h_raw as *mut c_void);
@@ -2033,6 +2059,10 @@ impl AppCore {
         }
 
         let (left, top, width, height) = self.panel_bounds_dip();
+        if is_resting {
+            let bounds_px = self.panel_bounds_px();
+            self.state.lock().resting_bounds_px = Some(bounds_px);
+        }
         if is_open && !is_elevating {
             self.on_ui_thread(move || {
                 let hwnd = HWND(h_raw as *mut c_void);
@@ -2127,7 +2157,9 @@ impl AppCore {
         let startup_enabled = self.startup.is_enabled();
         let license = self.license.current();
         let plugins = self.plugins.get_discovered_plugins();
-        let plugin_configs = self.storage.load_all_scoped_configs(true);
+        let mut plugin_configs = self.storage.load_all_scoped_configs(true);
+        // Clipboard history is already sent via `clipboardItems`; avoid duplicating ~70-200 KB in `init.pluginConfigs`.
+        plugin_configs.remove("plugin.clipboard");
         let widget_configs = self.storage.load_all_scoped_configs(false);
 
         let sys_ctrl = self.system_control.clone();
@@ -2447,7 +2479,11 @@ impl AppCore {
                 }
             }
             "checkOcclusionNow" => {
-                let was_occ = self.state.lock().is_occluded_paused;
+                let was_occ = {
+                    let mut st = self.state.lock();
+                    st.unocclude_grace_until = Some(Instant::now() + Duration::from_millis(450));
+                    st.is_occluded_paused
+                };
                 let now_occ = self.sync_occlusion_pause();
                 if was_occ && !now_occ {
                     let c = self.clone();
@@ -3685,6 +3721,12 @@ unsafe extern "system" fn sidebar_subclass_proc(
         let core = &*core_ptr;
 
         match msg {
+            WM_STYLECHANGING => {
+                if wparam.0 == (GWL_EXSTYLE.0 as usize) && lparam.0 != 0 {
+                    let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+                    ss.styleNew = (ss.styleNew & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0;
+                }
+            }
             WM_WINDOWPOSCHANGING => {
                 if core.is_resting_on_desktop_layer() && lparam.0 != 0 {
                     let wp = &mut *(lparam.0 as *mut WINDOWPOS);
@@ -3694,6 +3736,24 @@ unsafe extern "system" fn sidebar_subclass_proc(
                     {
                         wp.hwndInsertAfter = HWND_BOTTOM;
                     }
+                    let locked_rect = {
+                        let st = core.state.lock();
+                        if st.is_open && st.first_paint_done && !st.is_elevating {
+                            st.resting_bounds_px
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((rx, ry, rw, rh)) = locked_rect {
+                        if (wp.flags.0 & SWP_NOMOVE.0) == 0 {
+                            wp.x = rx;
+                            wp.y = ry;
+                        }
+                        if (wp.flags.0 & SWP_NOSIZE.0) == 0 {
+                            wp.cx = rw;
+                            wp.cy = rh;
+                        }
+                    }
                 }
             }
             WM_DWMCOMPOSITIONCHANGED | WM_DISPLAYCHANGE => {
@@ -3701,6 +3761,12 @@ unsafe extern "system" fn sidebar_subclass_proc(
                 if msg == WM_DISPLAYCHANGE {
                     let m = primary_screen_metrics();
                     let screen_max = calculate_max_columns_for_screen(m.work_width_dip());
+                    if core.is_resting_on_desktop_layer() {
+                        let (l, t, w, h) = core.panel_bounds_dip();
+                        let bpx = core.panel_bounds_px();
+                        core.state.lock().resting_bounds_px = Some(bpx);
+                        move_to_docked_desktop_bottom(hwnd, l, t, w, h);
+                    }
                     core.post_to_web(json!({
                         "type": "screenMetrics",
                         "maxScreenColumns": screen_max
@@ -4077,7 +4143,7 @@ fn resolve_notification_category_label(category: &str, custom_label: Option<&str
         "calendar" => "日历",
         "sysmon" => "系统占用",
         "battery" => "电量",
-        "notes" => "随手记",
+        "notes" | "plugin.notes" => "备忘录",
         "system" => "系统通知",
         _ => "通知提醒",
     }

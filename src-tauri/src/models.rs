@@ -655,7 +655,7 @@ impl Default for MediaSnapshot {
             app_id: String::new(),
             app_name: "系统媒体".to_string(),
             title: "未在播放".to_string(),
-            artist: "打开音乐播放器即可联动".to_string(),
+            artist: String::new(),
             album: String::new(),
             track_id: None,
             is_playing: false,

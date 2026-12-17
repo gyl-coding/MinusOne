@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -36,6 +37,7 @@ struct EdgeState {
     hover_timer_active: bool,
     suppressed: bool,
     last_fg_hwnd: isize,
+    fg_changed_at: Option<Instant>,
     prev_cx: i32,
     win_x: i32,
     win_y: i32,
@@ -69,6 +71,7 @@ impl EdgeTriggerWindow {
             hover_timer_active: false,
             suppressed: false,
             last_fg_hwnd: 0,
+            fg_changed_at: None,
             prev_cx: 0,
             win_x: 0,
             win_y: 0,
@@ -250,6 +253,9 @@ impl EdgeTriggerWindow {
             if cur_fg != 0 {
                 st.last_fg_hwnd = cur_fg;
             }
+            if fg_changed {
+                st.fg_changed_at = Some(Instant::now());
+            }
             let was_sup = st.suppressed;
             (was_sup || fg_changed, was_sup || fg_changed)
         };
@@ -277,13 +283,17 @@ impl EdgeTriggerWindow {
         let mut repaint: Option<(i32, i32, i32, i32, bool)> = None;
         {
             let mut st = self.inner.lock();
-            let dx = cx - st.prev_cx;
+            let in_fg_cooldown = st
+                .fg_changed_at
+                .map(|t| t.elapsed() < Duration::from_millis(200))
+                .unwrap_or(false);
+            let dx = if in_fg_cooldown { 0 } else { cx - st.prev_cx };
             st.prev_cx = cx;
             if st.suppressed {
                 st.suppressed = false;
                 repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.hovered));
             }
-            if at_right_edge {
+            if at_right_edge && !in_fg_cooldown {
                 if !st.cursor_at_edge_active && !st.hover_timer_active {
                     st.cursor_at_edge_active = true;
                     st.hovered = true;
