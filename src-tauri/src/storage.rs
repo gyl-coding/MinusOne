@@ -342,6 +342,24 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> bool {
     atomic_write_bytes(path, &bytes)
 }
 
+// 同目录创建可保证最终重命名不跨卷。独占创建也可避开上次异常退出的残留文件。
+pub(crate) fn create_temp_file(path: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".minusone-{}-{seq}.tmp", std::process::id()));
+        if tmp == path {
+            continue;
+        }
+        match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> bool {
     if let Some(parent) = path.parent() {
         if let Err(e) = fs::create_dir_all(parent) {
@@ -349,24 +367,20 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> bool {
             return false;
         }
     }
-    let tmp_name = format!(
-        "{}.tmp",
-        path.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "file".to_string())
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    if let Err(e) = fs::write(&tmp_path, bytes) {
-        crate::log::error(format!("写入临时配置文件失败：{} | {e}", tmp_path.display()));
-        return false;
-    }
-    if fs::rename(&tmp_path, path).is_err() {
-        let _ = fs::remove_file(path);
-        if let Err(e) = fs::rename(&tmp_path, path) {
-            crate::log::error(format!("落盘配置文件失败：{} | {e}", path.display()));
-            let _ = fs::remove_file(&tmp_path);
-            return false;
+    use std::io::Write;
+    // 每次写入独占一个同目录临时文件，失败时绝不删除原文件。
+    let result = create_temp_file(path).and_then(|(tmp, mut file)| {
+        let written = file.write_all(bytes).and_then(|_| file.flush());
+        drop(file);
+        let result = written.and_then(|_| fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
+        result
+    });
+    if let Err(e) = result {
+        crate::log::error(format!("保存配置失败：{} | {e}", path.display()));
+        return false;
     }
     true
 }
@@ -395,4 +409,27 @@ fn local_appdata_minusone() -> Option<PathBuf> {
     std::env::var("LOCALAPPDATA")
         .ok()
         .map(|p| PathBuf::from(p).join("MinusOne"))
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_writes_leave_one_complete_file() {
+        let dir = std::env::temp_dir().join(format!("m1-storage-{}-{}", std::process::id(), chrono::Utc::now().timestamp_micros()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("sample.json");
+        std::thread::scope(|scope| {
+            for i in 1..=8 {
+                let dest = &path;
+                scope.spawn(move || assert!(atomic_write_bytes(dest, &[i; 8192])));
+            }
+        });
+        let data = fs::read(&path).unwrap();
+        assert_eq!(data, vec![data[0]; 8192]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

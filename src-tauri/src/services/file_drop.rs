@@ -21,6 +21,7 @@ const DEFAULT_PORT: u16 = 53317;
 const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 struct UploadFileMeta {
+    expected_size: Option<u64>,
     file_name: String,
     token: String,
     sender_name: String,
@@ -522,7 +523,8 @@ impl FileDropService {
                     meta_map.insert(
                         fid.clone(),
                         UploadFileMeta {
-                            file_name: sanitize_segment(fname),
+                            expected_size: fval.get("size").and_then(Value::as_u64),
+                        file_name: sanitize_segment(fname),
                             token: tok,
                             sender_name: sender.clone(),
                         },
@@ -549,23 +551,27 @@ impl FileDropService {
                         .get_mut(&sid)
                         .and_then(|m| m.remove(&fid))
                         .filter(|m| m.token == tok);
-                    found.map(|m| (dir, m.file_name, m.sender_name))
+                    found.map(|m| (dir, m.file_name, m.sender_name, m.expected_size))
                 };
 
-                let Some((recv_dir, safe_name, sender)) = meta_info else {
+                let Some((recv_dir, safe_name, sender, expected_size)) = meta_info else {
                     write_raw_resp(&mut stream, 403, "Forbidden", "text/plain", b"").await;
                     return None;
                 };
+                if expected_size.is_some_and(|size| size != head.content_length) {
+                    write_raw_resp(&mut stream, 400, "Bad Request", "text/plain", b"").await;
+                    return None;
+                }
                 if head.content_length > MAX_UPLOAD_BYTES {
                     write_raw_resp(&mut stream, 413, "Payload Too Large", "text/plain", b"").await;
                     return None;
                 }
 
-                let dest = unique_dest_path(&recv_dir, &safe_name);
+                let dest = recv_dir.join(&safe_name);
                 match save_stream_to_file(&mut stream, &head.leftover, head.content_length, &dest)
                     .await
                 {
-                    Ok(written) => {
+                    Ok((dest, written)) => {
                         self.record_received_file(&dest, written, &sender);
                         write_raw_resp(&mut stream, 200, "OK", "text/plain", b"").await;
                     }
@@ -592,11 +598,11 @@ impl FileDropService {
                     .unwrap_or_else(|| "upload.bin".to_string());
                 let safe_name = sanitize_segment(&raw_name);
                 let recv_dir = self.inner.lock().receive_dir.clone();
-                let dest = unique_dest_path(&recv_dir, &safe_name);
+                let dest = recv_dir.join(&safe_name);
                 match save_stream_to_file(&mut stream, &head.leftover, head.content_length, &dest)
                     .await
                 {
-                    Ok(written) => {
+                    Ok((dest, written)) => {
                         let final_name = dest
                             .file_name()
                             .map(|n| n.to_string_lossy().to_string())
@@ -738,18 +744,18 @@ async fn read_exact_body(
 }
 
 async fn save_stream_to_file(
-    stream: &mut TcpStream,
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
     leftover: &[u8],
     content_length: u64,
     dest: &Path,
-) -> Result<u64, std::io::Error> {
+) -> std::io::Result<(PathBuf, u64)> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = dest.with_extension("part");
+    let (tmp, file) = crate::storage::create_temp_file(dest)?;
     let mut written: u64 = 0;
     let res: Result<(), std::io::Error> = async {
-        let mut f = AsyncFile::create(&tmp).await?;
+        let mut f = AsyncFile::from_std(file);
         if !leftover.is_empty() {
             let take = (leftover.len() as u64).min(content_length) as usize;
             f.write_all(&leftover[..take]).await?;
@@ -760,7 +766,7 @@ async fn save_stream_to_file(
             let want = ((content_length - written) as usize).min(buf.len());
             let n = stream.read(&mut buf[..want]).await?;
             if n == 0 {
-                break;
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "文件接收不完整"));
             }
             f.write_all(&buf[..n]).await?;
             written += n as u64;
@@ -770,15 +776,37 @@ async fn save_stream_to_file(
     }
     .await;
 
-    if let Err(e) = res {
+    let result = res.and_then(|_| publish_received_file(&tmp, dest));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(e);
     }
-    if dest.exists() {
-        let _ = fs::remove_file(dest);
+    result.map(|path| (path, written))
+}
+
+// 在提交时用不覆盖目标的重命名占用文件名，避免并发上传抢到同一个名称。
+fn publish_received_file(tmp: &Path, dest: &Path) -> std::io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{core::PCWSTR, Win32::Storage::FileSystem::MoveFileW};
+    let source: Vec<u16> = tmp.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut candidate = dest.to_owned();
+    for index in 1..=10000 {
+        let target: Vec<u16> = candidate.as_os_str().encode_wide().chain(Some(0)).collect();
+        if let Err(e) = unsafe { MoveFileW(PCWSTR(source.as_ptr()), PCWSTR(target.as_ptr())) } {
+            if !candidate.exists() {
+                return Err(std::io::Error::other(e.to_string()));
+            }
+            let mut name = dest.file_stem().unwrap_or_default().to_os_string();
+            name.push(format!(" ({index})"));
+            if let Some(ext) = dest.extension() {
+                name.push(".");
+                name.push(ext);
+            }
+            candidate = dest.with_file_name(name);
+        } else {
+            return Ok(candidate);
+        }
     }
-    fs::rename(&tmp, dest)?;
-    Ok(written)
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "重名文件过多"))
 }
 
 async fn write_json_resp(stream: &mut TcpStream, code: u16, reason: &str, data: &Value) {
@@ -801,30 +829,6 @@ async fn write_raw_resp(
     if !body.is_empty() {
         let _ = stream.write_all(body).await;
     }
-}
-
-fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
-    let _ = fs::create_dir_all(dir);
-    let candidate = dir.join(file_name);
-    if !candidate.exists() {
-        return candidate;
-    }
-    let p = Path::new(file_name);
-    let stem = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file".to_string());
-    let ext = p
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    for i in 1..1000 {
-        let next = dir.join(format!("{stem} ({i}){ext}"));
-        if !next.exists() {
-            return next;
-        }
-    }
-    dir.join(format!("{stem}_{}{ext}", Utc::now().timestamp()))
 }
 
 fn bind_multicast_udp() -> Option<Arc<StdUdpSocket>> {
@@ -1045,4 +1049,36 @@ f.addEventListener('change',async()=>{{
 </body>
 </html>"#
     )
+}
+
+#[cfg(test)]
+mod receive_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn partial_file_is_discarded_and_name_collisions_preserve_contents() {
+        let dir = std::env::temp_dir().join(format!("m1-receive-{}-{}", std::process::id(), Utc::now().timestamp_micros()));
+        fs::create_dir(&dir).unwrap();
+        let name = dir.join("test.txt");
+        let mut short = &b"123"[..];
+        let err = save_stream_to_file(&mut short, &[], 10, &name).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::write(&name, b"original").unwrap();
+        let mut a = &b"abc"[..];
+        let mut b = &b"def"[..];
+        let (one, two) = tokio::join!(
+            save_stream_to_file(&mut a, b"1", 4, &name),
+            save_stream_to_file(&mut b, b"2", 4, &name),
+        );
+        let (first, second) = (one.unwrap().0, two.unwrap().0);
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first).unwrap(), b"1abc");
+        assert_eq!(fs::read(&second).unwrap(), b"2def");
+        assert_eq!(fs::read(&name).unwrap(), b"original");
+        for path in [first, second, name] {
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(dir).unwrap();
+    }
 }

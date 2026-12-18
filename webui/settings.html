@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MinusOne 设置</title>
+<link rel="stylesheet" href="settings.css" />
+</head>
+<body data-theme="dark" data-license="free">
+  <div class="st-shell">
+    <!-- 左侧导航栏 -->
+    <aside class="st-rail">
+      <div class="st-brand">
+        <div class="st-logo" aria-hidden="true">
+          <svg viewBox="0 0 256 256" fill="none">
+            <defs>
+              <linearGradient id="m1LogoBg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#1e2230"/>
+                <stop offset=".55" stop-color="#12141b"/>
+                <stop offset="1" stop-color="#07080b"/>
+              </linearGradient>
+              <linearGradient id="m1LogoCard" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#ffffff"/>
+                <stop offset="1" stop-color="#d2dcef"/>
+              </linearGradient>
+              <linearGradient id="m1LogoSheen" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#ffffff" stop-opacity=".20"/>
+                <stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
+              </linearGradient>
+              <filter id="m1LogoShadow" x="-25%" y="-25%" width="150%" height="150%">
+                <feGaussianBlur stdDeviation="6"/>
+              </filter>
+            </defs>
+            <rect width="256" height="256" rx="56" fill="url(#m1LogoBg)"/>
+            <rect width="256" height="256" rx="56" fill="url(#m1LogoSheen)"/>
+            <rect x="1" y="1" width="254" height="254" rx="55" fill="none" stroke="#ffffff" stroke-opacity=".13" stroke-width="1.5"/>
+            <g transform="translate(128 126) scale(1.12) translate(-128 -126)">
+              <rect x="80" y="56" width="132" height="94" rx="24" fill="#ffffff" fill-opacity=".14" transform="rotate(-9 146 103)"/>
+              <rect x="70" y="68" width="140" height="98" rx="24" fill="#ffffff" fill-opacity=".34" transform="rotate(-4 140 117)"/>
+              <rect x="52" y="78" width="152" height="108" rx="26" fill="#000000" fill-opacity=".50" filter="url(#m1LogoShadow)"/>
+              <rect x="52" y="78" width="152" height="108" rx="26" fill="url(#m1LogoCard)"/>
+              <rect x="78" y="110" width="60" height="19" rx="9.5" fill="#0a84ff"/>
+              <rect x="78" y="146" width="86" height="9" rx="4.5" fill="#0f1218" fill-opacity=".26"/>
+            </g>
+          </svg>
+        </div>
+        <div class="st-brand-txt">
+          <b>MinusOne</b>
+          <span>设置 · <em id="navVer">v1.0.0</em></span>
+        </div>
+      </div>
+
+      <nav class="st-nav" role="tablist" aria-label="设置分类">
+        <button type="button" class="st-nav-item active" data-tab="general" role="tab" aria-selected="true">
+          <span class="st-nav-ic ic-cyan">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span>
+          <span>常规</span>
+          <i class="st-nav-dot" id="updNavDot" aria-hidden="true"></i>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="appearance" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-violet">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".9" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".9" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".9" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".9" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.7 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>
+          </span>
+          <span>外观</span>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="widgets" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-blue">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+          </span>
+          <span>布局与组件</span>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="behavior" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-orange">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/><path d="M9 12h3m0 0-1.5-1.5M12 12l-1.5 1.5"/></svg>
+          </span>
+          <span>呼出与窗口</span>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="notify" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-mint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </span>
+          <span>通知</span>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="about" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-amber">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+          </span>
+          <span>数据与关于</span>
+        </button>
+      </nav>
+
+      <div class="st-rail-foot">
+        <button type="button" class="st-nav-item" data-tab="license" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-rose">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+          </span>
+          <span>专业版授权</span>
+          <span class="st-nav-pill" id="navLicBadge">未激活</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 右侧内容区 -->
+    <main class="st-main" id="stMain">
+
+      <!-- 1. 常规 -->
+      <section class="st-page active" data-page="general">
+        <header class="st-head">
+          <h1>常规</h1>
+          <p>开机启动、设置窗口偏好与版本更新策略</p>
+        </header>
+
+        <div class="st-group">
+          <div class="st-group-title">开机启动</div>
+          <div class="st-card st-clickable" id="rowStartup">
+            <div class="st-card-info">
+              <div class="st-card-title">随 Windows 启动</div>
+              <div class="st-card-sub">登录系统时自动在后台启动 MinusOne（仅手动开启后生效）</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblStartup">关</span>
+              <div class="st-sw" id="swStartup"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-group-title">设置界面</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">设置窗口</div>
+              <div class="st-card-sub">点击底部「设置」或托盘菜单时，在组件内嵌抽屉或独立窗口打开</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segOpenMode">
+                <button type="button" data-open-mode="panel">组件窗口</button>
+                <button type="button" data-open-mode="window">独立窗口</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">内嵌设置分组展示</div>
+              <div class="st-card-sub">在「组件窗口」模式下使用内嵌设置抽屉时的分组展开方式</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segSecMode">
+                <button type="button" data-sec-mode="always">始终展开</button>
+                <button type="button" data-sec-mode="auto">自动展开</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group" id="updControlsWrap">
+          <div class="st-group-title">版本更新</div>
+          <div class="st-card st-clickable" data-bool="autoUpdateEnabled">
+            <div class="st-card-info">
+              <div class="st-card-title">自动检查更新</div>
+              <div class="st-card-sub">发现新版本后静默下载并自动安装重启（Gitee 优先，异常自动回退 GitHub）</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblAutoUpdate">开</span>
+              <div class="st-sw" id="swAutoUpdate"></div>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">更新检测周期</div>
+              <div class="st-card-sub">后台自动检测远端新版本的时间间隔</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segUpdateFreq">
+                <button type="button" data-hours="1">1 小时</button>
+                <button type="button" data-hours="12">12 小时</button>
+                <button type="button" data-hours="24">1 天</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-card st-card-col" id="updBox">
+            <div class="st-card-row">
+              <div class="st-card-info">
+                <div class="st-card-title">版本状态 <span class="st-ver-chip" id="updCurVer">v1.0.0</span></div>
+                <div class="st-card-sub" id="updMsg">当前已是最新版本</div>
+              </div>
+              <div class="st-card-ctl">
+                <button type="button" class="st-btn" id="btnUpdAction">检查更新</button>
+              </div>
+            </div>
+            <div class="st-upd-prog" id="updProgress">
+              <div class="st-upd-track"><i class="st-upd-fill" id="updFill"></i></div>
+              <div class="st-upd-meta">
+                <span id="updBytes"></span>
+                <b id="updPct">0%</b>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 外观 -->
+      <section class="st-page" data-page="appearance">
+        <header class="st-head">
+          <h1>外观</h1>
+          <p>主题配色、毛玻璃透明材质与底部操作栏</p>
+        </header>
+
+        <div class="st-group">
+          <div class="st-group-title">主题与材质</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">主题模式</div>
+              <div class="st-card-sub">同时应用于负一屏小组件面板与独立设置窗口</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segTheme">
+                <button type="button" data-theme-mode="Dark">深色</button>
+                <button type="button" data-theme-mode="Light">浅色</button>
+                <button type="button" data-theme-mode="System">跟随系统</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-card st-clickable" data-bool="transparentBackground">
+            <div class="st-card-info">
+              <div class="st-card-title">透明背景</div>
+              <div class="st-card-sub">隐藏负一屏底板，让小组件直接悬浮在桌面壁纸之上</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblTransparent">开</span>
+              <div class="st-sw" id="swTransparent"></div>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">小组件透明背景</div>
+              <div class="st-card-sub">调节卡片表面的毛玻璃透光程度（0% 为纯色不透明）</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblWidgetTransVal">10%</b>
+              <input type="range" class="st-rng" id="rngWidgetTrans" min="0" max="100" step="1" value="10" />
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-group-title">操作栏</div>
+          <div class="st-card" id="rowBottomBar">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>底部操作栏</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="bottomBarProHint"></span>
+              </div>
+              <div class="st-card-sub">控制面板底部「编辑 / 设置」按钮常驻还是悬停时浮现</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segBottomBar">
+                <button type="button" data-bar-mode="always">常驻</button>
+                <button type="button" data-bar-mode="autoHide">自动隐藏</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 布局与组件 -->
+      <section class="st-page" data-page="widgets">
+        <header class="st-head">
+          <h1>布局与组件</h1>
+          <p>面板列数、同尺寸组件堆叠、编辑手势与硬件监控刷新率</p>
+        </header>
+
+        <div class="st-group">
+          <div class="st-group-title">网格与叠放</div>
+          <div class="st-card st-card-col" id="rowCols">
+            <div class="st-card-row">
+              <div class="st-card-info">
+                <div class="st-card-title">
+                  <span>组件列数</span>
+                  <i class="st-pro-tag">PRO</i>
+                  <span class="st-pro-hint" id="colProHint"></span>
+                </div>
+                <div class="st-card-sub">侧边栏横向容纳的网格列数（免费版支持 2 ~ 3 列，Pro 不限）</div>
+              </div>
+              <div class="st-card-ctl st-rng-ctl">
+                <b class="st-val" id="lblColsVal">2 列</b>
+                <input type="range" class="st-rng" id="rngCols" min="2" max="8" step="1" value="2" />
+              </div>
+            </div>
+            <div class="st-ticks" id="colsMarks"></div>
+          </div>
+
+          <div class="st-card st-clickable" id="rowWidgetStacking">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>组件堆叠</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="stackingProHint"></span>
+              </div>
+              <div class="st-card-sub">编辑模式下可将相同尺寸的小组件拖入叠放，悬停滚轮上下切换</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblWidgetStacking">关</span>
+              <div class="st-sw" id="swWidgetStacking"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-group-title">编辑交互</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">进入编辑方式</div>
+              <div class="st-card-sub">切换通过长按组件 1 秒或点击底部编辑按钮进入布局编辑态</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segEditTrigger">
+                <button type="button" data-edit-mode="longPress">长按组件 1 秒</button>
+                <button type="button" data-edit-mode="button">点击编辑按钮</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">组件缩放方式</div>
+              <div class="st-card-sub">编辑模式下切换细 / 小 / 中 / 大四档尺寸的操作方式</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segResizeMode">
+                <button type="button" data-resize-mode="toggle">点击切换</button>
+                <button type="button" data-resize-mode="drag">拖拽边角</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-group-title">性能与采样</div>
+          <div class="st-card" id="rowMetricsRefresh">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>监控刷新间隔</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="metricsProHint"></span>
+              </div>
+              <div class="st-card-sub">系统占用 CPU / GPU / 内存 / 网速遥测的采样周期（1 ~ 5 秒）</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblMetricsRefreshVal">2 秒</b>
+              <input type="range" class="st-rng" id="rngMetricsRefresh" min="1" max="5" step="1" value="2" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 呼出与窗口 -->
+      <section class="st-page" data-page="behavior">
+        <header class="st-head">
+          <h1>呼出与窗口</h1>
+          <p>桌面常驻、屏幕右边缘滑出唤出、自动收起与全屏免打扰</p>
+        </header>
+
+        <div class="st-group">
+          <div class="st-group-title">常驻与唤出</div>
+          <div class="st-card st-clickable" data-bool="desktopAlwaysVisible">
+            <div class="st-card-info">
+              <div class="st-card-title">桌面始终显示</div>
+              <div class="st-card-sub">贴合桌面图标层常驻显示，Win + D 返回桌面也不会隐藏</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblDesktopAlways">开</span>
+              <div class="st-sw" id="swDesktopAlways"></div>
+            </div>
+          </div>
+
+          <div class="st-card st-clickable" data-bool="rightEdgeFloatEnabled">
+            <div class="st-card-info">
+              <div class="st-card-title">右侧边缘滑出</div>
+              <div class="st-card-sub">其他软件遮挡或全屏运行时，鼠标移至屏幕最右侧边缘即刻唤出</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblRightFloat">开</span>
+              <div class="st-sw" id="swRightFloat"></div>
+            </div>
+          </div>
+
+          <div class="st-card st-clickable" data-bool="gameModeEnabled">
+            <div class="st-card-info">
+              <div class="st-card-title">游戏免打扰</div>
+              <div class="st-card-sub">全屏游戏时静默不呼出，普通全屏应用（浏览器 / IDE 等）照常弹出</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblGameMode">开</span>
+              <div class="st-sw" id="swGameMode"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-group-title">浮层收起</div>
+          <div class="st-card st-clickable" data-bool="autoHideOnMouseLeave">
+            <div class="st-card-info">
+              <div class="st-card-title">移出自动收起</div>
+              <div class="st-card-sub">鼠标移出浮层面板区域后自动滑出隐藏</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblAutoHide">开</span>
+              <div class="st-sw" id="swAutoHide"></div>
+            </div>
+          </div>
+
+          <div class="st-card" id="rowAutoHideDelay">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>移出收起延迟</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="hideDelayProHint"></span>
+              </div>
+              <div class="st-card-sub">鼠标移出浮层面板后等待收起的缓冲时间（0 ~ 5 秒）</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblAutoHideDelayVal">0.4 秒</b>
+              <input type="range" class="st-rng" id="rngAutoHideDelay" min="0" max="5" step="0.2" value="0.4" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 通知 -->
+      <section class="st-page" data-page="notify">
+        <header class="st-head st-head-row">
+          <div>
+            <h1>通知</h1>
+            <p>全局毛玻璃横幅提醒与 Windows 系统通知接管</p>
+          </div>
+          <button type="button" class="st-btn" id="btnTestNotify">预览通知</button>
+        </header>
+
+        <div class="st-group">
+          <div class="st-group-title">开关与权限</div>
+          <div class="st-card st-clickable" data-bool="notificationsEnabled">
+            <div class="st-card-info">
+              <div class="st-card-title">开启通知提醒</div>
+              <div class="st-card-sub">专注计时、提醒事项及插件全局通用横幅通知</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblNotifyEnabled">开</span>
+              <div class="st-sw" id="swNotifyEnabled"></div>
+            </div>
+          </div>
+
+          <div class="st-ntf-opts" id="ntfOpts">
+            <div class="st-card st-clickable" id="rowTakeoverSysNtf" data-bool="takeoverSystemNotifications">
+              <div class="st-card-info">
+                <div class="st-card-title">接管系统所有通知</div>
+                <div class="st-card-sub" id="lblTakeoverSysNtfSub">按应用分组与时间折叠展示，点击直达对应应用并清理通知（仅驻留内存，退出时清空）</div>
+              </div>
+              <div class="st-card-ctl">
+                <button type="button" class="st-btn st-btn-sm is-hidden" id="btnSysNtfPerm">打开系统权限</button>
+                <span class="st-sw-txt" id="lblTakeoverSysNtf">关</span>
+                <div class="st-sw" id="swTakeoverSysNtf"></div>
+              </div>
+            </div>
+
+            <div class="st-card st-clickable" data-bool="notificationShowDetails">
+              <div class="st-card-info">
+                <div class="st-card-title">显示通知详情</div>
+                <div class="st-card-sub">关闭后隐藏具体提醒正文内容，保护办公与投屏隐私</div>
+              </div>
+              <div class="st-card-ctl">
+                <span class="st-sw-txt" id="lblNotifyDetail">开</span>
+                <div class="st-sw" id="swNotifyDetail"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group st-ntf-opts" id="ntfStyleOpts">
+          <div class="st-group-title">展示与分组</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">弹出位置</div>
+              <div class="st-card-sub">屏幕边缘独立通知悬浮卡片的停靠位置</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segNotifyPos">
+                <button type="button" data-pos="TopRight">右上角</button>
+                <button type="button" data-pos="BottomRight">右下角</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-card" id="rowNotifyDur">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>悬停时长</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="ntfDurProHint"></span>
+              </div>
+              <div class="st-card-sub">通知自动淡出前的停留秒数（拉满为常驻手动关闭）</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblNotifyDurVal">5 秒</b>
+              <input type="range" class="st-rng" id="rngNotifyDur" min="0" max="31" step="1" value="5" />
+            </div>
+          </div>
+
+          <div class="st-card" id="rowNotifyStack">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>通知分组数量</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="ntfStackProHint"></span>
+              </div>
+              <div class="st-card-sub">面板通知区同时展示的应用分组数量上限（2 ~ 5 组）</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblNotifyStackVal">2 组</b>
+              <input type="range" class="st-rng" id="rngNotifyStack" min="2" max="5" step="1" value="2" />
+            </div>
+          </div>
+
+          <div class="st-card" id="rowNotifyExpand">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>分组展开方式</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="ntfExpandProHint"></span>
+              </div>
+              <div class="st-card-sub">点击展开多个应用通知分组时的互斥或并存行为</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segNotifyExpand">
+                <button type="button" data-expand-mode="single">只展开一组</button>
+                <button type="button" data-expand-mode="multi">各自展开</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. 数据与关于 -->
+      <section class="st-page" data-page="about">
+        <header class="st-head">
+          <h1>数据与关于</h1>
+          <p>本地插件目录、异常日志排查、问题反馈与开源协议</p>
+        </header>
+
+        <div class="st-group">
+          <div class="st-group-title">本地数据与反馈</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">插件目录</div>
+              <div class="st-card-sub st-mono" id="lblPluginsDir">Plugins\</div>
+            </div>
+            <div class="st-card-ctl">
+              <button type="button" class="st-btn" id="btnOpenPlugins">打开目录</button>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">运行日志</div>
+              <div class="st-card-sub">仅在出现异常或性能告警时懒落盘，日常使用零磁盘写入</div>
+            </div>
+            <div class="st-card-ctl">
+              <button type="button" class="st-btn" id="btnOpenLog">定位日志文件</button>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">问题与建议反馈</div>
+              <div class="st-card-sub" id="fbSub">自动复制环境信息与最近日志，跳转至 Gitee Issues</div>
+            </div>
+            <div class="st-card-ctl">
+              <button type="button" class="st-btn st-btn-accent" id="btnFeedback">提交反馈 ↗</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-group-title">关于应用</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">MinusOne · 灵动负一屏 <span class="st-ver-chip" id="aboutVer">v1.0.0</span></div>
+              <div class="st-card-sub">基于 PolyForm Noncommercial License 1.0.0 非商用源码公开协议发布，所有个人数据 100% 本地存储</div>
+            </div>
+            <div class="st-card-ctl st-btn-pair">
+              <button type="button" class="st-btn" data-launch="https://gitee.com/gyl_coding/minus-one">Gitee ↗</button>
+              <button type="button" class="st-btn" data-launch="https://github.com/gyl-coding/MinusOne">GitHub ↗</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. 专业版授权 -->
+      <section class="st-page" data-page="license">
+        <header class="st-head st-head-row">
+          <div>
+            <h1>专业版授权</h1>
+            <p>一次激活永久有效并绑定本机，感谢支持独立开发</p>
+          </div>
+          <span class="st-lic-badge" id="licBadge">未激活</span>
+        </header>
+
+        <div class="st-group">
+          <div class="st-card st-card-col">
+            <div class="st-card-info">
+              <div class="st-card-title">Pro 专业版解锁权益</div>
+              <div class="st-card-sub" id="licDesc">微信扫码赞赏后联系作者获取激活码，粘贴至下方即可离线激活。</div>
+            </div>
+            <div class="st-perk-grid">
+              <span>4 列及以上多列扩展</span>
+              <span>同尺寸组件堆叠切换</span>
+              <span>底部操作栏自动隐藏</span>
+              <span>0 ~ 5 秒移出收起延迟</span>
+              <span>1 ~ 5 秒自定义监控采样</span>
+              <span>长停留通知与多组展开</span>
+            </div>
+            <div class="st-lic-input-row" id="licInputRow">
+              <input class="st-input" id="licInput" type="text" placeholder="粘贴离线激活码（例如 M1-PRO-...）" autocomplete="off" spellcheck="false" />
+              <button type="button" class="st-btn st-btn-accent" id="btnActivateLic">激活</button>
+            </div>
+            <div class="st-lic-msg" id="licMsg"></div>
+          </div>
+        </div>
+
+        <div class="st-group">
+          <div class="st-qr-grid">
+            <div class="st-qr-card">
+              <div class="st-qr-box">
+                <img src="assets/qr-pay.png" alt="微信收款码" onerror="this.closest('.st-qr-box').classList.add('is-empty'); this.remove();" />
+                <span class="st-qr-fallback">收款码</span>
+              </div>
+              <b>赞赏支持</b>
+              <span>扫码后联系作者发码</span>
+            </div>
+            <div class="st-qr-card">
+              <div class="st-qr-box">
+                <img src="assets/qr-group.png" alt="微信用户交流群" onerror="this.closest('.st-qr-box').classList.add('is-empty'); this.remove();" />
+                <span class="st-qr-fallback">入群码</span>
+              </div>
+              <b>用户交流群</b>
+              <span>分享搭配与反馈建议</span>
+            </div>
+            <div class="st-qr-card">
+              <div class="st-qr-box">
+                <img src="assets/qr-author.png" alt="作者微信" onerror="this.closest('.st-qr-box').classList.add('is-empty'); this.remove();" />
+                <span class="st-qr-fallback">作者码</span>
+              </div>
+              <b>联系作者</b>
+              <span>获取 Pro 激活码与支持</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script type="module" src="settings.js"></script>
+</body>
+</html>

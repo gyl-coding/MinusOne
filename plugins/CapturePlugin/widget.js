@@ -67,8 +67,9 @@ export function mount(el, ctx) {
     status.textContent = "";
     ctx.capture(action, {});
   }
+  const isPreview = !!el.closest(".lib-prev-card");
   for (const button of buttons) {
-    button.disabled = !ctx.capture;
+    button.disabled = !isPreview && !ctx.capture;
     button.onclick = event => {
       event.stopPropagation();
       if (button.disabled) return;
@@ -91,7 +92,7 @@ export function mount(el, ctx) {
     }
   }
   applySize();
-  if (ctx.capture) ctx.capture("hotkeys", {});
+  if (ctx.capture && !isPreview) ctx.capture("hotkeys", {});
   return {
     onResize() { applySize(); },
     onCaptureHotkey(msg) {
@@ -99,11 +100,11 @@ export function mount(el, ctx) {
     },
     onCaptureResult(result) {
       if (!Object.prototype.hasOwnProperty.call(FULL, result.action)) return;
-      buttons.forEach(control => { control.disabled = !ctx.capture; });
+      buttons.forEach(control => { control.disabled = !isPreview && !ctx.capture; });
       status.textContent = result.ok ? (result.message || "") : (result.message || "操作未完成");
     },
     unmount() {
-      if (ctx.capture) ctx.capture("unmountHotkeys", {});
+      if (ctx.capture && !isPreview) ctx.capture("unmountHotkeys", {});
       el.classList.remove("w-capture");
       wrap.remove();
     }

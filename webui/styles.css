@@ -7,6 +7,8 @@
   --half: 66px;          /* 半行单元，2 个胶囊 = 1 个 Small */
   --gap: 16px;
   --pad: 22px;
+  --pad-top: 12px;
+  --pad-bottom: 12px;
 
   --r-widget: 22px;
   --r-slim: 26px;
@@ -281,7 +283,7 @@ body[data-transparent="1"] .panel.plate{
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 0 var(--pad);
+  padding: var(--pad-top) var(--pad) var(--pad-bottom);
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -5016,12 +5018,12 @@ body[data-theme="light"] .stk-dot.active{
   position:relative;
   border:0; border-radius:11px; padding:5px 4px;
   display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px;
-  background:rgba(255,255,255,.07);
-  color:var(--text-2);
+  background:rgba(255,255,255,.08);
+  color:var(--text);
   font-family:inherit; cursor:pointer; min-width:0; overflow:hidden;
   transition:background .15s ease, color .15s ease, transform .14s ease;
 }
-body[data-theme="light"] .cap-btn{ background:rgba(0,0,0,.055); color:rgba(20,20,24,.72); }
+body[data-theme="light"] .cap-btn{ background:rgba(0,0,0,.06); color:rgba(20,20,24,.88); }
 .cap-btn:hover:not(:disabled){ transform:translateY(-1px); background:var(--hover-bg); color:var(--text); }
 .cap-btn:active:not(:disabled){ transform:scale(.95); }
 .cap-btn.primary,
@@ -5050,7 +5052,7 @@ body[data-theme="light"] .cap-btn.primary{
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
   background:rgba(255,255,255,.14); color:rgba(255,255,255,.78);
 }
-body[data-theme="light"] .cap-k{ background:rgba(0,0,0,.08); color:rgba(20,20,24,.66); }
+body[data-theme="light"] .cap-k{ background:rgba(0,0,0,.085); color:rgba(20,20,24,.72); }
 .cap-btn.primary .cap-k,
 body[data-theme="light"] .cap-btn.primary .cap-k{ background:rgba(255,255,255,.24); color:#fff; }
 .cap-desc{

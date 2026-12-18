@@ -278,10 +278,10 @@ export function mount(el, ctx) {
 
   function onKey(e) {
     if (ctx.isEditing?.() || document.body.classList.contains("paused")) return;
-    if (el.closest(".lib-prev-card")) return;
+    if (!isHovered || el.closest(".lib-prev-card, .is-stack-hidden")) return;
+    if (e.target?.isContentEditable || e.defaultPrevented) return;
     if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
     if (e.key === "Escape") {
-      if (!isHovered) return;
       e.preventDefault();
       e.stopPropagation();
       press("C");

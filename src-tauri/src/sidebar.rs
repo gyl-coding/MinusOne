@@ -4,6 +4,7 @@ use crate::models::{
     calculate_max_columns_for_screen, calculate_panel_height, calculate_panel_width,
     get_max_allowed_columns, AppSettings, MediaSnapshot, ThemeMode, WallpaperInfo, WidgetInstance,
     WidgetSize, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT, EDGE_MARGIN_TOP, MIN_COLS,
+    PANEL_PAD_BOTTOM, PANEL_PAD_TOP,
 };
 use crate::notification::{AbsorbedBannerItem, NotificationService};
 use crate::plugins::WidgetPluginManager;
@@ -27,7 +28,8 @@ use crate::services::{
 };
 use crate::storage::StorageService;
 use crate::win32::{
-    activate_window, apply_win11_backdrop, get_cursor_pos_px, get_wallpaper_path,
+    activate_window, apply_win11_backdrop, apply_window_dark_titlebar, get_cursor_pos_px,
+    get_wallpaper_path,
     get_wallpaper_style_and_tile, hide_from_alt_tab, is_area_covered_by_visible_app_window,
     is_foreground_in_fullscreen_mode, is_fullscreen_game_running, is_mouse_button_down,
     is_sidebar_occluded_or_fullscreen_present, is_window_covered_in_z_order, is_window_foreground,
@@ -49,7 +51,7 @@ use std::sync::{
     Arc, OnceLock, Weak,
 };
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -79,6 +81,8 @@ pub struct SidebarRuntimeState {
     pub is_editing_in_web: bool,
     pub is_settings_open_in_web: bool,
     pub is_modal_dialog_open: bool,
+    pub post_modal_hold_until_reenter: bool,
+    pub post_modal_grace_until: Option<Instant>,
     pub had_foreground_during_settings: bool,
     pub settings_opened_at: Option<Instant>,
     pub floating_opened_at: Option<Instant>,
@@ -164,6 +168,11 @@ impl AppCore {
             settings.settings_section_mode = "auto".to_string();
         } else {
             settings.settings_section_mode = "always".to_string();
+        }
+        if settings.settings_open_mode.eq_ignore_ascii_case("window") {
+            settings.settings_open_mode = "window".to_string();
+        } else {
+            settings.settings_open_mode = "panel".to_string();
         }
         if settings.widget_resize_mode.eq_ignore_ascii_case("drag") {
             settings.widget_resize_mode = "drag".to_string();
@@ -260,6 +269,8 @@ impl AppCore {
                 is_editing_in_web: false,
                 is_settings_open_in_web: false,
                 is_modal_dialog_open: false,
+                post_modal_hold_until_reenter: false,
+                post_modal_grace_until: None,
                 had_foreground_during_settings: false,
                 settings_opened_at: None,
                 floating_opened_at: None,
@@ -525,16 +536,18 @@ impl AppCore {
                 c_med.sync_audio_spectrum_active();
 
                 let sig = format!(
-                    "{}|{}|{}|{}|{}|{:.0}",
+                    "{}|{}|{}|{}|{}|{:.0}|{}|{}",
                     media.has_session,
-                    media.app_id,
+                    media.session_id,
                     media.is_playing,
                     media.title,
                     media.artist,
-                    media.duration_sec
+                    media.duration_sec,
+                    media.track_id.as_deref().unwrap_or(""),
+                    media.sessions.len()
                 );
                 let expected_pos = if media.is_playing {
-                    last_pos_sec + last_pos_at.elapsed().as_secs_f64()
+                    last_pos_sec + last_pos_at.elapsed().as_secs_f64() * media.playback_rate
                 } else {
                     last_pos_sec
                 };
@@ -980,7 +993,50 @@ impl AppCore {
         }
     }
 
+    pub fn post_to_settings_window(&self, payload: &Value) {
+        let Some(win) = self.app.get_webview_window("settings_window") else {
+            return;
+        };
+        let Ok(mut json_str) = serde_json::to_string(payload) else {
+            return;
+        };
+        if json_str.contains('\u{2028}') || json_str.contains('\u{2029}') {
+            json_str = json_str
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
+        }
+        let script = format!("window.__M1_SETTINGS_DISPATCH__&&window.__M1_SETTINGS_DISPATCH__({json_str});");
+        let _ = win.eval(&script);
+    }
+
+    pub fn broadcast_settings_patched(&self) {
+        let settings = self.state.lock().settings.clone();
+        self.post_to_web(json!({
+            "type": "settingsPatched",
+            "settings": settings
+        }));
+    }
+
     pub fn post_to_web(&self, payload: Value) {
+        let msg_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
+        let should_forward_settings = !matches!(
+            msg_type,
+            "telemetry"
+                | "audioSpectrum"
+                | "slideIn"
+                | "slideOut"
+                | "prepareElevateSlideIn"
+                | "restoreDesktop"
+                | "desktopResting"
+                | "overApp"
+                | "visibility"
+                | "openSettings"
+                | "closeSettings"
+                | "toggleEdit"
+        );
+        if should_forward_settings {
+            self.post_to_settings_window(&payload);
+        }
         let Some(win) = self.app.get_webview_window("sidebar") else {
             return;
         };
@@ -997,7 +1053,7 @@ impl AppCore {
             crate::log::warn(format!(
                 "资源报警：下发 WebUI 消息体积过大 {} KB type={}",
                 script.len() / 1024,
-                payload.get("type").and_then(Value::as_str).unwrap_or("?")
+                msg_type
             ));
         }
         if let Err(e) = win.eval(&script) {
@@ -1015,7 +1071,10 @@ impl AppCore {
         let band_h = (band_bottom - band_top).max(480.0);
         let w = self.panel_width_dip();
         let h = calculate_panel_height(band_h);
-        let top = (band_bottom - EDGE_MARGIN_BOTTOM - h).max(band_top + EDGE_MARGIN_TOP);
+        let grid_h = (h - PANEL_PAD_TOP - PANEL_PAD_BOTTOM).max(0.0);
+        let orig_grid_top = (band_bottom - EDGE_MARGIN_BOTTOM - grid_h).max(band_top + EDGE_MARGIN_TOP);
+        let max_win_top = (band_bottom - 4.0 - h).max(band_top + 2.0);
+        let top = (orig_grid_top - PANEL_PAD_TOP).min(max_win_top).max(band_top + 2.0);
         let left = m.work_right_dip - w - EDGE_MARGIN_RIGHT;
         (left, top, w, h)
     }
@@ -1085,9 +1144,18 @@ impl AppCore {
     fn apply_backdrop(&self) {
         let h_raw = self.state.lock().hwnd;
         let eff = self.theme.effective_theme();
+        let settings_h_raw = self
+            .app
+            .get_webview_window("settings_window")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize)
+            .unwrap_or(0);
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
             apply_win11_backdrop(hwnd, eff);
+            if settings_h_raw != 0 {
+                apply_window_dark_titlebar(HWND(settings_h_raw as *mut c_void), eff);
+            }
         });
     }
 
@@ -1331,7 +1399,7 @@ impl AppCore {
         self.post_to_web(json!({ "type": "toggleEdit" }));
     }
 
-    pub fn open_settings_modal(self: &Arc<Self>) {
+    pub fn open_in_panel_settings(self: &Arc<Self>) {
         let (is_open, check_occluded) = {
             let st = self.state.lock();
             (
@@ -1350,7 +1418,90 @@ impl AppCore {
                 return;
             }
         }
-        self.post_to_web(json!({ "type": "openSettings" }));
+        self.post_to_web(json!({ "type": "openSettings", "forcePanel": true }));
+    }
+
+    pub fn open_standalone_settings_window(self: &Arc<Self>, tab: Option<&str>) {
+        if let Some(win) = self.app.get_webview_window("settings_window") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+            if let Some(t) = tab.filter(|s| !s.is_empty()) {
+                self.post_to_settings_window(&json!({ "type": "switchSettingsTab", "tab": t }));
+            }
+            return;
+        }
+        let eff = self.theme.effective_theme();
+        let bg = if eff == crate::models::EffectiveTheme::Dark {
+            tauri::window::Color(24, 25, 31, 255)
+        } else {
+            tauri::window::Color(247, 248, 251, 255)
+        };
+        let url = match tab {
+            Some(t) if !t.is_empty() => format!("settings.html?tab={}", urlencoding::encode(t)),
+            _ => "settings.html".to_string(),
+        };
+        match WebviewWindowBuilder::new(&self.app, "settings_window", WebviewUrl::App(url.into()))
+            .title("MinusOne 设置")
+            .data_directory(self.storage.data_directory().join("WebView2"))
+            .additional_browser_args(crate::WEBVIEW_BROWSER_ARGS)
+            .browser_extensions_enabled(false)
+            .background_color(bg)
+            .inner_size(920.0, 650.0)
+            .min_inner_size(740.0, 500.0)
+            .center()
+            .visible(false)
+            .focused(false)
+            .build()
+        {
+            Ok(win) => {
+                if let Some(icon) =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/MinusOne.ico"))
+                        .ok()
+                        .or_else(|| self.app.default_window_icon().cloned())
+                {
+                    let _ = win.set_icon(icon);
+                }
+                let _ = win.with_webview(|wv| unsafe {
+                    if let Ok(core_wv) = wv.controller().CoreWebView2() {
+                        if let Ok(s) = core_wv.Settings() {
+                            let _ = s.SetAreDefaultContextMenusEnabled(false);
+                            let _ = s.SetIsZoomControlEnabled(false);
+                            let _ = s.SetIsStatusBarEnabled(false);
+                            #[cfg(not(debug_assertions))]
+                            let _ = s.SetAreDevToolsEnabled(false);
+                        }
+                    }
+                });
+                if let Ok(raw_hwnd) = win.hwnd() {
+                    apply_window_dark_titlebar(HWND(raw_hwnd.0), eff);
+                }
+                let win_fallback = win.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(320)).await;
+                    let _ = win_fallback.show();
+                    let _ = win_fallback.set_focus();
+                });
+            }
+            Err(e) => {
+                crate::log::warn(format!("独立设置窗口创建失败：{e}"));
+                self.open_in_panel_settings();
+            }
+        }
+    }
+
+    pub fn open_settings_modal(self: &Arc<Self>) {
+        let use_window = self
+            .state
+            .lock()
+            .settings
+            .settings_open_mode
+            .eq_ignore_ascii_case("window");
+        if use_window {
+            self.open_standalone_settings_window(None);
+        } else {
+            self.open_in_panel_settings();
+        }
     }
 
     fn ensure_prewarmed_offscreen(self: &Arc<Self>) {
@@ -1536,6 +1687,8 @@ impl AppCore {
             st.is_open = true;
             st.is_visible = true;
             st.is_occluded_paused = false;
+            st.post_modal_hold_until_reenter = false;
+            st.post_modal_grace_until = None;
             st.resting_bounds_px = None;
             st.elevate_seq += 1;
             (st.elevate_seq, st.hwnd)
@@ -1653,6 +1806,8 @@ impl AppCore {
             st.is_open = true;
             st.is_editing_in_web = false;
             st.is_settings_open_in_web = false;
+            st.post_modal_hold_until_reenter = false;
+            st.post_modal_grace_until = None;
             st.resting_bounds_px = Some(bounds_px);
             st.hwnd
         };
@@ -1683,6 +1838,8 @@ impl AppCore {
             st.pending_slide_in = false;
             st.is_elevating = false;
             st.pending_post_elevate_msg = None;
+            st.post_modal_hold_until_reenter = false;
+            st.post_modal_grace_until = None;
             st.elevate_seq += 1;
             if !st.is_open {
                 return;
@@ -1790,6 +1947,36 @@ impl AppCore {
         }
     }
 
+    fn begin_modal_dialog(&self) {
+        self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
+        let mut st = self.state.lock();
+        st.is_modal_dialog_open = true;
+        st.post_modal_hold_until_reenter = true;
+        st.post_modal_grace_until = None;
+    }
+
+    fn end_modal_dialog(&self) {
+        self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
+        let promote_h_raw = {
+            let mut st = self.state.lock();
+            st.is_modal_dialog_open = false;
+            st.post_modal_grace_until = Some(Instant::now() + Duration::from_millis(900));
+            st.post_modal_hold_until_reenter = true;
+            if st.is_open && st.is_floating_overlay && !st.is_sliding_out {
+                st.hwnd
+            } else {
+                0
+            }
+        };
+        if promote_h_raw != 0 {
+            self.on_ui_thread(move || {
+                let hwnd = HWND(promote_h_raw as *mut c_void);
+                promote_topmost(hwnd);
+                activate_window(hwnd);
+            });
+        }
+    }
+
     fn can_auto_hide_now(&self) -> bool {
         let st = self.state.lock();
         st.is_open
@@ -1799,6 +1986,8 @@ impl AppCore {
             && st.settings.auto_hide_on_mouse_leave
             && !st.is_editing_in_web
             && !st.is_settings_open_in_web
+            && !st.is_modal_dialog_open
+            && !st.post_modal_hold_until_reenter
     }
 
     fn is_cursor_inside_panel_bounds(&self) -> bool {
@@ -1862,23 +2051,36 @@ impl AppCore {
             let mut leave_hide_scheduled = false;
             loop {
                 interval.tick().await;
-                let (keep_running, can_dismiss_click, opened_at, h_raw) = {
-                    let st = c.state.lock();
+                let inside_panel = c.is_cursor_inside_panel_bounds();
+                let (keep_running, can_dismiss_click, in_grace, hold_reenter, opened_at, h_raw) = {
+                    let mut st = c.state.lock();
                     if !st.is_open || !st.is_floating_overlay || st.is_sliding_out {
                         c.floating_watch_running.store(false, Ordering::SeqCst);
                         return;
+                    }
+                    let now = Instant::now();
+                    let grace = st.post_modal_grace_until.map(|t| now < t).unwrap_or(false);
+                    if inside_panel && !st.is_modal_dialog_open && !grace {
+                        st.post_modal_hold_until_reenter = false;
                     }
                     let dismissable = !st.is_elevating
                         && !st.is_modal_dialog_open
                         && !st.is_editing_in_web
                         && !st.is_settings_open_in_web;
-                    (true, dismissable, st.floating_opened_at, st.hwnd)
+                    (
+                        true,
+                        dismissable,
+                        grace,
+                        st.post_modal_hold_until_reenter,
+                        st.floating_opened_at,
+                        st.hwnd,
+                    )
                 };
                 if !keep_running {
                     c.floating_watch_running.store(false, Ordering::SeqCst);
                     return;
                 }
-                if !can_dismiss_click {
+                if !can_dismiss_click || in_grace {
                     leave_hide_scheduled = false;
                     continue;
                 }
@@ -1888,10 +2090,15 @@ impl AppCore {
                 if elapsed < Duration::from_millis(280) {
                     continue;
                 }
-                if is_mouse_button_down() && !c.is_cursor_inside_panel_bounds() {
+                if is_mouse_button_down() && !inside_panel {
+                    c.state.lock().post_modal_hold_until_reenter = false;
                     c.slide_out();
                     c.floating_watch_running.store(false, Ordering::SeqCst);
                     return;
+                }
+                if hold_reenter {
+                    leave_hide_scheduled = false;
+                    continue;
                 }
                 let inside_or_edge = c.is_cursor_inside_sidebar_or_right_edge();
                 if elapsed >= Duration::from_millis(420) && c.can_auto_hide_now() {
@@ -2011,6 +2218,8 @@ impl AppCore {
             };
             (
                 st.is_modal_dialog_open
+                    || st.post_modal_grace_until.map(|t| Instant::now() < t).unwrap_or(false)
+                    || (st.post_modal_hold_until_reenter && !is_mouse_button_down())
                     || st.is_elevating
                     || st.is_sliding_out
                     || is_window_foreground(h),
@@ -2136,6 +2345,7 @@ impl AppCore {
             self.push_wallpaper_info();
             self.sync_over_app_state(false);
         }
+        self.broadcast_settings_patched();
     }
 
     fn prepare_media_payload(&self, mut media: MediaSnapshot, force_cover: bool) -> Value {
@@ -2220,10 +2430,7 @@ impl AppCore {
             }
             Err(err) => {
                 crate::log::warn(format!("自动更新静默启动失败：{err}"));
-                let mut err_snap = self.update.current();
-                err_snap.status = "error".to_string();
-                err_snap.message = err;
-                self.post_to_web(json!({ "type": "updateState", "update": err_snap }));
+                self.update.mark_install_failed(err);
                 false
             }
         }
@@ -2584,6 +2791,17 @@ impl AppCore {
             }
             "mouseEnter" => {
                 self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
+                let mut st = self.state.lock();
+                if !st.is_modal_dialog_open {
+                    st.post_modal_hold_until_reenter = false;
+                }
+            }
+            "setModalDialogOpen" => {
+                if msg.get("open").and_then(Value::as_bool).unwrap_or(false) {
+                    self.begin_modal_dialog();
+                } else {
+                    self.end_modal_dialog();
+                }
             }
             "mouseLeave" => {
                 if self.can_auto_hide_now() && !self.is_cursor_inside_sidebar_or_right_edge() {
@@ -2700,6 +2918,7 @@ impl AppCore {
                             "effectiveTheme": eff.as_lower_str(),
                             "selectedMode": tm.as_pascal_str()
                         }));
+                        self.broadcast_settings_patched();
                     }
                 }
             }
@@ -2813,36 +3032,46 @@ impl AppCore {
                         st.settings.notification_show_details = val;
                         self.storage.save_json("settings.json", &st.settings);
                     }
-                    _ => {}
+                    _ => return,
                 }
+                self.broadcast_settings_patched();
             }
             "setNotificationPosition" => {
                 if let Some(pos) = msg.get("position").and_then(Value::as_str) {
-                    let mut st = self.state.lock();
-                    st.settings.notification_position = if pos.eq_ignore_ascii_case("BottomRight") {
-                        "BottomRight".to_string()
-                    } else {
-                        "TopRight".to_string()
-                    };
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.notification_position = if pos.eq_ignore_ascii_case("BottomRight") {
+                            "BottomRight".to_string()
+                        } else {
+                            "TopRight".to_string()
+                        };
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setNotificationDuration" => {
                 if let Some(sec) = msg.get("seconds").and_then(Value::as_i64) {
                     let is_pro = self.license.current().is_pro;
                     let max_sec = if is_pro { 31 } else { 5 };
-                    let mut st = self.state.lock();
-                    st.settings.notification_duration_seconds = (sec as i32).clamp(0, max_sec);
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.notification_duration_seconds = (sec as i32).clamp(0, max_sec);
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setNotificationStackGroups" => {
                 if let Some(cnt) = msg.get("count").and_then(Value::as_i64) {
                     let is_pro = self.license.current().is_pro;
                     let clamped = if is_pro { (cnt as i32).clamp(2, 5) } else { 2 };
-                    let mut st = self.state.lock();
-                    st.settings.notification_max_stack_groups = clamped;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.notification_max_stack_groups = clamped;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setNotificationExpandMode" => {
@@ -2853,9 +3082,12 @@ impl AppCore {
                     } else {
                         "single".to_string()
                     };
-                    let mut st = self.state.lock();
-                    st.settings.notification_expand_mode = normalized;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.notification_expand_mode = normalized;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setMetricsRefreshInterval" => {
@@ -2868,6 +3100,7 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     self.telemetry_interval_notify.notify_one();
+                    self.broadcast_settings_patched();
                 }
             }
             "setBottomBarMode" => {
@@ -2878,9 +3111,12 @@ impl AppCore {
                     } else {
                         "always".to_string()
                     };
-                    let mut st = self.state.lock();
-                    st.settings.bottom_bar_mode = normalized;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.bottom_bar_mode = normalized;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setEditTriggerMode" => {
@@ -2890,9 +3126,12 @@ impl AppCore {
                     } else {
                         "button".to_string()
                     };
-                    let mut st = self.state.lock();
-                    st.settings.edit_trigger_mode = normalized;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.edit_trigger_mode = normalized;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setWidgetResizeMode" => {
@@ -2902,9 +3141,12 @@ impl AppCore {
                     } else {
                         "toggle".to_string()
                     };
-                    let mut st = self.state.lock();
-                    st.settings.widget_resize_mode = normalized;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.widget_resize_mode = normalized;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "openNotificationApp" => {
@@ -2933,9 +3175,12 @@ impl AppCore {
                     } else {
                         400
                     };
-                    let mut st = self.state.lock();
-                    st.settings.auto_hide_delay_ms = snapped;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.auto_hide_delay_ms = snapped;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setSettingsSectionMode" => {
@@ -2945,10 +3190,79 @@ impl AppCore {
                     } else {
                         "always".to_string()
                     };
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.settings_section_mode = normalized;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
+                }
+            }
+            "setSettingsOpenMode" => {
+                if let Some(mode) = msg.get("mode").and_then(Value::as_str) {
+                    let normalized = if mode.eq_ignore_ascii_case("window") {
+                        "window".to_string()
+                    } else {
+                        "panel".to_string()
+                    };
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.settings_open_mode = normalized;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
+                }
+            }
+            "openStandaloneSettings" => {
+                let tab = msg.get("tab").and_then(Value::as_str).map(ToString::to_string);
+                let should_slide_floating = {
                     let mut st = self.state.lock();
-                    st.settings.settings_section_mode = normalized;
+                    st.is_settings_open_in_web = false;
+                    st.is_open && st.is_floating_overlay && !st.is_editing_in_web
+                };
+                self.open_standalone_settings_window(tab.as_deref());
+                if should_slide_floating {
+                    self.slide_out();
+                }
+            }
+            "switchToInPanelSettings" => {
+                {
+                    let mut st = self.state.lock();
+                    st.settings.settings_open_mode = "panel".to_string();
                     self.storage.save_json("settings.json", &st.settings);
                 }
+                self.broadcast_settings_patched();
+                if let Some(win) = self.app.get_webview_window("settings_window") {
+                    let _ = win.close();
+                }
+                self.open_in_panel_settings();
+            }
+            "settingsWindowReady" => {
+                if let Some(win) = self.app.get_webview_window("settings_window") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                let m = primary_screen_metrics();
+                let max_screen_cols = calculate_max_columns_for_screen(m.work_width_dip());
+                let startup_enabled = self.startup.is_enabled();
+                let license = self.license.current();
+                let update = self.update.current();
+                let settings = self.state.lock().settings.clone();
+                self.post_to_settings_window(&json!({
+                    "type": "settingsInit",
+                    "settings": settings,
+                    "effectiveTheme": self.theme.effective_theme().as_lower_str(),
+                    "license": license,
+                    "startupEnabled": startup_enabled,
+                    "maxScreenColumns": max_screen_cols,
+                    "update": update,
+                    "pluginsDirectory": self.plugins.user_plugins_directory().to_string_lossy(),
+                    "sysNotifyAccessStatus": self.sys_notify.last_status(),
+                    "version": env!("CARGO_PKG_VERSION")
+                }));
+            }
+            "openLogFile" => {
+                crate::open_log_file_in_explorer();
             }
             "notify" => {
                 let title = msg
@@ -3306,9 +3620,9 @@ impl AppCore {
                 }
             }
             "pickQuickLink" => {
-                self.state.lock().is_modal_dialog_open = true;
+                self.begin_modal_dialog();
                 let picked = run_sta_dialog(pick_quick_link_dialog).await.flatten();
-                self.state.lock().is_modal_dialog_open = false;
+                self.end_modal_dialog();
                 if let Some(item) = picked {
                     self.post_to_web(json!({
                         "type": "quickLinkPicked",
@@ -3319,11 +3633,11 @@ impl AppCore {
             "pickPhotoFiles" => {
                 let append = msg.get("append").and_then(Value::as_bool).unwrap_or(false);
                 let slot = msg.get("slot").and_then(Value::as_i64).unwrap_or(-1) as i32;
-                self.state.lock().is_modal_dialog_open = true;
+                self.begin_modal_dialog();
                 let chosen = run_sta_dialog(move || pick_photo_files_dialog(slot >= 0))
                     .await
                     .unwrap_or_default();
-                self.state.lock().is_modal_dialog_open = false;
+                self.end_modal_dialog();
 
                 if !chosen.is_empty() {
                     let mut current = if (0..24).contains(&slot) || append {
@@ -3413,7 +3727,7 @@ impl AppCore {
             }
             "fileDropPickDir" => {
                 let cur = self.file_drop.receive_directory();
-                self.state.lock().is_modal_dialog_open = true;
+                self.begin_modal_dialog();
                 let picked = run_sta_dialog(move || {
                     rfd::FileDialog::new()
                         .set_title("选择局域网快传文件接收目录")
@@ -3422,7 +3736,7 @@ impl AppCore {
                 })
                 .await
                 .flatten();
-                self.state.lock().is_modal_dialog_open = false;
+                self.end_modal_dialog();
 
                 if let Some(dir) = picked {
                     let dir_str = dir.to_string_lossy().to_string();
@@ -3450,7 +3764,7 @@ impl AppCore {
                     .unwrap_or("")
                     .to_string();
                 if !fp.is_empty() {
-                    self.state.lock().is_modal_dialog_open = true;
+                    self.begin_modal_dialog();
                     let picked = run_sta_dialog(|| {
                         rfd::FileDialog::new()
                             .set_title("选择要发送给局域网设备的文件")
@@ -3459,7 +3773,7 @@ impl AppCore {
                     })
                     .await
                     .unwrap_or_default();
-                    self.state.lock().is_modal_dialog_open = false;
+                    self.end_modal_dialog();
 
                     if !picked.is_empty() {
                         let fd = self.file_drop.clone();
@@ -3491,10 +3805,13 @@ impl AppCore {
             "setWidgetTransparency" => {
                 if let Some(val) = msg.get("value").and_then(Value::as_i64) {
                     let clamped = (val as i32).clamp(0, 100);
-                    let mut st = self.state.lock();
-                    st.settings.widget_transparency = clamped;
-                    st.settings.widget_transparent = clamped > 0;
-                    self.storage.save_json("settings.json", &st.settings);
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.widget_transparency = clamped;
+                        st.settings.widget_transparent = clamped > 0;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
                 }
             }
             "setStartup" => {
@@ -3569,10 +3886,12 @@ impl AppCore {
                     }
                 } else {
                     let app_id = msg
-                        .get("appId")
+                        .get("sessionId")
+                        .or_else(|| msg.get("appId"))
                         .and_then(Value::as_str)
                         .map(ToString::to_string);
                     let seek = msg.get("seekSec").and_then(Value::as_f64);
+                    let is_transport = matches!(action.as_str(), "playPause" | "toggle" | "play" | "pause" | "next" | "prev");
                     let nd = self.native_data.clone();
                     if let Ok(media) = tauri::async_runtime::spawn_blocking(move || {
                         nd.control_media(&action, app_id.as_deref(), seek)
@@ -3589,6 +3908,10 @@ impl AppCore {
                     tauri::async_runtime::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(260)).await;
                         c_follow.push_live_telemetry(true).await;
+                        if is_transport {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            c_follow.push_live_telemetry(true).await;
+                        }
                     });
                 }
             }
@@ -3644,6 +3967,7 @@ impl AppCore {
                         st.settings.update_check_interval_hours = norm;
                         self.storage.save_json("settings.json", &st.settings);
                     }
+                    self.broadcast_settings_patched();
                     if self.update.should_run_scheduled_check(norm) {
                         let c_upd = self.clone();
                         tauri::async_runtime::spawn(async move {
@@ -3667,10 +3991,7 @@ impl AppCore {
                         self.exit_for_update();
                     }
                     Err(err) => {
-                        let mut snap = self.update.current();
-                        snap.status = "error".to_string();
-                        snap.message = err;
-                        self.post_to_web(json!({ "type": "updateState", "update": snap }));
+                        self.update.mark_install_failed(err);
                     }
                 }
             }

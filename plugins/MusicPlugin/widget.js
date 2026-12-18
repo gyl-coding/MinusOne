@@ -38,6 +38,10 @@ export function mount(el, ctx) {
   let currentLyricArtist = "";
   let currentAlbum = "";
   let currentAppId = "";
+  let currentSessionId = "";
+  let playbackRate = 1;
+  let lastSample = 0;
+  const mediaTarget = () => ({ appId: currentAppId || null, sessionId: currentSessionId || undefined });
   let currentTrackId = "";
   let hasActiveSession = false;
   let lyricsLines = [];
@@ -48,7 +52,7 @@ export function mount(el, ctx) {
   let retryTimer = null;
   let nextLyricTimer = null;
   let basePosSec = 0;
-  let basePosAtMs = Date.now();
+  let basePosAtMs = performance.now();
   let seekGuardUntilMs = 0;
   let durationSec = 0;
   let isPlaying = false;
@@ -177,27 +181,18 @@ export function mount(el, ctx) {
   root.querySelectorAll(".mu-btn.prev").forEach(b => b.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing?.()) return;
-    ctx.mediaControl("prev", { appId: currentAppId || null });
+    ctx.mediaControl("prev", mediaTarget());
   }));
   root.querySelectorAll(".mu-btn.next").forEach(b => b.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing?.()) return;
-    ctx.mediaControl("next", { appId: currentAppId || null });
+    ctx.mediaControl("next", mediaTarget());
   }));
   playBtns.forEach(b => b.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing?.()) return;
-    if (hasActiveSession) {
-      if (isPlaying) {
-        basePosSec = getLivePosSec();
-      }
-      basePosAtMs = Date.now();
-      isPlaying = !isPlaying;
-      const btnSvg = isPlaying ? PAUSE_SVG : PLAY_SVG;
-      playBtns.forEach(btn => { btn.innerHTML = btnSvg; });
-      syncVinylState();
-    }
-    ctx.mediaControl("playPause", { appId: currentAppId || null });
+    // 图标和进度统一由系统媒体状态更新。
+    ctx.mediaControl(hasActiveSession ? (isPlaying ? "pause" : "play") : "playPause", mediaTarget());
   }));
 
   function syncVinylState() {
@@ -255,10 +250,10 @@ export function mount(el, ctx) {
     progEl.releasePointerCapture?.(e.pointerId);
     const targetSec = calcSeekFromEvent(e);
     basePosSec = targetSec;
-    basePosAtMs = Date.now();
-    seekGuardUntilMs = Date.now() + 1800;
+    basePosAtMs = performance.now();
+    seekGuardUntilMs = performance.now() + 1800;
     renderLyricsAndProgress(true);
-    ctx.mediaControl("seek", { seekSec: Number(targetSec.toFixed(2)), appId: currentAppId || null });
+    ctx.mediaControl("seek", { seekSec: Number(targetSec.toFixed(2)), ...mediaTarget() });
   }
   progEl.addEventListener("pointerup", commitSeek);
   progEl.addEventListener("pointercancel", () => { isSeeking = false; progEl.classList.remove("seeking"); });
@@ -508,10 +503,10 @@ export function mount(el, ctx) {
     if (!ln) return;
     const targetSec = Math.max(0, Math.min(durationSec, ln.timeSec - getEffectiveOffsetSec()));
     basePosSec = targetSec;
-    basePosAtMs = Date.now();
-    seekGuardUntilMs = Date.now() + 1800;
+    basePosAtMs = performance.now();
+    seekGuardUntilMs = performance.now() + 1800;
     renderLyricsAndProgress(true);
-    ctx.mediaControl("seek", { seekSec: Number(targetSec.toFixed(2)), appId: currentAppId || null });
+    ctx.mediaControl("seek", { seekSec: Number(targetSec.toFixed(2)), ...mediaTarget() });
   });
 
   medLrcEl.addEventListener("click", e => {
@@ -662,8 +657,8 @@ export function mount(el, ctx) {
   function getLivePosSec() {
     if (isSeeking) return seekPreviewSec;
     if (!isPlaying) return basePosSec;
-    const elapsed = (Date.now() - basePosAtMs) / 1000;
-    const pos = basePosSec + Math.max(0, elapsed);
+    const elapsed = (performance.now() - basePosAtMs) / 1000;
+    const pos = basePosSec + Math.max(0, elapsed) * playbackRate;
     return durationSec > 0 ? Math.min(durationSec, pos) : pos;
   }
 
@@ -848,8 +843,8 @@ export function mount(el, ctx) {
     if (lastSessions.length > 0) {
       html += `<div class="mu-sec-lbl">活动播放源（点击切换控制）</div>`;
       html += `<div class="mu-sess-row">` + lastSessions.map(s => `
-        <button type="button" class="mu-sess-chip${s.isSelected ? " on" : ""}" data-session="${esc(s.appId)}">
-          <i></i><span>${esc(s.appName)}</span>
+        <button type="button" class="mu-sess-chip${s.isSelected ? " on" : ""}" data-session="${esc(s.sessionId || s.appId)}">
+          <i></i><span>${esc(lastSessions.some(o => o !== s && o.appId === s.appId) ? s.appName + " · " + s.title : s.appName)}</span>
         </button>`).join("") + `</div>`;
     }
 
@@ -897,6 +892,10 @@ export function mount(el, ctx) {
 
   function updateFromMedia(m) {
     if (!m) return;
+    if (m.sampleSeq && m.sampleSeq <= lastSample) return;
+    lastSample = m.sampleSeq || 0;
+    const prevSession = currentSessionId;
+    currentSessionId = m.sessionId || m.appId || "";
     const prevPlaying = isPlaying;
     const prevTrackKey = currentTrackKey;
 
@@ -913,7 +912,7 @@ export function mount(el, ctx) {
       : ((m.progressRatio || 0) * incomingDur);
 
     // 检测播放器是否正在用 SMTC Title 实时推送逐行歌词（同源、同歌手、同时长 >15s、进度递增但 Title 频繁变化）
-    const nowMs = Date.now();
+    const nowMs = performance.now();
     const streamSig = `${currentAppId}|${lyricArtist}|${Math.round(incomingDur / 2)}`;
     if (m.hasSession && incomingDur > 15 && streamSig === streamDetect.sig && incomingPos >= streamDetect.lastPos - 1.5 && incomingPos > 2.5) {
       if (rawTitle !== currentRawTitle) {
@@ -945,7 +944,13 @@ export function mount(el, ctx) {
     artistEl.textContent = artist;
     appTagEl.textContent = m.appName || "系统媒体";
 
+    const trackKey = streamDetect.active
+      ? `${streamDetect.anchorTitle}|${lyricArtist}`
+      : `${rawTitle}|${lyricArtist}`;
+    const isSameTrack = prevSession === currentSessionId && trackKey === prevTrackKey;
+
     const nextPlaying = !!(m.hasSession && m.isPlaying);
+
     if (prevPlaying && !nextPlaying) {
       // 暂停瞬间立刻冻结当前估算位置重打锚点
       basePosSec = getLivePosSec();
@@ -953,9 +958,12 @@ export function mount(el, ctx) {
     } else if (!prevPlaying && nextPlaying) {
       basePosAtMs = nowMs;
     }
+    playbackRate = m.playbackRate > 0 ? m.playbackRate : 1;
     isPlaying = nextPlaying;
     const btnSvg = isPlaying ? PAUSE_SVG : PLAY_SVG;
-    playBtns.forEach(b => { b.innerHTML = btnSvg; });
+    if (prevPlaying !== isPlaying) {
+      playBtns.forEach(b => { b.innerHTML = btnSvg; });
+    }
     syncVinylState();
 
     const nextCoverUrl = (m.hasSession && m.coverDataUrl) ? m.coverDataUrl : "";
@@ -963,11 +971,6 @@ export function mount(el, ctx) {
       latestCoverUrl = nextCoverUrl;
       applyArtwork(nextCoverUrl);
     }
-
-    const trackKey = streamDetect.active
-      ? `${streamDetect.anchorTitle}|${lyricArtist}`
-      : `${rawTitle}|${lyricArtist}`;
-    const isSameTrack = trackKey === prevTrackKey;
 
     if (!isSeeking) {
       if (!m.hasSession) {
@@ -990,7 +993,10 @@ export function mount(el, ctx) {
         }
       }
     }
-    lastSessions = Array.isArray(m.sessions) ? m.sessions : [];
+    const sessions = Array.isArray(m.sessions) ? m.sessions : [];
+    const sessionsChanged = JSON.stringify(sessions) !== JSON.stringify(lastSessions);
+    lastSessions = sessions;
+    if (sessionsChanged) renderListPane();
 
     if (!streamDetect.active) {
       recordTrackHistory(m);

@@ -10,15 +10,23 @@ function mountNodes(el, html) {
 
 export function mount(el, ctx) {
   el.classList.add("w-timer");
-  const todayKey = new Date().toISOString().slice(0, 10);
+  function localDay() {
+    const now = new Date();
+    return [now.getFullYear(), pad2(now.getMonth() + 1), pad2(now.getDate())].join("-");
+  }
+  const todayKey = localDay();
   const cfg = Object.assign(
     { focusMin: 25, shortBreakMin: 5, longBreakMin: 15, rounds: 4, autoNext: false, todayDate: todayKey, todayFocusMin: 0 },
     ctx.getPluginConfig() || {}
   );
-  if (cfg.todayDate !== todayKey) {
-    cfg.todayDate = todayKey;
+  function refreshDay() {
+    const today = localDay();
+    if (cfg.todayDate === today) return false;
+    cfg.todayDate = today;
     cfg.todayFocusMin = 0;
+    return true;
   }
+  refreshDay();
 
   let phase = "focus"; // "focus" | "short" | "long"
   let roundIdx = 1;
@@ -134,8 +142,10 @@ export function mount(el, ctx) {
   }
 
   function advancePhase(fromCompletedTimer) {
+    refreshDay();
     if (fromCompletedTimer && phase === "focus") {
-      cfg.todayFocusMin = (cfg.todayFocusMin || 0) + cfg.focusMin;
+      // 配置修改作用于下一轮，结算本轮启动时设定的分钟数。
+      cfg.todayFocusMin = (cfg.todayFocusMin || 0) + totalSec / 60;
       ctx.savePluginConfig(cfg);
     }
 
@@ -333,6 +343,7 @@ export function mount(el, ctx) {
 
   return {
     tickClock() {
+      if (refreshDay()) paint();
       if (running) {
         remSec = Math.max(0, Math.ceil((endUnixMs - Date.now()) / 1000));
         paint();

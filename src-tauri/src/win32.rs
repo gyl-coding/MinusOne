@@ -258,6 +258,21 @@ pub fn set_click_through(hwnd: HWND, click_through: bool) {
     }
 }
 
+pub fn apply_window_dark_titlebar(hwnd: HWND, theme: EffectiveTheme) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let dark_mode: i32 = if theme == EffectiveTheme::Dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_mode as *const _ as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
 pub fn apply_win11_backdrop(hwnd: HWND, theme: EffectiveTheme) {
     if hwnd.0.is_null() {
         return;

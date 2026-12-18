@@ -12,6 +12,8 @@ const UNIT = 148;
 const GAP = 16;
 const HALF_ROW = (UNIT - GAP) / 2; // 66px -> 2 Slim capsules = 1 Small (148px)
 const PAD = 22;
+const PAD_TOP = 12;
+const PAD_BOTTOM = 12;
 const ACT_H = 40;
 const ACT_GAP = 14;
 const MIN_COLS = 2;
@@ -56,6 +58,7 @@ const state = {
     widgetResizeMode: "toggle",
     widgetStackingEnabled: false,
     settingsSectionMode: "always",
+    settingsOpenMode: "panel",
     gameModeEnabled: true,
     widgetTransparent: true,
     widgetTransparency: 10,
@@ -296,6 +299,11 @@ function runSlideOut() {
 /* ============================================================
    Host Bridge
    ============================================================ */
+// 控制回执和定时刷新可能乱序到达，按采集顺序接受媒体状态。
+function isCurrentMedia(media) {
+  return !!media && (media.sampleSeq ?? 0) >= (state.telemetry.media?.sampleSeq ?? 0);
+}
+
 function handleHostMessage(msg) {
   if (!msg || !msg.type) return;
 
@@ -323,7 +331,7 @@ function handleHostMessage(msg) {
       }
       if (msg.switches) state.switches = Object.assign({}, state.switches, msg.switches);
       state.switches.notificationsEnabled = state.settings.notificationsEnabled !== false;
-      if (msg.media) state.telemetry.media = msg.media;
+      if (isCurrentMedia(msg.media)) state.telemetry.media = msg.media;
       if (Array.isArray(msg.bluetoothBatteries)) state.bluetoothBatteries = msg.bluetoothBatteries;
       if (Array.isArray(msg.clipboardItems)) state.clipboardItems = msg.clipboardItems;
       if (msg.fileDrop) state.fileDrop = msg.fileDrop;
@@ -472,7 +480,7 @@ function handleHostMessage(msg) {
         if (state.cpuHistory.length >= 16) state.cpuHistory.shift();
         state.cpuHistory.push(Math.max(8, Math.min(100, msg.metrics.cpu || 8)));
       }
-      if (msg.media) {
+      if (isCurrentMedia(msg.media)) {
         const prevCover = state.telemetry.media?.coverDataUrl || null;
         const nextMedia = Object.assign({}, msg.media);
         if (nextMedia.coverUnchanged && !nextMedia.coverDataUrl && prevCover) {
@@ -512,7 +520,34 @@ function handleHostMessage(msg) {
       break;
 
     case "openSettings":
-      setSettingsOpen(true);
+      if (!msg.forcePanel && String(state.settings.settingsOpenMode || "panel").toLowerCase() === "window") {
+        setEditing(false);
+        setLicenseOpen(false);
+        setSettingsOpen(false);
+        postHost({ type: "openStandaloneSettings" });
+      } else {
+        setSettingsOpen(true);
+      }
+      break;
+
+    case "settingsPatched":
+      if (msg.settings) {
+        const prevStacking = !!state.settings.widgetStackingEnabled;
+        // 组件列表由本地编辑器维护，保留已挂载组件及其事件闭包持有的对象。
+      state.settings = Object.assign({}, state.settings, msg.settings, { widgets: state.settings.widgets });
+        if (prevStacking && !state.settings.widgetStackingEnabled) {
+          expandedStackId = null;
+          state.settings.widgets.forEach(w => {
+            delete w.stackId;
+            w.stackOrder = 0;
+            w.stackActive = false;
+          });
+          persistWidgets();
+        }
+        syncAppearanceAndControls();
+        syncNotificationGroupsViewportCap();
+        refreshNotificationLayout();
+      }
       break;
 
     case "closeSettings":
@@ -826,7 +861,7 @@ function updateBoardActionsPosition() {
     return;
   }
 
-  const viewH = Math.max(UNIT, panelBody?.clientHeight || window.innerHeight || 800);
+  const viewH = Math.max(UNIT, (panelBody?.clientHeight || window.innerHeight || 800) - PAD_TOP - PAD_BOTTOM);
   shouldDockFloatFixed = totalTopH + ACT_H + 18 > viewH;
 
   if (!shouldDockFloatFixed) {
@@ -1502,7 +1537,7 @@ function ensureNotificationGroupsViewport() {
           const gOff = getGroupOffsetInHost(g);
           g.el.querySelectorAll(".ntf-card").forEach(card => {
             card.style.setProperty("--wx", `${PAD}px`);
-            card.style.setProperty("--wy", `${baseTop + gOff + (card.offsetTop || 0)}px`);
+            card.style.setProperty("--wy", `${PAD_TOP + baseTop + gOff + (card.offsetTop || 0)}px`);
           });
         }
       }
@@ -1635,7 +1670,7 @@ function refreshNotificationLayout(forcedNtfHeight = null) {
       const gOff = getGroupOffsetInHost(g);
       g.el.querySelectorAll(".ntf-card").forEach(card => {
         card.style.setProperty("--wx", `${PAD}px`);
-        card.style.setProperty("--wy", `${baseTop + gOff + (card.offsetTop || 0)}px`);
+        card.style.setProperty("--wy", `${PAD_TOP + baseTop + gOff + (card.offsetTop || 0)}px`);
       });
     }
   }
@@ -2750,7 +2785,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
       el.style.width = `${p.width}px`;
       el.style.height = `${p.cardHeight}px`;
       el.style.setProperty("--wx", `${PAD + p.left}px`);
-      el.style.setProperty("--wy", `${effTop}px`);
+      el.style.setProperty("--wy", `${PAD_TOP + effTop}px`);
       continue;
     }
 
@@ -2784,7 +2819,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
         el.style.width = `${p.width}px`;
         el.style.height = `${p.cardHeight}px`;
         el.style.setProperty("--wx", `${PAD + p.left}px`);
-        el.style.setProperty("--wy", `${mTop}px`);
+        el.style.setProperty("--wy", `${PAD_TOP + mTop}px`);
       });
     } else {
       activeDeckIds.add(p.stackId);
@@ -2814,7 +2849,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
       deckEl.style.width = `${p.width}px`;
       deckEl.style.height = `${p.cardHeight}px`;
       deckEl.style.setProperty("--lip-wx", `${PAD + p.left + 10}px`);
-      deckEl.style.setProperty("--lip-wy", `${effTop + p.cardHeight - 11}px`);
+      deckEl.style.setProperty("--lip-wy", `${PAD_TOP + effTop + p.cardHeight - 11}px`);
 
       const total = p.members.length;
       const activeIdx = Math.max(0, p.members.findIndex(m => m.id === p.inst.id));
@@ -2879,7 +2914,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
         el.style.width = `${p.width}px`;
         el.style.height = `${p.cardHeight}px`;
         el.style.setProperty("--wx", `${PAD + p.left}px`);
-        el.style.setProperty("--wy", `${effTop}px`);
+        el.style.setProperty("--wy", `${PAD_TOP + effTop}px`);
       }
     }
   }
@@ -2905,7 +2940,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
   }
 
   const effectiveBottomH = getEffectiveContentBottomH();
-  const viewH = Math.max(UNIT, panelBody?.clientHeight || window.innerHeight || 800);
+  const viewH = Math.max(UNIT, (panelBody?.clientHeight || window.innerHeight || 800) - PAD_TOP - PAD_BOTTOM);
   const autoHideDock = isBottomBarAutoHideActive() && !state.editing;
   if (autoHideDock) {
     gridWrap.style.height = `${effectiveBottomH}px`;
@@ -3134,7 +3169,7 @@ window.addEventListener("pointermove", e => {
   dragState.el.style.left = `${newLeft}px`;
   dragState.el.style.top = `${newTop}px`;
   dragState.el.style.setProperty("--wx", `${PAD + newLeft}px`);
-  dragState.el.style.setProperty("--wy", `${newTop}px`);
+  dragState.el.style.setProperty("--wy", `${PAD_TOP + newTop}px`);
 
   const cx = newLeft + dragState.el.offsetWidth / 2;
   const cy = newTop + dragState.el.offsetHeight / 2;
@@ -3624,7 +3659,8 @@ async function mountPreviewPluginCard(stageEl, inst, pluginDesc, scale, gen) {
       execSystemSwitch: () => {},
       requestLyrics: () => {},
       pickQuickLink: () => {},
-      pickPhotoFiles: () => {}
+      pickPhotoFiles: () => {},
+      capture: () => {}
     };
 
     const handle = mod.mount(el, previewCtx);
@@ -4209,6 +4245,18 @@ let accLastWheelEventAt = 0;
 let accLastWheelStepAt = 0;
 let accWheelLockedDir = 0;
 let accWheelMinAbsDy = Infinity;
+let accSwitchGuardUntil = 0;
+let accInnerScrollLockDir = 0;
+let accLastInnerScrollAt = 0;
+
+function resetAccordionGestureLock() {
+  accWheelAccum = 0;
+  accWheelLockedDir = 0;
+  accWheelMinAbsDy = Infinity;
+  accSwitchGuardUntil = 0;
+  accInnerScrollLockDir = 0;
+  accLastInnerScrollAt = 0;
+}
 
 // 为每个分组 .sec-body 自动包裹一层 .sec-inner，用于 CSS Grid 0fr <-> 1fr 平滑高度过渡
 function ensureAccordionInnerWrappers() {
@@ -4267,7 +4315,7 @@ function applyAccordionActiveIndex(idx, animate = true) {
 
 function resetSettingsAccordionOnOpen() {
   if (!sheetBodyEl) return;
-  accWheelAccum = 0;
+  resetAccordionGestureLock();
   if (isSettingsAccordionAuto()) {
     sheetBodyEl.scrollTop = 0;
     applyAccordionActiveIndex(0, false);
@@ -4284,13 +4332,11 @@ function syncSettingsSectionModeControls(animate = false) {
   if (mode === "auto" && sheetBodyEl) {
     sheetBodyEl.scrollTop = 0;
   }
-  accWheelAccum = 0;
-  accWheelLockedDir = 0;
-  accWheelMinAbsDy = Infinity;
+  resetAccordionGestureLock();
   applyAccordionActiveIndex(activeAccIdx, animate);
 }
 
-// 自动展开模式：拦截滚轮/触控板滑动；若当前分组超高先内部滚动到底/顶，再单步切换展开下一个分组
+// 自动展开模式：拦截滚轮/触控板滑动；单步手势锁 + 动画过渡期屏蔽惯性穿透 + 触底惯性吸附
 sheetBodyEl?.addEventListener("wheel", e => {
   if (!state.settingsOpen || !isSettingsAccordionAuto()) return;
 
@@ -4303,27 +4349,54 @@ sheetBodyEl?.addEventListener("wheel", e => {
   if (Math.abs(dy) < 0.2) return;
 
   const dir = dy > 0 ? 1 : -1;
-  const maxBodyScroll = Math.max(0, sheetBodyEl.scrollHeight - sheetBodyEl.clientHeight);
-  if (maxBodyScroll > 2) {
-    const canScrollDown = dir > 0 && sheetBodyEl.scrollTop < maxBodyScroll - 2;
-    const canScrollUp = dir < 0 && sheetBodyEl.scrollTop > 2;
-    if (canScrollDown || canScrollUp) {
-      accWheelAccum = 0;
-      accWheelLockedDir = 0;
-      return;
-    }
-  }
-  e.preventDefault();
   const absDy = Math.abs(dy);
   const now = performance.now();
   const gapMs = now - accLastWheelEventAt;
   accLastWheelEventAt = now;
 
-  // 单步手势锁解锁条件：1) 滚动停顿超过 180ms；2) 明确反向滚动；3) 触控板惯性衰减到低谷且动画结束后再次主动推滑
+  // 刚切换完分组的过渡动画窗口内，同向惯性直接吞掉，既不滚动新分组也不连跳多组
+  if (accWheelLockedDir === dir && now < accSwitchGuardUntil) {
+    e.preventDefault();
+    accWheelMinAbsDy = Math.min(accWheelMinAbsDy, absDy);
+    return;
+  }
+
+  const maxBodyScroll = Math.max(0, sheetBodyEl.scrollHeight - sheetBodyEl.clientHeight);
+  if (maxBodyScroll > 2) {
+    const canScrollDown = dir > 0 && sheetBodyEl.scrollTop < maxBodyScroll - 2;
+    const canScrollUp = dir < 0 && sheetBodyEl.scrollTop > 2;
+    if (canScrollDown || canScrollUp) {
+      if (accWheelLockedDir === dir && gapMs <= 220) {
+        e.preventDefault();
+        accWheelMinAbsDy = Math.min(accWheelMinAbsDy, absDy);
+        return;
+      }
+      accWheelLockedDir = 0;
+      accWheelAccum = 0;
+      accWheelMinAbsDy = Infinity;
+      accInnerScrollLockDir = dir;
+      accLastInnerScrollAt = now;
+      return;
+    }
+  }
+  e.preventDefault();
+
+  // 超高分组内部滚到顶/底边界时，同一次滑动的剩余惯性直接吸收锁定，避免顺势跳过分组
+  if (accInnerScrollLockDir === dir && gapMs <= 220 && now - accLastInnerScrollAt <= 220) {
+    accWheelLockedDir = dir;
+    accWheelMinAbsDy = absDy;
+    accWheelAccum = 0;
+    accInnerScrollLockDir = 0;
+    accLastInnerScrollAt = now;
+    return;
+  }
+  accInnerScrollLockDir = 0;
+
+  // 单步手势锁解锁条件：1) 滚动停顿超过 220ms；2) 明确反向滚动；3) 惯性彻底衰减到低谷后再次明显主动推滑
   if (
-    gapMs > 180 ||
+    gapMs > 220 ||
     (accWheelLockedDir !== 0 && dir !== accWheelLockedDir && absDy >= 4) ||
-    (accWheelLockedDir !== 0 && now - accLastWheelStepAt > 380 && accWheelMinAbsDy < 8 && absDy > Math.max(26, accWheelMinAbsDy * 2.8))
+    (accWheelLockedDir !== 0 && now - accLastWheelStepAt > 620 && accWheelMinAbsDy <= 2.5 && absDy >= 42)
   ) {
     accWheelLockedDir = 0;
     accWheelAccum = 0;
@@ -4339,12 +4412,13 @@ sheetBodyEl?.addEventListener("wheel", e => {
     accWheelAccum = 0;
   }
   accWheelAccum += dy;
-  if (Math.abs(accWheelAccum) < 20) return;
+  if (Math.abs(accWheelAccum) < 24) return;
 
   accWheelAccum = 0;
   accWheelLockedDir = dir;
   accWheelMinAbsDy = absDy;
   accLastWheelStepAt = now;
+  accSwitchGuardUntil = now + 460;
 
   const nextIdx = Math.max(0, Math.min(secs.length - 1, activeAccIdx + dir));
   if (nextIdx === activeAccIdx) return;
@@ -4686,6 +4760,7 @@ function syncAppearanceAndControls() {
   syncResizeTip(state.settings.columns, false);
 
   syncColumnSlider();
+  syncSettingsOpenModeControls();
   syncSettingsSectionModeControls();
   syncBottomBarControls();
   syncEditTriggerControls();
@@ -4810,10 +4885,26 @@ window.addEventListener("pointerup", () => {
   syncResizeTip(state.settings.columns, false, false);
 });
 
+function syncSettingsOpenModeControls() {
+  const mode = String(state.settings.settingsOpenMode || "panel").toLowerCase() === "window" ? "window" : "panel";
+  document.querySelectorAll("#segSettingsOpenMode button").forEach(b => {
+    b.classList.toggle("on", b.dataset.openMode === mode);
+  });
+}
+
 // Bottom dock actions
 document.getElementById("btnEdit").addEventListener("click", () => setEditing(true));
 document.getElementById("btnDone").addEventListener("click", () => setEditing(false));
-document.getElementById("btnSettings").addEventListener("click", () => setSettingsOpen(true));
+document.getElementById("btnSettings").addEventListener("click", () => {
+  if (String(state.settings.settingsOpenMode || "panel").toLowerCase() === "window") {
+    setEditing(false);
+    setLicenseOpen(false);
+    setSettingsOpen(false);
+    postHost({ type: "openStandaloneSettings" });
+  } else {
+    setSettingsOpen(true);
+  }
+});
 document.getElementById("btnUnlicensed").addEventListener("click", () => setLicenseOpen(true));
 
 // License sheet bindings
@@ -4830,6 +4921,19 @@ document.getElementById("segTheme").addEventListener("click", e => {
   state.settings.theme = btn.dataset.themeMode;
   postHost({ type: "setTheme", mode: state.settings.theme });
   syncAppearanceAndControls();
+});
+
+document.getElementById("segSettingsOpenMode")?.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-open-mode]");
+  if (!btn) return;
+  const mode = btn.dataset.openMode === "window" ? "window" : "panel";
+  state.settings.settingsOpenMode = mode;
+  postHost({ type: "setSettingsOpenMode", mode });
+  syncSettingsOpenModeControls();
+  if (mode === "window") {
+    setSettingsOpen(false);
+    postHost({ type: "openStandaloneSettings" });
+  }
 });
 
 document.getElementById("segSecMode")?.addEventListener("click", e => {
@@ -5470,6 +5574,22 @@ document.addEventListener("visibilitychange", () => {
   window.addEventListener("blur", hideTip);
   window.addEventListener("scroll", hideTip, true);
 })();
+
+document.addEventListener("click", e => {
+  if (e.target?.matches?.('input[type="file"]')) {
+    postHost({ type: "setModalDialogOpen", open: true });
+  }
+}, true);
+document.addEventListener("change", e => {
+  if (e.target?.matches?.('input[type="file"]')) {
+    postHost({ type: "setModalDialogOpen", open: false });
+  }
+}, true);
+document.addEventListener("cancel", e => {
+  if (e.target?.matches?.('input[type="file"]')) {
+    postHost({ type: "setModalDialogOpen", open: false });
+  }
+}, true);
 
 // Notify C# host that WebUI is ready
 mountLicenseCards();

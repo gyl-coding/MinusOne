@@ -71,25 +71,8 @@ if (Test-Path $tauriConf) {
 Write-Host ""
 Write-Host "MinusOne v$version (Tauri / Rust)  ->  $dist" -ForegroundColor White
 
-# ---------- 停掉 dist\MinusOne 下的旧实例（不干扰用户自用目录） ----------
-$running = @(Get-Process -Name MinusOne -ErrorAction SilentlyContinue | Where-Object {
-    try { $_.Path -and $_.Path.StartsWith($appOut, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
-})
-if ($running.Count -gt 0) {
-    Write-Host "    停止 dist\MinusOne 下运行中的实例 ..." -ForegroundColor Yellow
-    $running | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-}
-
-# ---------- 备份本地运行数据（不进入压缩包） ----------
-$dataBackup = $null
-$dataDir = Join-Path $appOut "Data"
-if (Test-Path $dataDir) {
-    $dataBackup = Join-Path $env:TEMP ("MinusOne-Data-" + [guid]::NewGuid().ToString("N"))
-    Copy-Item $dataDir $dataBackup -Recurse -Force
-    Remove-Item $dataDir -Recurse -Force
-    Write-Host "    已备份 Data\（打包后还原）" -ForegroundColor DarkGray
-}
+# 按清单收集分发文件，不移动、删除或打包本机 Data。
+$payload = [Collections.Generic.List[string]]::new()
 
 # ---------- 编译 Tauri (Rust) 原生主程序 ----------
 if (-not $SkipBuild) {
@@ -110,12 +93,54 @@ if (-not $SkipBuild) {
     $builtExe = Join-Path $tauriDir ("target\{0}\MinusOne.exe" -f $profileName)
     if (-not (Test-Path $builtExe)) { throw "未找到编译产物：$builtExe" }
 
-    if (Test-Path $appOut) { Remove-Item $appOut -Recurse -Force }
+    $targetExe = Join-Path $appOut "MinusOne.exe"
+    $running = @(Get-Process -Name MinusOne -ErrorAction SilentlyContinue | Where-Object {
+        try { [string]::Equals($_.Path, $targetExe, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    })
+    # 托盘程序有侧栏和通知两个窗口，CloseMainWindow 可能只关闭隐藏的事件窗口。
+    if ($running.Count -gt 0 -and -not ("MinusOnePackWindows" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MinusOnePackWindows {
+    private delegate bool EnumProc(IntPtr window, IntPtr arg);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr arg);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint msg, IntPtr w, IntPtr l);
+    public static void Close(uint target) {
+        EnumWindows(delegate(IntPtr window, IntPtr arg) {
+            uint id;
+            GetWindowThreadProcessId(window, out id);
+            if (id != target) return true;
+            var name = new StringBuilder(128);
+            GetClassName(window, name, name.Capacity);
+            if (name.ToString() != "Tauri Window") return true;
+            GetWindowText(window, name, name.Capacity);
+            if (name.ToString() == "MinusOne" || name.ToString() == "MinusOneNotify")
+                PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+    }
+}
+"@
+    }
+    foreach ($process in $running) {
+        if (-not $process.HasExited) {
+            [MinusOnePackWindows]::Close($process.Id)
+            if (-not $process.WaitForExit(5000)) {
+                throw "请从托盘退出当前 MinusOne 后重新打包。"
+            }
+        }
+    }
     New-Item -ItemType Directory -Force -Path $appOut | Out-Null
     Copy-Item $builtExe (Join-Path $appOut "MinusOne.exe") -Force
 }
 
 $exe = Join-Path $appOut "MinusOne.exe"
+$payload.Add($exe)
 if (-not (Test-Path $exe)) { throw "发布目录里没有 MinusOne.exe：$appOut" }
 
 # ---------- 部署插件到 Plugins\ ----------
@@ -144,11 +169,11 @@ if (-not $SkipBuild) {
         $slot = $_.Name -replace "Plugin$", ""
         $target = Join-Path $pluginsRoot $slot
         New-Item -ItemType Directory -Force -Path $target | Out-Null
-        Copy-Item $json $target -Force
-        Copy-Item $entryFile $target -Force
+        $payload.Add((Copy-Item $json $target -Force -PassThru).FullName)
+        $payload.Add((Copy-Item $entryFile $target -Force -PassThru).FullName)
 
         Get-ChildItem $dir -File | Where-Object { $_.Extension -in @(".css", ".svg", ".png", ".jpg", ".webp", ".js") -and $_.Name -ne $webEntry } | ForEach-Object {
-            Copy-Item $_.FullName $target -Force
+            $payload.Add((Copy-Item $_.FullName $target -Force -PassThru).FullName)
         }
 
         Write-Host ("    + {0,-12} {1}" -f $slot, $manifest.name) -ForegroundColor Green
@@ -158,9 +183,10 @@ if (-not $SkipBuild) {
     if ($built -eq 0) { Write-Host "    警告：没有打到任何插件" -ForegroundColor Yellow }
 }
 
-# ---------- 清理本地日志 ----------
-$logs = @(Get-ChildItem $appOut -Filter "MinusOne.log*" -ErrorAction SilentlyContinue)
-foreach ($log in $logs) { Remove-Item -LiteralPath $log.FullName -Force -ErrorAction SilentlyContinue }
+if ($SkipBuild) {
+    Get-ChildItem -LiteralPath (Join-Path $appOut "Plugins") -Recurse -File |
+        ForEach-Object { $payload.Add($_.FullName) }
+}
 
 Write-Step "写入安装与卸载脚本"
 $installSrc = Join-Path $PSScriptRoot "安装-MinusOne.bat"
@@ -174,7 +200,7 @@ if (Test-Path $installSrc) {
 }
 
 if (Test-Path $uninstallSrc) {
-    Copy-Item $uninstallSrc (Join-Path $appOut "卸载-MinusOne.bat") -Force
+    $payload.Add((Copy-Item $uninstallSrc (Join-Path $appOut "卸载-MinusOne.bat") -Force -PassThru).FullName)
     Write-Host "    dist\MinusOne\卸载-MinusOne.bat" -ForegroundColor Green
 }
 
@@ -182,10 +208,16 @@ if (Test-Path $uninstallSrc) {
 if (-not $NoZip) {
     Write-Step "生成分发包与独立一键安装程序 (.exe)"
     $zip = Join-Path $dist ("MinusOne-v{0}-{1}.zip" -f $version, $Runtime)
-    foreach ($old in @(Get-ChildItem $dist -Filter "MinusOne-v*-$Runtime.zip" -ErrorAction SilentlyContinue)) {
-        Remove-Item -LiteralPath $old.FullName -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipArchive]::new([IO.File]::Create($zip), [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $payload) {
+            $entry = $file.Substring($appOut.Length + 1).Replace('\', '/')
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file, $entry, [IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally {
+        $archive.Dispose()
     }
-    Compress-Archive -Path (Join-Path $appOut "*") -DestinationPath $zip -CompressionLevel Optimal
     $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
     Write-Host ("    {0}  ({1} MB)" -f (Split-Path $zip -Leaf), $size) -ForegroundColor Green
 
@@ -194,10 +226,6 @@ if (-not $NoZip) {
     $icoPath = Join-Path $tauriDir "icons\MinusOne.ico"
     $manifestPath = Join-Path $tauriDir "app.manifest"
     $setupExe = Join-Path $dist ("MinusOne-Setup-v{0}-{1}.exe" -f $version, $Runtime)
-
-    foreach ($oldExe in @(Get-ChildItem $dist -Filter "MinusOne-Setup-v*-$Runtime.exe" -ErrorAction SilentlyContinue)) {
-        Remove-Item -LiteralPath $oldExe.FullName -Force
-    }
 
     if ((Test-Path $csc) -and (Test-Path $stubCs)) {
         $verAsmFile = Join-Path $env:TEMP ("MinusOneSetupVer_" + [guid]::NewGuid().ToString("N") + ".cs")
@@ -228,16 +256,6 @@ if (-not $NoZip) {
             Remove-Item -LiteralPath $verAsmFile -Force -ErrorAction SilentlyContinue
         }
     }
-}
-
-# ---------- 还原本地 Data\ ----------
-if ($dataBackup) {
-    $targetData = Join-Path $appOut "Data"
-    New-Item -ItemType Directory -Force -Path $targetData | Out-Null
-    Copy-Item (Join-Path $dataBackup "*") $targetData -Recurse -Force
-    Remove-Item $dataBackup -Recurse -Force
-    Write-Host ""
-    Write-Host "    已还原本地 Data\（未进入压缩包）" -ForegroundColor DarkGray
 }
 
 # ---------- 结果 ----------

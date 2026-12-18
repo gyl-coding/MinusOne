@@ -346,6 +346,15 @@ impl UpdateService {
             .save_json("Updates/auto_install_guard.json", &payload);
     }
 
+    pub fn mark_install_failed(&self, message: String) {
+        let mut st = self.state.lock();
+        st.status = "error".to_string();
+        st.message = message;
+        st.progress_percent = 0;
+        drop(st);
+        self.emit();
+    }
+
     pub fn mark_installing(&self) {
         let mut st = self.state.lock();
         let ver_txt = st
@@ -611,6 +620,17 @@ async fn probe_github(client: &reqwest::Client) -> Option<((u32, u32, u32), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_install_is_visible_after_reopening_settings() {
+        let service = super::UpdateService::new(crate::storage::StorageService::new());
+        service.mark_installing();
+        service.mark_install_failed("测试失败".to_string());
+        let state = service.current();
+        assert_eq!(state.status, "error");
+        assert_eq!(state.progress_percent, 0);
+        assert_eq!(state.message, "测试失败");
+    }
 
     #[test]
     fn strict_semver_line_handles_bom_and_rejects_html() {

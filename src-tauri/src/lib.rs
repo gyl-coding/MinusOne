@@ -325,7 +325,7 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
     Ok(())
 }
 
-fn open_log_file_in_explorer() {
+pub(crate) fn open_log_file_in_explorer() {
     let Some(path) = log::file_path() else {
         return;
     };

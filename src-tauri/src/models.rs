@@ -12,19 +12,22 @@ pub const MAX_COLS: i32 = 64;
 pub const EDGE_MARGIN_RIGHT: f64 = 12.0;
 pub const EDGE_MARGIN_TOP: f64 = 48.0;
 pub const EDGE_MARGIN_BOTTOM: f64 = 10.0;
+pub const PANEL_PAD_TOP: f64 = 12.0;
+pub const PANEL_PAD_BOTTOM: f64 = 12.0;
 
 pub fn calculate_panel_width(cols: i32) -> f64 {
     let c = cols.clamp(MIN_COLS, MAX_COLS) as f64;
     c * UNIT + (c - 1.0) * GAP + PAD * 2.0
 }
 
-/// Snap panel height down to an integer multiple of widget half-rows (66px + 16px gap)
-/// starting directly at y = 0 so top and bottom edges align flush with widget boundaries.
+/// Snap inner widget grid height to the exact integer multiple of half-rows (66px + 16px gap)
+/// that fits within the original vertical band, then add PANEL_PAD_TOP (12px) + PANEL_PAD_BOTTOM (12px)
+/// outer padding frame so widget capacity never shrinks and top/bottom shadows & stack lips are unclipped.
 pub fn calculate_panel_height(work_height_dip: f64) -> f64 {
     let avail = (work_height_dip - EDGE_MARGIN_TOP - EDGE_MARGIN_BOTTOM).max(420.0);
     let step = HALF_ROW_UNIT + GAP;
     let half_rows = ((avail + GAP) / step).floor().max(4.0);
-    half_rows * HALF_ROW_UNIT + (half_rows - 1.0) * GAP
+    half_rows * HALF_ROW_UNIT + (half_rows - 1.0) * GAP + PANEL_PAD_TOP + PANEL_PAD_BOTTOM
 }
 
 pub fn calculate_max_columns_for_screen(work_area_width_dip: f64) -> i32 {
@@ -216,6 +219,9 @@ fn default_auto_hide_delay_ms() -> i32 {
 fn default_settings_section_mode() -> String {
     "always".to_string()
 }
+fn default_settings_open_mode() -> String {
+    "panel".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,6 +260,8 @@ pub struct AppSettings {
     pub widget_stacking_enabled: bool,
     #[serde(default = "default_settings_section_mode")]
     pub settings_section_mode: String,
+    #[serde(default = "default_settings_open_mode")]
+    pub settings_open_mode: String,
     #[serde(default = "default_widget_transparent")]
     pub widget_transparent: bool,
     #[serde(default = "default_widget_transparency")]
@@ -317,6 +325,7 @@ impl AppSettings {
             widget_resize_mode: default_widget_resize_mode(),
             widget_stacking_enabled: false,
             settings_section_mode: default_settings_section_mode(),
+            settings_open_mode: default_settings_open_mode(),
             widget_transparent: true,
             widget_transparency: 10,
             weather_location_id: default_weather_loc(),
@@ -621,6 +630,8 @@ pub struct MetricsSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSessionItem {
+    #[serde(default)]
+    pub session_id: String,
     pub app_id: String,
     pub app_name: String,
     pub title: String,
@@ -632,6 +643,10 @@ pub struct MediaSessionItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSnapshot {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub sample_seq: u64,
     pub has_session: bool,
     pub app_id: String,
     pub app_name: String,
@@ -641,6 +656,8 @@ pub struct MediaSnapshot {
     #[serde(default)]
     pub track_id: Option<String>,
     pub is_playing: bool,
+    #[serde(default)]
+    pub playback_rate: f64,
     pub position_sec: f64,
     pub duration_sec: f64,
     pub progress_ratio: f64,
@@ -653,6 +670,9 @@ pub struct MediaSnapshot {
 impl Default for MediaSnapshot {
     fn default() -> Self {
         Self {
+            session_id: String::new(),
+            playback_rate: 1.0,
+            sample_seq: 0,
             has_session: false,
             app_id: String::new(),
             app_name: "系统媒体".to_string(),

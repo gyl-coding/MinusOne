@@ -373,6 +373,9 @@ namespace MinusOneSetup
             {
                 try
                 {
+                    // 不影响其他安装目录的便携版或测试版。
+                    if (!string.Equals(p.MainModule.FileName, Path.GetFullPath(Path.Combine(installDir, "MinusOne.exe")), StringComparison.OrdinalIgnoreCase))
+                        continue;
                     if (!p.WaitForExit(2500))
                     {
                         p.Kill();
