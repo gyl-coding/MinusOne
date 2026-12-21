@@ -1479,11 +1479,12 @@ impl NativeDataService {
     }
 }
 
-pub fn pick_quick_link_dialog() -> Option<PickedAppShortcut> {
+pub fn pick_quick_link_dialog(lang: &str) -> Option<PickedAppShortcut> {
+    let (title, app_filter, all_filter, default_name) = crate::i18n::quick_link_dialog_texts(lang);
     let picked = rfd::FileDialog::new()
-        .set_title("选择快捷启动程序或快捷方式")
-        .add_filter("应用程序与快捷方式", &["exe", "lnk", "url"])
-        .add_filter("所有文件", &["*"])
+        .set_title(title)
+        .add_filter(app_filter, &["exe", "lnk", "url"])
+        .add_filter(all_filter, &["*"])
         .pick_file()?;
 
     let full_path = picked.to_string_lossy().to_string();
@@ -1491,7 +1492,7 @@ pub fn pick_quick_link_dialog() -> Option<PickedAppShortcut> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "快捷启动".to_string());
+        .unwrap_or_else(|| default_name.to_string());
     let icon_data_url = extract_file_icon_png_data_url(&picked);
 
     Some(PickedAppShortcut {
@@ -1501,10 +1502,11 @@ pub fn pick_quick_link_dialog() -> Option<PickedAppShortcut> {
     })
 }
 
-pub fn pick_photo_files_dialog(single: bool) -> Vec<String> {
+pub fn pick_photo_files_dialog(single: bool, lang: &str) -> Vec<String> {
+    let (title, img_filter) = crate::i18n::photo_files_dialog_texts(lang);
     let dlg = rfd::FileDialog::new()
-        .set_title("选择回忆相册照片")
-        .add_filter("图片文件", &["jpg", "jpeg", "png", "webp", "bmp"]);
+        .set_title(title)
+        .add_filter(img_filter, &["jpg", "jpeg", "png", "webp", "bmp"]);
     if single {
         dlg.pick_file()
             .into_iter()

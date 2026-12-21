@@ -233,6 +233,19 @@ impl StorageService {
             s.config_version = 6;
             dirty = true;
         }
+        if s.config_version < 7 {
+            // 统一以 v1.0.1 内置 17 款作为基线，此后新增插件会在首次打开时一次性通知
+            if s.known_plugin_ids.is_none() {
+                s.known_plugin_ids = Some(
+                    crate::models::LEGACY_BUILTIN_PLUGIN_IDS
+                        .iter()
+                        .map(|x| x.to_string())
+                        .collect(),
+                );
+            }
+            s.config_version = 7;
+            dirty = true;
+        }
 
         if !(2..=5).contains(&s.notification_max_stack_groups) {
             s.notification_max_stack_groups = 2;
@@ -248,22 +261,36 @@ impl StorageService {
             s.notification_expand_mode = "single".to_string();
             dirty = true;
         }
-        if s.edit_trigger_mode.eq_ignore_ascii_case("longPress") {
-            if s.edit_trigger_mode != "longPress" {
-                s.edit_trigger_mode = "longPress".to_string();
+        if s.edit_trigger_mode.eq_ignore_ascii_case("button") {
+            if s.edit_trigger_mode != "button" {
+                s.edit_trigger_mode = "button".to_string();
                 dirty = true;
             }
-        } else if s.edit_trigger_mode != "button" {
-            s.edit_trigger_mode = "button".to_string();
+        } else if s.edit_trigger_mode != "longPress" {
+            s.edit_trigger_mode = "longPress".to_string();
             dirty = true;
         }
-        if s.widget_resize_mode.eq_ignore_ascii_case("drag") {
-            if s.widget_resize_mode != "drag" {
-                s.widget_resize_mode = "drag".to_string();
+        if s.widget_resize_mode.eq_ignore_ascii_case("toggle") {
+            if s.widget_resize_mode != "toggle" {
+                s.widget_resize_mode = "toggle".to_string();
                 dirty = true;
             }
-        } else if s.widget_resize_mode != "toggle" {
-            s.widget_resize_mode = "toggle".to_string();
+        } else if s.widget_resize_mode != "drag" {
+            s.widget_resize_mode = "drag".to_string();
+            dirty = true;
+        }
+        let norm_lang = crate::i18n::normalize_language(&s.language);
+        if s.language != norm_lang {
+            s.language = norm_lang.to_string();
+            dirty = true;
+        }
+        if s.settings_open_mode.eq_ignore_ascii_case("panel") {
+            if s.settings_open_mode != "panel" {
+                s.settings_open_mode = "panel".to_string();
+                dirty = true;
+            }
+        } else if s.settings_open_mode != "window" {
+            s.settings_open_mode = "window".to_string();
             dirty = true;
         }
 

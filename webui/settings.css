@@ -78,7 +78,7 @@ html, body{
 
 /* 左侧分类导航 */
 .st-rail{
-  flex: 0 0 218px;
+  flex: 0 0 232px;
   display: flex;
   flex-direction: column;
   background: var(--bg-rail);
@@ -155,6 +155,37 @@ body[data-theme="light"] .st-logo{
   background: var(--nav-hover);
   color: var(--text);
 }
+.st-nav-item > span:not(.st-nav-ic):not(.st-nav-pill){
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-select{
+  height: 34px;
+  min-width: 148px;
+  padding: 0 30px 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--bd-seg);
+  background: var(--bg-input);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+  transition: border-color .14s ease, background .14s ease;
+}
+.st-select:hover{
+  border-color: var(--accent);
+}
+.st-select:focus{
+  border-color: var(--accent);
+}
+.st-select option{
+  background: var(--bg-card);
+  color: var(--text);
+}
 .st-nav-item.active{
   background: var(--nav-active);
   color: var(--text);
@@ -202,6 +233,8 @@ body[data-theme="light"] .st-nav-item.active{
 
 .st-nav-pill{
   margin-left: auto;
+  flex: none;
+  white-space: nowrap;
   font-size: 10.5px;
   font-weight: 600;
   padding: 2px 7px;
@@ -339,6 +372,7 @@ body[data-theme="light"] .st-nav-item.active{
   color: var(--text-2);
   min-width: 14px;
   text-align: right;
+  white-space: nowrap;
 }
 .st-sw{
   position: relative;
@@ -448,29 +482,6 @@ body[data-theme="light"] .st-sw.on::after{
   transition: transform .12s ease;
 }
 .st-rng::-webkit-slider-thumb:hover{ transform: scale(1.12); }
-
-.st-ticks{
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.st-ticks button{
-  border: 1px solid var(--bd-seg);
-  border-radius: 6px;
-  padding: 3px 9px;
-  background: var(--bg-seg);
-  color: var(--text-2);
-  font-family: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.st-ticks button.on{
-  background: var(--accent-bg);
-  border-color: var(--accent);
-  color: var(--text);
-  font-weight: 600;
-}
-.st-ticks button.locked{ opacity: .55; }
 
 /* 按钮 */
 .st-btn{

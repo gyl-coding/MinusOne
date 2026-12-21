@@ -1,0 +1,14 @@
+{
+  "id": "plugin.galleryfeed",
+  "name": "随机画报",
+  "description": "必应每日高清壁纸、精选风光摄影、治愈猫咪萌犬与插画相框，支持悬停换图与浏览器打开原图",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Large",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:07+08:00",
+  "webEntry": "widget.js"
+}

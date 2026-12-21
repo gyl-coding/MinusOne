@@ -197,10 +197,16 @@ export function mount(el, ctx) {
       } else {
         navigator.clipboard?.writeText(urlToCopy).catch(() => {});
       }
-      const orig = copyEl.textContent;
-      if (orig !== "已复制局域网地址") {
+      if (copyEl.dataset.flashing !== "1") {
+        const orig = copyEl.textContent;
+        copyEl.dataset.flashing = "1";
         copyEl.textContent = "已复制局域网地址";
-        setTimeout(() => { if (copyEl.isConnected) copyEl.textContent = orig; }, 1200);
+        setTimeout(() => {
+          if (copyEl.isConnected) {
+            copyEl.textContent = orig;
+            delete copyEl.dataset.flashing;
+          }
+        }, 1200);
       }
       return;
     }

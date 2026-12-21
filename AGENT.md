@@ -116,6 +116,7 @@
        - 示例：`快捷开关 › 清理内存 › 释放 585 MB 内存，系统运行更加流畅`。
        - 视觉层级：字体大小由大到小严格为 **分类 (`13.5px`) → 标题 (`12.5px`) → 正文 (`11.5px`)**，且分类与标题必须使用主文本色（`var(--text)`），严禁置灰；卡片宽度、圆角（`var(--r-widget)`）与毛玻璃材质在窗口内与独立悬浮层中均与现有小组件保持 100% 一致。
      - `ctx.getTelemetry()` / `ctx.getPhotos()`：只读获取宿主已采集的系统遥测或相册列表；
+     - `ctx.getLanguage()` / `ctx.t(text)`：获取当前界面语言码（默认 `"zh-CN"`，支持 `zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `de` / `fr` / `es` / `ru`）及调用宿主内置文案翻译；可选实现控制器钩子 `onLanguageChanged?(newLang)` 响应用户实时切换语言；
      - `ctx.launch(target)`：由用户点击触发打开受控外部程序、路径或 URL；
      - `ctx.mediaControl(action, extra)`：系统媒体播放与音源会话切换控制。
    - 必须完整适配 `data-size="Slim|Small|Medium|Large"` 四档尺寸，并全部使用宿主深浅色 CSS 变量（`--text`、`--text-2`、`--text-3`、`--widget-bg`、`--ctl-chip`、`--accent` 等）。
@@ -321,20 +322,28 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 │   ├── pack.ps1                          # 一键编译与打包
 │   ├── publish-release.ps1               # 双仓代码与发行版同步发布
 │   └── sign-license.ps1                  # 激活码签发（私钥不入库）
-├── plugins\                              # 全部 17 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
+├── plugins\                              # 全部 25 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
 │   ├── BatteryPlugin\                    # 电量（本机电源 + 蓝牙外设）
 │   ├── CalculatorPlugin\                 # 计算器（递归下降解析，零 eval）
-│   ├── CapturePlugin\                    # 截图工具（全屏/选区/自动滚动无缝拼接长图/标注/固定到桌面贴图/本地 GIF 录屏）
 │   ├── CalendarPlugin\                   # 日历（农历/节气/休班/.ics 订阅）
+│   ├── CapturePlugin\                    # 截图工具（全屏/选区/自动滚动无缝拼接长图/标注/固定到桌面贴图/本地 GIF 录屏）
 │   ├── ClipboardPlugin\                  # 剪贴板历史
 │   ├── ClockPlugin\                      # 时钟（数字/表盘/世界时钟/秒表）
 │   ├── ColorPickerPlugin\                # 屏幕取色（放大镜预览 + HEX/RGB 复制）
+│   ├── CountdownPlugin\                  # 倒数日（纯离线倒数/纪念日 + 每年重复 + 到期通知）
+│   ├── DailyFeedPlugin\                  # 今日热榜（微博/知乎/B站/IT之家/60秒/历史今天）
+│   ├── DailyQuotePlugin\                 # 每日一读（古诗词/一言金句/离线成语词典）
+│   ├── ExpressPlugin\                    # 快递追踪（15家快递单号识别/多包裹时间轴/官网核验）
 │   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）
+│   ├── FinancePlugin\                    # 财经速览（A股自选/实时汇率换算/分省今日油价）
 │   ├── FocusPlugin\                      # 专注计时（番茄钟 + 到期通知）
+│   ├── GalleryFeedPlugin\                # 随机画报（必应壁纸/精选风光/萌宠/插画相框）
+│   ├── HoroscopePlugin\                  # 星座运势（十二星座五维指数/幸运色/宜忌与简评）
 │   ├── MusicPlugin\                      # 正在播放（SMTC 系统媒体会话 + 同步歌词）
 │   ├── NotesPlugin\                      # 备忘录（桌面便签）
 │   ├── PhotosPlugin\                     # 回忆相册（缩略图缓存）
 │   ├── QuickLinksPlugin\                 # 快捷启动
+│   ├── QuickToolsPlugin\                 # 极客工具（强密码/纯前端SVG二维码/简繁翻译/公网IP短链）
 │   ├── RemindersPlugin\                  # 提醒事项
 │   ├── ShortcutsPlugin\                  # 快捷开关（系统音量/Wi-Fi/蓝牙/防休眠/内存清理等）
 │   ├── SysMonPlugin\                     # 系统占用（CPU/GPU/内存/磁盘/网速）
@@ -444,6 +453,7 @@ git push gitee HEAD:master
 
 - **GitHub 发布通道**：推送 `main` 分支与 `v<版本>` 标签，并通过 GitHub Releases API 自动创建/更新对应 Release，上传 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip`。
 - **Gitee 发布通道**：推送 `main` / `master` 分支与 `v<版本>` 标签，通过系统环境变量 `GITEE_TOKEN_MINUS_ONE`（脚本自动从 Machine / User / Process 环境变量读取，绝不入库）调用 Gitee OpenAPI 自动创建/更新 Gitee「发行版（Releases）」并上传 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip` 附件，同时更新 `release` 孤立分支提供免登录一键直连下载。
+- **上新小组件通知（自动维护，无需手改）**：宿主以 v1.0.1 随包的 17 款插件（`models.rs` 中 `LEGACY_BUILTIN_PLUGIN_IDS`，严禁修改）为基线，启动时将已发现插件与 `settings.json` 的 `knownPluginIds` 比对，新增插件首次打开时一次性弹出「上新 N 款小组件」通知并并入记录；通知被关闭或全屏游戏静默时不记账、下次启动再提醒。发现新版本同理按 `notifiedUpdateVersion` 每版本只提醒一次。
 
 ### 8.2 密钥与隐私文件严禁上传红线
 上传代码前必须确保以下文件被 `.gitignore` 与 `publish-release.ps1` 安全门禁严格排除，**绝对禁止提交或推送到任何远端仓库**：

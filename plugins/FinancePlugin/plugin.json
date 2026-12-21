@@ -1,0 +1,14 @@
+{
+  "id": "plugin.finance",
+  "name": "财经速览",
+  "description": "A股自选行情、实时汇率换算与分省今日油价三合一，HTTPS 公开源定时缓存",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:01+08:00",
+  "webEntry": "widget.js"
+}

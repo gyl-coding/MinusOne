@@ -2,9 +2,9 @@ use crate::edge_trigger::EdgeTriggerWindow;
 use crate::licensing::LicenseService;
 use crate::models::{
     calculate_max_columns_for_screen, calculate_panel_height, calculate_panel_width,
-    get_max_allowed_columns, AppSettings, MediaSnapshot, ThemeMode, WallpaperInfo, WidgetInstance,
-    WidgetSize, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT, EDGE_MARGIN_TOP, MIN_COLS,
-    PANEL_PAD_BOTTOM, PANEL_PAD_TOP,
+    get_max_allowed_columns, AppSettings, MediaSnapshot, ThemeMode, UpdateStateSnapshot,
+    WallpaperInfo, WidgetInstance, WidgetSize, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT,
+    EDGE_MARGIN_TOP, MIN_COLS, PANEL_PAD_BOTTOM, PANEL_PAD_TOP,
 };
 use crate::notification::{AbsorbedBannerItem, NotificationService};
 use crate::plugins::WidgetPluginManager;
@@ -169,16 +169,17 @@ impl AppCore {
         } else {
             settings.settings_section_mode = "always".to_string();
         }
-        if settings.settings_open_mode.eq_ignore_ascii_case("window") {
-            settings.settings_open_mode = "window".to_string();
-        } else {
+        if settings.settings_open_mode.eq_ignore_ascii_case("panel") {
             settings.settings_open_mode = "panel".to_string();
-        }
-        if settings.widget_resize_mode.eq_ignore_ascii_case("drag") {
-            settings.widget_resize_mode = "drag".to_string();
         } else {
-            settings.widget_resize_mode = "toggle".to_string();
+            settings.settings_open_mode = "window".to_string();
         }
+        if settings.widget_resize_mode.eq_ignore_ascii_case("toggle") {
+            settings.widget_resize_mode = "toggle".to_string();
+        } else {
+            settings.widget_resize_mode = "drag".to_string();
+        }
+        settings.language = crate::i18n::normalize_language(&settings.language).to_string();
         if !is_pro {
             settings.widget_stacking_enabled = false;
         }
@@ -216,6 +217,7 @@ impl AppCore {
                 }
             }),
         );
+        capture.set_language(&settings.language);
 
         // Restore FileDrop custom receiveDir
         if let Some(fd_cfg) = storage.load_scoped_config(true, "plugin.filedrop") {
@@ -306,11 +308,12 @@ impl AppCore {
                 c1.post_to_web(json!({ "type": "fileDropUpdated", "fileDrop": snap }));
             },
             move |item| {
+                let lang = c2.current_language();
                 c2.emit_notification_with_label(
-                    "收到文件",
-                    &format!("{}（来自 {}）", item.file_name, item.sender_name),
+                    crate::i18n::file_received_title(&lang),
+                    &format!("{} ({})", item.file_name, item.sender_name),
                     "filedrop",
-                    Some("局域网快传"),
+                    None,
                     false,
                 );
             },
@@ -323,7 +326,8 @@ impl AppCore {
 
         let c_upd = core.clone();
         core.update.set_on_changed(move |snap| {
-            c_upd.post_to_web(json!({ "type": "updateState", "update": snap }));
+            c_upd.post_to_web(json!({ "type": "updateState", "update": snap.clone() }));
+            c_upd.maybe_notify_update_detected(&snap);
         });
 
         let c_med_open = core.clone();
@@ -642,6 +646,13 @@ impl AppCore {
             self.sync_audio_spectrum_active();
         }
 
+        // 2.7) 上新插件提示（等待 UI 与通知悬浮层就绪后执行一次）
+        let c_new = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            c_new.check_new_plugins_and_notify();
+        });
+
         // 3) Startup 6s update check + 5m scheduled check
         let c_upd = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -741,7 +752,8 @@ impl AppCore {
 
         let is_pro = self.license.current().is_pro;
         let norm_cat = normalize_notification_category(category);
-        let resolved_cat_label = resolve_notification_category_label(&norm_cat, category_label);
+        let resolved_cat_label =
+            resolve_notification_category_label(&norm_cat, category_label, &settings.language);
         let app_icon = app_icon
             .filter(|s| s.starts_with("data:image/"))
             .or_else(crate::services::native_data::builtin_self_app_icon_data_url);
@@ -960,6 +972,7 @@ impl AppCore {
                 } else {
                     Some(item.category_label.as_str())
                 },
+                &st.settings.language,
             );
             let payload = json!({
                 "type": "pushNotification",
@@ -1007,6 +1020,10 @@ impl AppCore {
         }
         let script = format!("window.__M1_SETTINGS_DISPATCH__&&window.__M1_SETTINGS_DISPATCH__({json_str});");
         let _ = win.eval(&script);
+    }
+
+    pub fn current_language(&self) -> String {
+        self.state.lock().settings.language.clone()
     }
 
     pub fn broadcast_settings_patched(&self) {
@@ -1250,9 +1267,9 @@ impl AppCore {
     pub fn sync_audio_spectrum_active(&self) {
         let should_run = {
             let st = self.state.lock();
-            let has_large_music = st.settings.widgets.iter().any(|w| {
+            let has_spectrum_music = st.settings.widgets.iter().any(|w| {
                 (w.type_id == "plugin.music" || w.type_id == "music")
-                    && matches!(w.size, WidgetSize::Large)
+                    && matches!(w.size, WidgetSize::Medium | WidgetSize::Large)
                     && (!st.settings.widget_stacking_enabled
                         || w.stack_id.is_none()
                         || w.stack_active
@@ -1261,7 +1278,7 @@ impl AppCore {
             st.is_open
                 && !st.is_sliding_out
                 && !st.is_occluded_paused
-                && has_large_music
+                && has_spectrum_music
                 && st.last_media_playing
         };
         self.audio_spectrum.set_active(should_run);
@@ -1441,8 +1458,9 @@ impl AppCore {
             Some(t) if !t.is_empty() => format!("settings.html?tab={}", urlencoding::encode(t)),
             _ => "settings.html".to_string(),
         };
+        let lang = self.current_language();
         match WebviewWindowBuilder::new(&self.app, "settings_window", WebviewUrl::App(url.into()))
-            .title("MinusOne 设置")
+            .title(crate::i18n::settings_window_title(&lang))
             .data_directory(self.storage.data_directory().join("WebView2"))
             .additional_browser_args(crate::WEBVIEW_BROWSER_ARGS)
             .browser_extensions_enabled(false)
@@ -2385,6 +2403,105 @@ impl AppCore {
         val
     }
 
+    /// 当前是否能真正弹出通知（全局通知开启且未处于全屏游戏静默）
+    fn can_deliver_notification_now(&self) -> bool {
+        let (enabled, game_mode) = {
+            let st = self.state.lock();
+            (
+                st.settings.notifications_enabled,
+                st.settings.game_mode_enabled,
+            )
+        };
+        enabled && !(game_mode && is_fullscreen_game_running())
+    }
+
+    fn maybe_notify_update_detected(self: &Arc<Self>, snap: &UpdateStateSnapshot) {
+        if !snap.is_supported || !snap.has_update {
+            return;
+        }
+        if snap.status != "downloading" && snap.status != "ready" {
+            return;
+        }
+        let Some(ver) = snap
+            .latest_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return;
+        };
+        if !self.can_deliver_notification_now() {
+            return;
+        }
+        let (auto, lang) = {
+            let mut st = self.state.lock();
+            if st.settings.notified_update_version == ver {
+                return;
+            }
+            st.settings.notified_update_version = ver.to_string();
+            self.storage.save_json("settings.json", &st.settings);
+            (st.settings.auto_update_enabled, st.settings.language.clone())
+        };
+        let (title, body) =
+            crate::i18n::format_update_detected(&lang, ver, auto, snap.status == "ready");
+        self.emit_notification_with_label(&title, &body, "update", None, false);
+    }
+
+    fn check_new_plugins_and_notify(self: &Arc<Self>) {
+        let discovered = self.plugins.get_discovered_plugins();
+        if discovered.is_empty() {
+            return;
+        }
+        let deliverable = self.can_deliver_notification_now();
+        let (new_names, lang): (Vec<String>, String) = {
+            let mut st = self.state.lock();
+            let lang_now = st.settings.language.clone();
+            let all_ids: Vec<String> = discovered
+                .iter()
+                .map(|p| p.id.to_ascii_lowercase())
+                .collect();
+            let was_none = st.settings.known_plugin_ids.is_none();
+            let known = st.settings.known_plugin_ids.clone().unwrap_or_else(|| {
+                crate::models::LEGACY_BUILTIN_PLUGIN_IDS
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect()
+            });
+            let known_set: std::collections::HashSet<String> =
+                known.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let fresh: Vec<String> = discovered
+                .iter()
+                .filter(|p| !known_set.contains(&p.id.to_ascii_lowercase()))
+                .map(|p| crate::i18n::plugin_display_name(&p.id, &p.name, &lang_now))
+                .collect();
+            if fresh.is_empty() {
+                if was_none {
+                    st.settings.known_plugin_ids = Some(known);
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+                (Vec::new(), lang_now)
+            } else if !deliverable {
+                // 通知被关闭或处于全屏游戏静默时不记账，下次启动再提醒
+                (Vec::new(), lang_now)
+            } else {
+                let mut merged = known;
+                for id in all_ids {
+                    if !known_set.contains(&id) {
+                        merged.push(id);
+                    }
+                }
+                st.settings.known_plugin_ids = Some(merged);
+                self.storage.save_json("settings.json", &st.settings);
+                (fresh, lang_now)
+            }
+        };
+        if new_names.is_empty() {
+            return;
+        }
+        let (title, body) = crate::i18n::format_new_plugins(&lang, &new_names);
+        self.emit_notification_with_label(&title, &body, "update", None, false);
+    }
+
     fn exit_for_update(&self) {
         self.clipboard.detach();
         self.file_drop.stop();
@@ -2713,8 +2830,16 @@ impl AppCore {
             let _ = self
                 .storage
                 .save_scoped_config(true, "plugin.reminders", &cfg);
+            let lang = self.current_language();
+            let rem_title = crate::i18n::reminder_due_title(&lang);
+            let rem_fallback = crate::i18n::reminder_due_fallback_body(&lang);
             for body in to_notify {
-                self.emit_notification_with_label("待办提醒", &body, "reminder", Some("提醒事项"), false);
+                let final_body = if body == "待办时间已到" {
+                    rem_fallback
+                } else {
+                    body.as_str()
+                };
+                self.emit_notification_with_label(rem_title, final_body, "reminder", None, false);
             }
             self.post_to_web(json!({
                 "type": "pluginConfigUpdated",
@@ -2901,6 +3026,26 @@ impl AppCore {
                         }
                     }
                     self.sync_audio_spectrum_active();
+                }
+            }
+            "setLanguage" => {
+                if let Some(raw_lang) = msg
+                    .get("language")
+                    .or_else(|| msg.get("value"))
+                    .and_then(Value::as_str)
+                {
+                    let norm = crate::i18n::normalize_language(raw_lang).to_string();
+                    {
+                        let mut st = self.state.lock();
+                        if st.settings.language != norm {
+                            st.settings.language = norm.clone();
+                            self.storage.save_json("settings.json", &st.settings);
+                        }
+                    }
+                    self.capture.set_language(&norm);
+                    crate::apply_host_language(&self.app, &norm);
+                    self.broadcast_settings_patched();
+                    self.sync_notify_overlay(None);
                 }
             }
             "setTheme" => {
@@ -3366,15 +3511,16 @@ impl AppCore {
             }
             "scheduleFocusDeadline" => {
                 let end_ms = msg.get("endUnixMs").and_then(Value::as_i64).unwrap_or(0);
+                let (def_title, def_body) = crate::i18n::focus_done_fallback(&self.current_language());
                 let title = msg
                     .get("title")
                     .and_then(Value::as_str)
-                    .unwrap_or("专注计时")
+                    .unwrap_or(def_title)
                     .to_string();
                 let body = msg
                     .get("body")
                     .and_then(Value::as_str)
-                    .unwrap_or("计时已完成")
+                    .unwrap_or(def_body)
                     .to_string();
                 let mut st = self.state.lock();
                 st.focus_deadline_unix_ms = end_ms;
@@ -3383,15 +3529,16 @@ impl AppCore {
             }
             "completeFocusDeadline" => {
                 let end_ms = msg.get("endUnixMs").and_then(Value::as_i64).unwrap_or(0);
+                let (def_title, def_body) = crate::i18n::focus_done_fallback(&self.current_language());
                 let fallback_title = msg
                     .get("title")
                     .and_then(Value::as_str)
-                    .unwrap_or("专注计时")
+                    .unwrap_or(def_title)
                     .to_string();
                 let fallback_body = msg
                     .get("body")
                     .and_then(Value::as_str)
-                    .unwrap_or("计时已完成")
+                    .unwrap_or(def_body)
                     .to_string();
                 let to_fire = {
                     let mut st = self.state.lock();
@@ -3553,11 +3700,12 @@ impl AppCore {
                             "action": action
                         }));
                         if action == "cleanMemory" && !m_text.is_empty() {
+                            let lang = self.current_language();
                             self.emit_notification_with_label(
-                                "清理内存",
+                                crate::i18n::clean_memory_title(&lang),
                                 &m_text,
                                 "shortcuts",
-                                Some("快捷开关"),
+                                None,
                                 false,
                             );
                         }
@@ -3620,8 +3768,9 @@ impl AppCore {
                 }
             }
             "pickQuickLink" => {
+                let lang = self.current_language();
                 self.begin_modal_dialog();
-                let picked = run_sta_dialog(pick_quick_link_dialog).await.flatten();
+                let picked = run_sta_dialog(move || pick_quick_link_dialog(&lang)).await.flatten();
                 self.end_modal_dialog();
                 if let Some(item) = picked {
                     self.post_to_web(json!({
@@ -3633,8 +3782,9 @@ impl AppCore {
             "pickPhotoFiles" => {
                 let append = msg.get("append").and_then(Value::as_bool).unwrap_or(false);
                 let slot = msg.get("slot").and_then(Value::as_i64).unwrap_or(-1) as i32;
+                let lang = self.current_language();
                 self.begin_modal_dialog();
-                let chosen = run_sta_dialog(move || pick_photo_files_dialog(slot >= 0))
+                let chosen = run_sta_dialog(move || pick_photo_files_dialog(slot >= 0, &lang))
                     .await
                     .unwrap_or_default();
                 self.end_modal_dialog();
@@ -3727,10 +3877,11 @@ impl AppCore {
             }
             "fileDropPickDir" => {
                 let cur = self.file_drop.receive_directory();
+                let title = crate::i18n::file_drop_pick_dir_title(&self.current_language());
                 self.begin_modal_dialog();
                 let picked = run_sta_dialog(move || {
                     rfd::FileDialog::new()
-                        .set_title("选择局域网快传文件接收目录")
+                        .set_title(title)
                         .set_directory(cur)
                         .pick_folder()
                 })
@@ -3764,10 +3915,11 @@ impl AppCore {
                     .unwrap_or("")
                     .to_string();
                 if !fp.is_empty() {
+                    let title = crate::i18n::file_drop_send_files_title(&self.current_language());
                     self.begin_modal_dialog();
-                    let picked = run_sta_dialog(|| {
+                    let picked = run_sta_dialog(move || {
                         rfd::FileDialog::new()
-                            .set_title("选择要发送给局域网设备的文件")
+                            .set_title(title)
                             .pick_files()
                             .unwrap_or_default()
                     })
@@ -4538,35 +4690,21 @@ fn normalize_notification_category(category: &str) -> String {
         "plugin.filedrop" => "filedrop".to_string(),
         "plugin.clipboard" => "clipboard".to_string(),
         "plugin.music" => "music".to_string(),
+        s if s.starts_with("plugin.") && s.len() > 7 => s[7..].to_string(),
         _ => raw,
     }
 }
 
-fn resolve_notification_category_label(category: &str, custom_label: Option<&str>) -> String {
+fn resolve_notification_category_label(
+    category: &str,
+    custom_label: Option<&str>,
+    lang: &str,
+) -> String {
     if let Some(lbl) = custom_label {
         let trimmed = lbl.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
     }
-    match category {
-        "shortcuts" | "plugin.shortcuts" => "快捷开关",
-        "focus" => "专注计时",
-        "reminder" | "plugin.reminders" => "提醒事项",
-        "filedrop" | "plugin.filedrop" => "局域网快传",
-        "clipboard" | "plugin.clipboard" => "剪切板",
-        "music" | "plugin.music" => "正在播放",
-        "weather" => "天气",
-        "clock" => "时钟",
-        "calendar" => "日历",
-        "sysmon" => "系统占用",
-        "battery" => "电量",
-        "notes" | "plugin.notes" => "备忘录",
-        "capture" | "plugin.capture" => "截图工具",
-        "calculator" | "plugin.calculator" => "计算器",
-        "colorpicker" | "plugin.colorpicker" => "取色器",
-        "system" => "系统通知",
-        _ => "通知提醒",
-    }
-    .to_string()
+    crate::i18n::notification_category_label(category, lang).to_string()
 }

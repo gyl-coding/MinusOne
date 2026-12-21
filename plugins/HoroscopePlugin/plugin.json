@@ -1,0 +1,14 @@
+{
+  "id": "plugin.horoscope",
+  "name": "星座运势",
+  "description": "十二星座今日五维运势指数、幸运色与幸运数字、宜忌提示及运势简评，按天缓存零频繁请求",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:08+08:00",
+  "webEntry": "widget.js"
+}

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tauri::{AppHandle, Manager, WebviewWindowBuilder, WebviewUrl};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -136,6 +136,7 @@ struct OverlayState {
     bgra: Vec<u32>,
     font_ui: HFONT,
     font_big: HFONT,
+    lang: String,
 }
 
 unsafe impl Send for OverlayState {}
@@ -865,12 +866,13 @@ unsafe fn draw_overlay(st: &mut OverlayState) {
     }
 
     // 顶部操作提示条
+    let ov_txt = crate::i18n::capture_overlay_texts(&st.lang);
     let hint = if st.mode == OverlayMode::Region {
-        "拖动鼠标框选区域 · 右键 / Esc 取消"
+        ov_txt.region_hint
     } else {
-        "屏幕取色 · 移动查看放大镜 · 单击取色 · Esc / 右键取消"
+        ov_txt.color_hint
     };
-    let hw = (430i32).min(w as i32 - 16).max(120);
+    let hw = (520i32).min(w as i32 - 16).max(120);
     let hh = 32i32;
     let hx = ((w as i32) - hw) / 2;
     let hy = 22i32.min(h as i32 - hh).max(0);
@@ -1052,6 +1054,7 @@ fn run_overlay(
     mode: OverlayMode,
     bounds: Rect,
     initial_rect: Option<Rect>,
+    lang: String,
 ) -> OverlayResult {
     let (tx, rx) = mpsc::channel::<OverlayResult>();
     std::thread::spawn(move || unsafe {
@@ -1072,10 +1075,11 @@ fn run_overlay(
             return;
         };
         let ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        let ov_txt = crate::i18n::capture_overlay_texts(&lang);
         let Ok(hwnd) = CreateWindowExW(
             ex_style,
             PCWSTR(wide(OVERLAY_CLASS).as_ptr()),
-            PCWSTR(wide("MinusOne 截图选区").as_ptr()),
+            PCWSTR(wide(ov_txt.overlay_win_title).as_ptr()),
             WS_POPUP | WS_VISIBLE,
             bounds.left, bounds.top, bounds.width(), bounds.height(),
             HWND::default(), None,
@@ -1142,6 +1146,7 @@ fn run_overlay(
             bgra,
             font_ui,
             font_big,
+            lang,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut OverlayState) as isize);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -1269,16 +1274,17 @@ struct SessionUi {
     bar_h: i32,
     bar_inside_region: bool,
     bar_status: String,
+    lang: String,
 }
 
-const BAR_W: i32 = 600;
+const BAR_W: i32 = 640;
 const BAR_H: i32 = 44;
 
 fn bar_confirm_rect(w: i32) -> Rect {
-    Rect { left: w - 162, top: 8, right: w - 66, bottom: 36 }
+    Rect { left: w - 186, top: 8, right: w - 76, bottom: 36 }
 }
 fn bar_cancel_rect(w: i32) -> Rect {
-    Rect { left: w - 58, top: 8, right: w - 12, bottom: 36 }
+    Rect { left: w - 68, top: 8, right: w - 12, bottom: 36 }
 }
 
 unsafe fn draw_session_bar(ui: &mut SessionUi) {
@@ -1308,11 +1314,12 @@ unsafe fn draw_session_bar(ui: &mut SessionUi) {
             }
         }
     }
-    let label = if ui.kind == SessionKind::Record { "停止并保存" } else { "完成" };
+    let ov_txt = crate::i18n::capture_overlay_texts(&ui.lang);
+    let label = if ui.kind == SessionKind::Record { ov_txt.stop_and_save } else { ov_txt.done };
     let status = ui.bar_status.clone();
     draw_dc_text(ui.bar_dib.dc, 26, 0, confirm.left - 34, ui.bar_h, &status, ui.bar_font, COLORREF(0x00D9E0EC), false);
     draw_dc_text(ui.bar_dib.dc, confirm.left, confirm.top, confirm.right - confirm.left, confirm.bottom - confirm.top, label, ui.bar_font, COLORREF(0x00FFFFFF), true);
-    draw_dc_text(ui.bar_dib.dc, cancel.left, cancel.top, cancel.right - cancel.left, cancel.bottom - cancel.top, "取消", ui.bar_font, COLORREF(0x00FFFFFF), true);
+    draw_dc_text(ui.bar_dib.dc, cancel.left, cancel.top, cancel.right - cancel.left, cancel.bottom - cancel.top, ov_txt.cancel, ui.bar_font, COLORREF(0x00FFFFFF), true);
     {
         let pixels = std::slice::from_raw_parts_mut(ui.bar_dib.bits as *mut u32, w * h);
         for y in 0..h {
@@ -1489,7 +1496,7 @@ unsafe fn session_tick(ui: &mut SessionUi) {
                 ui.last_frame = Some(frame.clone());
                 ui.strips.push(frame);
             }
-            ui.bar_status = format!("自动滚动拼接中 · 已捕获 {} 帧 · 约 {} px", ui.strips.len(), ui.est_height);
+            ui.bar_status = crate::i18n::format_scroll_capture_status(&ui.lang, ui.strips.len(), ui.est_height);
         }
         SessionKind::Record => {
             if ui.frames.len() >= ui.max_frames {
@@ -1498,7 +1505,7 @@ unsafe fn session_tick(ui: &mut SessionUi) {
             }
             ui.frames.push(frame);
             let secs = ui.frames.len() as f32 * 0.11;
-            ui.bar_status = format!("录屏中 {:.1}s · {} 帧 · 点击停止 / Enter 保存", secs, ui.frames.len());
+            ui.bar_status = crate::i18n::format_record_capture_status(&ui.lang, secs, ui.frames.len());
         }
     }
     draw_session_bar(ui);
@@ -1627,6 +1634,7 @@ fn run_capture_session(
     bounds: Rect,
     max_frames: usize,
     max_height: usize,
+    lang: String,
 ) -> Option<SessionOutput> {
     let timeout = Duration::from_secs(600);
     let (tx, rx) = mpsc::channel::<Option<SessionOutput>>();
@@ -1691,10 +1699,11 @@ fn run_capture_session(
         let bar_inside_region = bar_x < rect.right && bar_x + BAR_W > rect.left
             && bar_y < rect.bottom && bar_y + BAR_H > rect.top;
 
+        let ov_txt = crate::i18n::capture_overlay_texts(&lang);
         let border_hwnd = match CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
             PCWSTR(wide(SESSION_CLASS).as_ptr()),
-            PCWSTR(wide("MinusOne 滚动截屏选区").as_ptr()),
+            PCWSTR(wide(ov_txt.scroll_win_title).as_ptr()),
             WS_POPUP,
             bounds.left, bounds.top, bounds.width(), bounds.height(),
             HWND::default(), None, hinst, None,
@@ -1783,13 +1792,14 @@ fn run_capture_session(
             bar_h: BAR_H,
             bar_inside_region,
             bar_status: String::new(),
+            lang,
         });
         let ptr = (&mut *ui as *mut SessionUi) as isize;
         SetWindowLongPtrW(border_hwnd, GWLP_USERDATA, ptr);
         SetWindowLongPtrW(bar_hwnd, GWLP_USERDATA, ptr);
         ui.bar_status = match ui.kind {
-            SessionKind::Scroll => format!("自动滚动拼接中 · 已捕获 {} 帧 · 约 {} px", ui.strips.len(), ui.est_height),
-            SessionKind::Record => "录屏中 0.0s · 0 帧 · 点击停止 / Enter 保存".to_string(),
+            SessionKind::Scroll => crate::i18n::format_scroll_capture_status(&ui.lang, ui.strips.len(), ui.est_height),
+            SessionKind::Record => crate::i18n::format_record_capture_status(&ui.lang, 0.0, 0),
         };
         let _ = ShowWindow(border_hwnd, SW_SHOWNOACTIVATE);
         let _ = ShowWindow(bar_hwnd, SW_SHOWNOACTIVATE);
@@ -1986,6 +1996,7 @@ pub struct CaptureService {
     hotkeys: HotkeyManager,
     record_frames: Mutex<Vec<RgbaImage>>,
     recording: AtomicBool,
+    language: RwLock<String>,
 }
 
 impl CaptureService {
@@ -2002,7 +2013,12 @@ impl CaptureService {
             hotkeys: HotkeyManager::new(on_hotkey),
             record_frames: Mutex::new(Vec::new()),
             recording: AtomicBool::new(false),
+            language: RwLock::new(crate::i18n::DEFAULT_LANGUAGE.to_string()),
         })
+    }
+
+    pub fn set_language(&self, lang: &str) {
+        *self.language.write() = crate::i18n::normalize_language(lang).to_string();
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -2106,6 +2122,7 @@ impl CaptureService {
         pin_top: bool,
     ) -> Value {
         let bounds = virtual_bounds();
+        let lang = self.language.read().clone();
         match action {
             "fullscreen" | "region" | "delayed" | "editRegion" | "editFullscreen" => {
                 if action == "delayed" {
@@ -2114,7 +2131,7 @@ impl CaptureService {
                 let picked = if matches!(action, "fullscreen" | "editFullscreen") {
                     unsafe { grab_screen(bounds) }
                 } else {
-                    match run_overlay(OverlayMode::Region, bounds, None) {
+                    match run_overlay(OverlayMode::Region, bounds, None, lang.clone()) {
                         OverlayResult::Region(region) => region.map(|(_, image)| image),
                         _ => None,
                     }
@@ -2163,7 +2180,7 @@ impl CaptureService {
             }
             "scroll" => {
                 // 框选区域后进入交互式滚动采集：用户自己滚动页面，自动识别新画面并实时拼接
-                let rect = match run_overlay(OverlayMode::Region, bounds, None) {
+                let rect = match run_overlay(OverlayMode::Region, bounds, None, lang.clone()) {
                     OverlayResult::Region(region) => region.map(|(rect, _)| rect),
                     _ => None,
                 };
@@ -2171,7 +2188,7 @@ impl CaptureService {
                     return self.result(action, instance_id, false, "已取消滚动截屏", json!({}));
                 };
                 let _ = (auto_scroll, overlap);
-                let session = run_capture_session(SessionKind::Scroll, rect, bounds, max_frames, 120_000);
+                let session = run_capture_session(SessionKind::Scroll, rect, bounds, max_frames, 120_000, lang.clone());
                 let Some(SessionOutput::Scroll(strips)) = session else {
                     return self.result(action, instance_id, false, "已取消滚动截屏", json!({}));
                 };
@@ -2211,14 +2228,14 @@ impl CaptureService {
                 }
             }
             "record" | "systemRecording" => {
-                let rect = match run_overlay(OverlayMode::Region, bounds, None) {
+                let rect = match run_overlay(OverlayMode::Region, bounds, None, lang.clone()) {
                     OverlayResult::Region(region) => region.map(|(rect, _)| rect),
                     _ => None,
                 };
                 let Some(rect) = rect else {
                     return self.result(action, instance_id, false, "已取消录屏", json!({}));
                 };
-                let session = run_capture_session(SessionKind::Record, rect, bounds, 150, 32_000);
+                let session = run_capture_session(SessionKind::Record, rect, bounds, 150, 32_000, lang.clone());
                 let Some(SessionOutput::Record(frames)) = session else {
                     return self.result(action, instance_id, false, "已取消录屏", json!({}));
                 };
@@ -2250,7 +2267,7 @@ impl CaptureService {
                 }))
             }
             "color" => {
-                match run_overlay(OverlayMode::Color, bounds, None) {
+                match run_overlay(OverlayMode::Color, bounds, None, lang.clone()) {
                     OverlayResult::Color(Some((r, g, b))) => {
                         let hex = format!("#{:02X}{:02X}{:02X}", r, g, b);
                         let _ = self.storage.write_scoped_cache(
@@ -2447,9 +2464,14 @@ impl CaptureService {
     fn open_editor(&self, name: &str) -> Result<(), String> {
         let label = format!("capture_editor_{}", SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?.as_nanos());
-        let url = format!("capture-editor.html?image={}", urlencoding::encode(name));
+        let lang = self.language.read().clone();
+        let url = format!(
+            "capture-editor.html?image={}&lang={}",
+            urlencoding::encode(name),
+            urlencoding::encode(&lang)
+        );
         let win = WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App(url.into()))
-            .title("MinusOne 截图标注")
+            .title(crate::i18n::capture_editor_title(&lang))
             .data_directory(self.storage.data_directory().join("WebView2"))
             .additional_browser_args(crate::WEBVIEW_BROWSER_ARGS)
             .browser_extensions_enabled(false)
@@ -2492,9 +2514,10 @@ impl CaptureService {
                 }
             }
             "save" => {
+                let lang = self.language.read().clone();
                 let Some(path) = rfd::FileDialog::new()
                     .set_parent(window)
-                    .set_file_name("截图.png")
+                    .set_file_name(crate::i18n::default_screenshot_filename(&lang))
                     .add_filter("PNG", &["png"])
                     .save_file() else {
                         return Ok(false);
@@ -2538,13 +2561,19 @@ impl CaptureService {
         let h = img_h + PIN_BAR_H_DIP;
         let mut pos = POINT::default();
         unsafe { let _ = GetCursorPos(&mut pos); }
-        let query = format!("?image={}&label={}", urlencoding::encode(name), urlencoding::encode(&label));
+        let lang = self.language.read().clone();
+        let query = format!(
+            "?image={}&label={}&lang={}",
+            urlencoding::encode(name),
+            urlencoding::encode(&label),
+            urlencoding::encode(&lang)
+        );
         let win = WebviewWindowBuilder::new(
             &self.app,
             &label,
             WebviewUrl::App(format!("pin.html{query}").into()),
         )
-        .title("MinusOne 截图固定")
+        .title(crate::i18n::capture_pin_title(&lang))
         .data_directory(self.storage.data_directory().join("WebView2"))
         .additional_browser_args(crate::WEBVIEW_BROWSER_ARGS)
         .browser_extensions_enabled(false)

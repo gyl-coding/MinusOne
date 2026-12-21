@@ -1,0 +1,14 @@
+{
+  "id": "plugin.express",
+  "name": "快递追踪",
+  "description": "主流快递单号自动识别、多包裹物流状态时间轴管理与一键直达官方查询",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:03+08:00",
+  "webEntry": "widget.js"
+}

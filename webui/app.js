@@ -1,4 +1,16 @@
 import {
+  getLanguage,
+  setLanguage,
+  onLanguageChange,
+  t,
+  getPluginLocalizedMeta,
+  installDomTranslator,
+  translateDom,
+  populateLanguageSelect,
+  getOriginalAttr,
+  setTranslatableAttr
+} from "./i18n.js";
+import {
   NTF_CATEGORY_LABELS,
   NTF_CATEGORY_ICONS,
   normalizeNotificationCategory,
@@ -47,6 +59,7 @@ const state = {
   settings: {
     columns: 2,
     theme: "System",
+    language: "zh-CN",
     desktopAlwaysVisible: true,
     rightEdgeFloatEnabled: true,
     transparentBackground: true,
@@ -54,11 +67,11 @@ const state = {
     autoHideDelayMs: 400,
     metricsRefreshIntervalSec: 2,
     bottomBarMode: "always",
-    editTriggerMode: "button",
-    widgetResizeMode: "toggle",
+    editTriggerMode: "longPress",
+    widgetResizeMode: "drag",
     widgetStackingEnabled: false,
     settingsSectionMode: "always",
-    settingsOpenMode: "panel",
+    settingsOpenMode: "window",
     gameModeEnabled: true,
     widgetTransparent: true,
     widgetTransparency: 10,
@@ -68,7 +81,7 @@ const state = {
     updateCheckIntervalHours: 1,
     autoUpdateEnabled: true,
     notificationsEnabled: true,
-    takeoverSystemNotifications: false,
+    takeoverSystemNotifications: true,
     notificationPosition: "TopRight",
     notificationDurationSeconds: 5,
     notificationMaxStackGroups: 2,
@@ -238,6 +251,7 @@ function clearSlideTimers() {
 }
 
 function runSlideIn() {
+  resetPanelScrollIntent();
   const seq = ++slideAnimSeq;
   clearSlideTimers();
   state.visible = true;
@@ -263,6 +277,7 @@ function runSlideIn() {
 }
 
 function runSlideOut() {
+  resetPanelScrollIntent();
   const seq = ++slideAnimSeq;
   clearSlideTimers();
   state.visible = false;
@@ -381,6 +396,7 @@ function handleHostMessage(msg) {
       break;
 
     case "prepareElevateSlideIn": {
+      resetPanelScrollIntent();
       const seq = ++slideAnimSeq;
       const elevateSeq = msg.seq;
       clearSlideTimers();
@@ -505,6 +521,7 @@ function handleHostMessage(msg) {
       break;
 
     case "visibility":
+      if (state.visible !== !!msg.visible) resetPanelScrollIntent();
       state.visible = !!msg.visible;
       document.body.classList.toggle("paused", !state.visible);
       if (!state.visible) {
@@ -520,7 +537,7 @@ function handleHostMessage(msg) {
       break;
 
     case "openSettings":
-      if (!msg.forcePanel && String(state.settings.settingsOpenMode || "panel").toLowerCase() === "window") {
+      if (!msg.forcePanel && String(state.settings.settingsOpenMode || "window").toLowerCase() === "window") {
         setEditing(false);
         setLicenseOpen(false);
         setSettingsOpen(false);
@@ -984,6 +1001,18 @@ function cancelSnapAnimation() {
     clearTimeout(scrollSettleSnapTimer);
     scrollSettleSnapTimer = null;
   }
+}
+
+// 窗口隐藏期间计时器和动画帧可能挂起，重新显示时保留当前位置。
+function resetPanelScrollIntent() {
+  cancelSnapAnimation();
+  needsUserScrollSnap = false;
+  isPanelPointerDown = false;
+  lastClampedSnapTarget = -1;
+  programmaticScrollGuardUntil = 0;
+  clearTimeout(scrollIdleTimer);
+  scrollIdleTimer = null;
+  panel.classList.remove("is-scrolling");
 }
 
 function scheduleSettledRowSnap(delayMs = 360) {
@@ -2316,7 +2345,7 @@ function isWidgetStackingEnabled() {
 }
 
 function getWidgetResizeMode() {
-  return String(state.settings.widgetResizeMode || "toggle").toLowerCase() === "drag" ? "drag" : "toggle";
+  return String(state.settings.widgetResizeMode || "drag").toLowerCase() === "toggle" ? "toggle" : "drag";
 }
 
 function normalizeWidgetStacks(widgets) {
@@ -2631,8 +2660,9 @@ const editCaptions = new Map();
 function resolvePluginMetaForInstance(inst) {
   const tid = normalizeWidgetTypeId(inst?.typeId);
   const p = state.plugins.find(x => normalizeWidgetTypeId(x.id) === tid);
+  const loc = getPluginLocalizedMeta(tid, p?.name || tid || "", p?.description || "");
   return {
-    name: String(p?.name || tid || "").trim(),
+    name: String(loc.name || "").trim(),
     author: String(p?.author || "").trim(),
     homepage: String(p?.homepage || "").trim(),
     avatar: String(p?.avatar || "").trim()
@@ -3338,6 +3368,8 @@ async function mountPluginWidget(inst, pluginDesc) {
     const hostCtx = {
       instance: inst,
       isEditing: () => state.editing,
+      getLanguage: () => getLanguage(),
+      t: text => t(text),
       getTelemetry: () => state.telemetry,
       getBluetoothBatteries: () => state.bluetoothBatteries,
       getPhotos: () => state.photos,
@@ -3443,6 +3475,7 @@ async function mountPluginWidget(inst, pluginDesc) {
       ctrl.onClipboardCopied = handle.onClipboardCopied;
       ctrl.onFileDropUpdated = handle.onFileDropUpdated;
       ctrl.onConfigUpdated = handle.onConfigUpdated;
+      ctrl.onLanguageChanged = handle.onLanguageChanged;
       ctrl.tickClock = handle.tickClock;
       ctrl.unmount = handle.unmount;
       ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
@@ -3535,7 +3568,15 @@ const FALLBACK_PLUGIN_DEV_TS = {
   "plugin.filedrop":    1796900000000,
   "plugin.capture":     1797390000000,
   "plugin.calculator":  1797390300000,
-  "plugin.colorpicker": 1797390600000
+  "plugin.colorpicker": 1797390600000,
+  "plugin.finance":     1797663601000,
+  "plugin.countdown":   1797663602000,
+  "plugin.express":     1797663603000,
+  "plugin.dailyfeed":   1797663604000,
+  "plugin.dailyquote":  1797663605000,
+  "plugin.quicktools":  1797663606000,
+  "plugin.galleryfeed": 1797663607000,
+  "plugin.horoscope":   1797663608000
 };
 
 let libPreviewUnmounts = [];
@@ -3613,6 +3654,8 @@ async function mountPreviewPluginCard(stageEl, inst, pluginDesc, scale, gen) {
     const previewCtx = {
       instance: inst,
       isEditing: () => false,
+      getLanguage: () => getLanguage(),
+      t: text => t(text),
       getTelemetry: () => state.telemetry,
       getBluetoothBatteries: () => state.bluetoothBatteries,
       getPhotos: () => state.photos,
@@ -3886,18 +3929,21 @@ function renderLibrary() {
   const pluginMap = new Map(state.plugins.map(p => [p.id, p]));
 
   const allDefs = state.plugins
-    .map((p, idx) => ({
-      typeId: p.id,
-      name: p.name,
-      desc: p.description,
-      author: String(p.author || "").trim(),
-      homepage: String(p.homepage || "").trim(),
-      avatar: String(p.avatar || "").trim(),
-      defaultSize: p.defaultSize || "Small",
-      createdUnixMs: p.createdUnixMs || FALLBACK_PLUGIN_DEV_TS[p.id] || (1800000000000 + idx),
-      isPlugin: true,
-      isProOnly: !!p.isProOnly
-    }))
+    .map((p, idx) => {
+      const loc = getPluginLocalizedMeta(p.id, p.name, p.description);
+      return {
+        typeId: p.id,
+        name: loc.name,
+        desc: loc.description,
+        author: String(p.author || "").trim(),
+        homepage: String(p.homepage || "").trim(),
+        avatar: String(p.avatar || "").trim(),
+        defaultSize: p.defaultSize || "Small",
+        createdUnixMs: p.createdUnixMs || FALLBACK_PLUGIN_DEV_TS[p.id] || (1800000000000 + idx),
+        isPlugin: true,
+        isProOnly: !!p.isProOnly
+      };
+    })
     .filter(def => !activeTypeIds.has(def.typeId))
     .sort((a, b) => a.createdUnixMs - b.createdUnixMs);
 
@@ -4461,7 +4507,7 @@ function syncBottomBarControls() {
 }
 
 function isLongPressEditMode() {
-  return String(state.settings.editTriggerMode || "button").toLowerCase() === "longpress";
+  return String(state.settings.editTriggerMode || "longPress").toLowerCase() !== "button";
 }
 
 function syncEditTriggerControls() {
@@ -4607,10 +4653,9 @@ function applyWidgetTransparency(rawPct) {
 function syncColumnSlider() {
   const rngCols = document.getElementById("rngCols");
   const lblVal = document.getElementById("lblColsVal");
-  const marksEl = document.getElementById("colsMarks");
   const isPro = !!state.license?.isPro;
   const maxScreen = Math.max(4, getScreenMaxCols());
-  const curCols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings.columns) || 3));
+  const curCols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings.columns) || 2));
 
   if (lblVal) lblVal.textContent = `${curCols} 列`;
 
@@ -4624,26 +4669,6 @@ function syncColumnSlider() {
     rngCols.style.setProperty("--pct", `${pct.toFixed(1)}%`);
     rngCols.style.setProperty("--free-pct", `${freePct.toFixed(1)}%`);
     rngCols.classList.toggle("has-lock", !isPro && maxScreen > FREE_MAX_COLS);
-  }
-
-  if (marksEl) {
-    marksEl.innerHTML = "";
-    for (let c = MIN_COLS; c <= maxScreen; c++) {
-      const sp = document.createElement("span");
-      sp.dataset.cols = String(c);
-      const isProCol = c > FREE_MAX_COLS;
-      const locked = !isPro && isProCol;
-      sp.innerHTML = `<em>${c}</em>`;
-      if (c === curCols) sp.classList.add("on");
-      if (isProCol) sp.classList.add("is-pro-col");
-      if (locked) {
-        sp.classList.add("locked");
-        sp.title = `${c} 列需开通 Pro 专业版`;
-      } else {
-        sp.title = isProCol ? `切换为 ${c} 列（Pro）` : `切换为 ${c} 列`;
-      }
-      marksEl.appendChild(sp);
-    }
   }
 }
 
@@ -4729,6 +4754,17 @@ function syncUpdateControls() {
 }
 
 function syncAppearanceAndControls() {
+  const prevLang = getLanguage();
+  const nextLang = setLanguage(state.settings.language || "zh-CN");
+  const selLang = document.getElementById("selLanguage");
+  if (selLang) populateLanguageSelect(selLang, nextLang);
+  if (prevLang !== nextLang) {
+    eachCtrl(ctrl => ctrl.onLanguageChanged?.(nextLang));
+    if (typeof ntfGroups !== "undefined" && ntfGroups?.size) {
+      ntfGroups.forEach(g => renderNotificationGroupDom(g, !!g.expanded));
+    }
+  }
+
   document.body.dataset.theme = state.effectiveTheme;
   document.body.dataset.transparent = state.settings.transparentBackground ? "1" : "0";
   const wtPct = resolveWidgetTransparencyPct();
@@ -4778,6 +4814,7 @@ function syncAppearanceAndControls() {
   }
   syncUpdateControls();
   syncLicenseCards();
+  translateDom(document.body);
 }
 
 /* Pro 卡片：同一份模板挂到「设置页底部」与「未激活弹层」两处，共用一套状态刷新 */
@@ -4841,10 +4878,10 @@ function syncResizeTip(cols, hitFreeCap = false, dragging = false) {
   const isPro = !!state.license?.isPro;
   if (hitFreeCap) {
     resizeTip.innerHTML = `<span>${cols} 列 · 开通可扩展更多列</span><i class="pro-tag">PRO</i>`;
-  } else if (cols > FREE_MAX_COLS) {
+  } else if (!isPro && cols > FREE_MAX_COLS) {
     resizeTip.innerHTML = `<span>${cols} 列</span><i class="pro-tag">PRO</i>`;
   } else if (!isPro && !dragging) {
-    resizeTip.innerHTML = `<span>${cols} 列 · 拖动调列（4+列</span><i class="pro-tag">PRO</i><span>）</span>`;
+    resizeTip.textContent = `${cols} 列 · 拖动调列（4+列 PRO）`;
   } else {
     resizeTip.textContent = `${cols} 列`;
   }
@@ -4886,7 +4923,7 @@ window.addEventListener("pointerup", () => {
 });
 
 function syncSettingsOpenModeControls() {
-  const mode = String(state.settings.settingsOpenMode || "panel").toLowerCase() === "window" ? "window" : "panel";
+  const mode = String(state.settings.settingsOpenMode || "window").toLowerCase() === "panel" ? "panel" : "window";
   document.querySelectorAll("#segSettingsOpenMode button").forEach(b => {
     b.classList.toggle("on", b.dataset.openMode === mode);
   });
@@ -4896,7 +4933,7 @@ function syncSettingsOpenModeControls() {
 document.getElementById("btnEdit").addEventListener("click", () => setEditing(true));
 document.getElementById("btnDone").addEventListener("click", () => setEditing(false));
 document.getElementById("btnSettings").addEventListener("click", () => {
-  if (String(state.settings.settingsOpenMode || "panel").toLowerCase() === "window") {
+  if (String(state.settings.settingsOpenMode || "window").toLowerCase() !== "panel") {
     setEditing(false);
     setLicenseOpen(false);
     setSettingsOpen(false);
@@ -4969,9 +5006,6 @@ function previewColumnSlider(cols) {
     const pct = ((clamped - MIN_COLS) / span) * 100;
     rngCols.style.setProperty("--pct", `${pct.toFixed(1)}%`);
   }
-  document.querySelectorAll("#colsMarks span[data-cols]").forEach(sp => {
-    sp.classList.toggle("on", Number(sp.dataset.cols) === clamped);
-  });
 }
 
 function trySelectColumns(cols) {
@@ -4996,12 +5030,6 @@ document.getElementById("rngCols")?.addEventListener("input", e => {
 
 document.getElementById("rngCols")?.addEventListener("change", e => {
   trySelectColumns(Number(e.currentTarget.value));
-});
-
-document.getElementById("colsMarks")?.addEventListener("click", e => {
-  const sp = e.target.closest("span[data-cols]");
-  if (!sp) return;
-  trySelectColumns(Number(sp.dataset.cols));
 });
 
 document.getElementById("segBottomBar")?.addEventListener("click", e => {
@@ -5402,10 +5430,10 @@ document.getElementById("btnTestNotify")?.addEventListener("click", e => {
   testNtfPreviewIdx++;
   postHost({
     type: "notify",
-    title: sample.title,
-    body: sample.body,
+    title: t(sample.title),
+    body: t(sample.body),
     category: sample.cat,
-    categoryLabel: sample.catLabel,
+    categoryLabel: t(sample.catLabel),
     preview: true
   });
 });
@@ -5516,8 +5544,8 @@ document.addEventListener("visibilitychange", () => {
     while (cur && cur !== document.body) {
       if (cur.nodeType === 1) {
         if (cur.hasAttribute("title")) {
-          const val = cur.getAttribute("title");
-          if (val) cur.dataset.m1Tip = val;
+          const origVal = getOriginalAttr(cur, "title");
+          setTranslatableAttr(cur, "data-m1-tip", origVal);
           cur.removeAttribute("title");
         }
         if (cur.dataset && cur.dataset.m1Tip) return cur;
@@ -5558,7 +5586,8 @@ document.addEventListener("visibilitychange", () => {
 
     showTimer = setTimeout(() => {
       if (activeTarget !== host || !host.isConnected) return;
-      tipEl.textContent = host.dataset.m1Tip || "";
+      const origTip = getOriginalAttr(host, "data-m1-tip") || host.dataset.m1Tip || "";
+      tipEl.textContent = t(origTip);
       if (!tipEl.textContent) return;
       tipEl.classList.add("show");
       positionTip(host);
@@ -5573,6 +5602,18 @@ document.addEventListener("visibilitychange", () => {
   document.addEventListener("pointerdown", hideTip, true);
   window.addEventListener("blur", hideTip);
   window.addEventListener("scroll", hideTip, true);
+  onLanguageChange(() => {
+    if (activeTarget && activeTarget.isConnected && tipEl.classList.contains("show")) {
+      const origTip = getOriginalAttr(activeTarget, "data-m1-tip") || activeTarget.dataset.m1Tip || "";
+      const nextText = t(origTip);
+      if (nextText) {
+        tipEl.textContent = nextText;
+        positionTip(activeTarget);
+        return;
+      }
+    }
+    hideTip();
+  });
 })();
 
 document.addEventListener("click", e => {
@@ -5591,6 +5632,26 @@ document.addEventListener("cancel", e => {
   }
 }, true);
 
-// Notify C# host that WebUI is ready
+const selLanguageEl = document.getElementById("selLanguage");
+if (selLanguageEl) {
+  populateLanguageSelect(selLanguageEl, state.settings.language || "zh-CN");
+  selLanguageEl.addEventListener("change", () => {
+    const next = setLanguage(selLanguageEl.value);
+    state.settings.language = next;
+    syncAppearanceAndControls();
+    eachCtrl(ctrl => ctrl.onLanguageChanged?.(next));
+    if (typeof ntfGroups !== "undefined" && ntfGroups?.size) {
+      ntfGroups.forEach(g => renderNotificationGroupDom(g, !!g.expanded));
+    }
+    if (state.editing) {
+      renderLibrary();
+      layout();
+    }
+    postHost({ type: "setLanguage", language: next });
+  });
+}
+installDomTranslator(document.body);
+
+// Notify host that WebUI is ready
 mountLicenseCards();
 postHost({ type: "ready" });

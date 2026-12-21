@@ -1,0 +1,14 @@
+{
+  "id": "plugin.dailyfeed",
+  "name": "今日热榜",
+  "description": "微博/知乎/B站/IT之家实时热榜、每日60秒简报与历史上的今天，支持缓存与一键直达阅读",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Large",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:04+08:00",
+  "webEntry": "widget.js"
+}

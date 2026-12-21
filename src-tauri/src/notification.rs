@@ -328,6 +328,7 @@ impl NotificationService {
         json!({
             "type": "syncOverlayNotifications",
             "theme": theme.as_lower_str(),
+            "language": settings.language,
             "columns": settings.columns,
             "overApp": over_app,
             "bottomRight": settings.notification_position.eq_ignore_ascii_case("BottomRight"),

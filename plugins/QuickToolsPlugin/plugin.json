@@ -1,0 +1,14 @@
+{
+  "id": "plugin.quicktools",
+  "name": "极客工具",
+  "description": "离线强密码生成、纯前端零依赖 SVG 二维码、简繁/编码/中英翻译与公网 IP 短链速查",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Large",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:06+08:00",
+  "webEntry": "widget.js"
+}

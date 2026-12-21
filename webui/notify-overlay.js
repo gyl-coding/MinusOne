@@ -1,3 +1,4 @@
+import { installDomTranslator, setLanguage, t, translateDom } from "./i18n.js";
 import {
   escapeNtfHtml,
   normalizeNotificationCategory,
@@ -239,10 +240,11 @@ function syncOverlayState(msg) {
 
     let expandHtml = "";
     if (grp.items.length > 1) {
+      const grpHeading = t(`${grp.label}（${grp.items.length}）`);
       const barHtml = `<div class="ntf-grp-bar">
-        <span class="ntf-grp-name">${escapeNtfHtml(grp.label)}（${grp.items.length}）</span>
+        <span class="ntf-grp-name">${escapeNtfHtml(grpHeading)}</span>
         <div class="ntf-grp-acts">
-          <button type="button" class="ntf-grp-btn" data-grp-act="collapse">收起</button>
+          <button type="button" class="ntf-grp-btn" data-grp-act="collapse">${escapeNtfHtml(t("收起"))}</button>
         </div>
       </div>`;
       const cardsHtml = grp.items.map(it => renderExpandedItemCardHtml(grp, it, showDetails)).join("");
@@ -318,6 +320,7 @@ function syncOverlayState(msg) {
     vp.scrollTop = 0;
   }
 
+  translateDom(vp);
   reportMeasuredHeight();
 }
 
@@ -334,8 +337,10 @@ function dismissGroupWithAnim(el, grp, openApp) {
 window.__M1_NOTIFY_DISPATCH__ = msg => {
   if (!msg || !msg.type) return;
   if (msg.type === "syncOverlayNotifications") {
+    if (msg.language) setLanguage(msg.language);
     syncOverlayState(msg);
   }
 };
 
+installDomTranslator(document.body);
 postHost({ type: "notifyOverlayReady" });

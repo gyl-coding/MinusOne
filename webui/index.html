@@ -64,6 +64,10 @@
       </header>
 
       <div class="sheet-body" id="sheetBody">
+        <div class="sheet-mode-bar" id="rowLanguage">
+          <span class="sheet-mode-lbl">显示语言</span>
+          <select class="sheet-lang-sel" id="selLanguage" data-no-i18n="1" aria-label="显示语言"></select>
+        </div>
         <div class="sheet-mode-bar" id="rowSettingsOpenMode">
           <span class="sheet-mode-lbl">设置窗口</span>
           <div class="seg seg-compact" id="segSettingsOpenMode">
@@ -144,11 +148,10 @@
                   <i class="pro-tag" title="4 列及以上多列扩展为 Pro 专业版功能">PRO</i>
                   <span class="col-pro-hint" id="colProHint"></span>
                 </span>
-                <b id="lblColsVal">3 列</b>
+                <b id="lblColsVal">2 列</b>
               </div>
               <div class="rng-wrap">
-                <input type="range" class="rng" id="rngCols" min="2" max="8" step="1" value="3" />
-                <div class="rng-marks" id="colsMarks"></div>
+                <input type="range" class="rng" id="rngCols" min="2" max="8" step="1" value="2" />
               </div>
             </div>
             <div class="sw-row" id="rowWidgetStacking" data-pro-bool="widgetStackingEnabled">

@@ -1,4 +1,5 @@
 pub mod edge_trigger;
+pub mod i18n;
 pub mod licensing;
 pub mod log;
 pub mod models;
@@ -21,8 +22,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use tauri::http::{header, Response, StatusCode};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
@@ -260,13 +261,51 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
     }
 }
 
+struct TrayMenuHandles {
+    toggle: MenuItem<tauri::Wry>,
+    edit: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    log: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+pub(crate) fn apply_host_language(app: &tauri::AppHandle, lang: &str) {
+    let t = crate::i18n::tray_texts(lang);
+    if let Some(handles) = app.try_state::<TrayMenuHandles>() {
+        let _ = handles.toggle.set_text(t.toggle);
+        let _ = handles.edit.set_text(t.edit);
+        let _ = handles.settings.set_text(t.settings);
+        let _ = handles.log.set_text(t.log);
+        let _ = handles.quit.set_text(t.quit);
+    }
+    if let Some(tray) = app.try_state::<TrayIcon<tauri::Wry>>() {
+        let _ = tray.set_tooltip(Some(t.tooltip));
+    }
+    if let Some(win) = app.get_webview_window("settings_window") {
+        let _ = win.set_title(crate::i18n::settings_window_title(lang));
+    }
+    let norm = crate::i18n::normalize_language(lang);
+    let sync_js = format!("window.__M1_SET_LANG__&&window.__M1_SET_LANG__({norm:?});");
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("capture_editor_") {
+            let _ = win.set_title(crate::i18n::capture_editor_title(norm));
+            let _ = win.eval(&sync_js);
+        } else if label.starts_with("pin_") {
+            let _ = win.set_title(crate::i18n::capture_pin_title(norm));
+            let _ = win.eval(&sync_js);
+        }
+    }
+}
+
 fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<()> {
-    let item_toggle = MenuItemBuilder::with_id("toggle", "打开 / 收起侧边栏").build(app)?;
-    let item_edit = MenuItemBuilder::with_id("edit", "进入 / 退出编辑模式").build(app)?;
-    let item_settings = MenuItemBuilder::with_id("settings", "设置与 Pro 激活").build(app)?;
+    let lang = core.current_language();
+    let t = crate::i18n::tray_texts(&lang);
+    let item_toggle = MenuItemBuilder::with_id("toggle", t.toggle).build(app)?;
+    let item_edit = MenuItemBuilder::with_id("edit", t.edit).build(app)?;
+    let item_settings = MenuItemBuilder::with_id("settings", t.settings).build(app)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let item_log = MenuItemBuilder::with_id("log", "打开日志文件").build(app)?;
-    let item_quit = MenuItemBuilder::with_id("quit", "退出 MinusOne").build(app)?;
+    let item_log = MenuItemBuilder::with_id("log", t.log).build(app)?;
+    let item_quit = MenuItemBuilder::with_id("quit", t.quit).build(app)?;
 
     let menu = MenuBuilder::new(app)
         .items(&[
@@ -283,7 +322,7 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
     let c_click = core;
 
     let mut tray_builder = TrayIconBuilder::new()
-        .tooltip("MinusOne 灵动负一屏")
+        .tooltip(t.tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| {
@@ -321,6 +360,13 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
     }
 
     let tray = tray_builder.build(app)?;
+    app.manage(TrayMenuHandles {
+        toggle: item_toggle,
+        edit: item_edit,
+        settings: item_settings,
+        log: item_log,
+        quit: item_quit,
+    });
     app.manage(tray);
     Ok(())
 }

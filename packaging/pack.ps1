@@ -208,8 +208,9 @@ if (Test-Path $uninstallSrc) {
 if (-not $NoZip) {
     Write-Step "生成分发包与独立一键安装程序 (.exe)"
     $zip = Join-Path $dist ("MinusOne-v{0}-{1}.zip" -f $version, $Runtime)
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [IO.Compression.ZipArchive]::new([IO.File]::Create($zip), [IO.Compression.ZipArchiveMode]::Create)
+    $archive = [System.IO.Compression.ZipArchive]::new([System.IO.File]::Create($zip), [System.IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($file in $payload) {
             $entry = $file.Substring($appOut.Length + 1).Replace('\', '/')

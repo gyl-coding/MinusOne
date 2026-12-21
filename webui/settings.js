@@ -1,3 +1,11 @@
+import {
+  installDomTranslator,
+  populateLanguageSelect,
+  setLanguage,
+  t,
+  translateDom,
+} from "./i18n.js";
+
 const MIN_COLS = 2;
 const FREE_MAX_COLS = 3;
 
@@ -5,6 +13,7 @@ const state = {
   settings: {
     columns: 2,
     theme: "System",
+    language: "zh-CN",
     desktopAlwaysVisible: true,
     rightEdgeFloatEnabled: true,
     transparentBackground: true,
@@ -12,8 +21,8 @@ const state = {
     autoHideDelayMs: 400,
     metricsRefreshIntervalSec: 2,
     bottomBarMode: "always",
-    editTriggerMode: "button",
-    widgetResizeMode: "toggle",
+    editTriggerMode: "longPress",
+    widgetResizeMode: "drag",
     widgetStackingEnabled: false,
     settingsSectionMode: "always",
     settingsOpenMode: "window",
@@ -23,7 +32,7 @@ const state = {
     updateCheckIntervalHours: 1,
     autoUpdateEnabled: true,
     notificationsEnabled: true,
-    takeoverSystemNotifications: false,
+    takeoverSystemNotifications: true,
     notificationPosition: "TopRight",
     notificationDurationSeconds: 5,
     notificationMaxStackGroups: 2,
@@ -79,7 +88,7 @@ const proHintTimers = new Map();
 function showProHint(id, text) {
   const el = document.getElementById(id);
   if (!el) return;
-  el.innerHTML = `${text} <a data-goto-license="1">去激活 →</a>`;
+  el.innerHTML = `${t(text)} <a data-goto-license="1">${t("去激活 →")}</a>`;
   el.classList.add("show");
   el.querySelector("a[data-goto-license]")?.addEventListener("click", e => {
     e.stopPropagation();
@@ -180,6 +189,7 @@ function syncUpdateUI() {
     actBtn.dataset.mode = "check";
     actBtn.classList.remove("is-hidden", "primary");
   }
+  translateDom(document.body);
 }
 
 function syncLicenseUI() {
@@ -195,7 +205,7 @@ function syncLicenseUI() {
     if (!el) return;
     el.textContent = isPro ? "已激活" : "未激活";
     el.classList.toggle("pro", isPro);
-    if (badgeTitle) el.title = badgeTitle;
+    el.title = isPro ? (badgeTitle || "已激活 Pro 专业版") : "尚未激活 Pro 专业版";
   });
 
   const desc = document.getElementById("licDesc");
@@ -211,6 +221,7 @@ function syncLicenseUI() {
     msgEl.textContent = state.licenseMessage?.text || "";
     msgEl.classList.toggle("err", state.licenseMessage ? !state.licenseMessage.ok : false);
   }
+  translateDom(document.body);
 }
 
 function syncSysNotifySub() {
@@ -234,6 +245,10 @@ function syncAll() {
   syncLicenseUI();
 
   // 常规
+  const lang = setLanguage(s.language || "zh-CN");
+  document.title = t("MinusOne 设置");
+  const selLang = document.getElementById("selLanguage");
+  if (selLang) populateLanguageSelect(selLang, lang);
   setSwitch("swStartup", "lblStartup", state.startupEnabled);
   setSwitch("swAutoUpdate", "lblAutoUpdate", s.autoUpdateEnabled !== false);
   const openMode = String(s.settingsOpenMode || "window").toLowerCase() === "window" ? "window" : "panel";
@@ -299,23 +314,14 @@ function syncAll() {
     if (Number(rngCols.value) !== cols) rngCols.value = String(cols);
     setRangeFill(rngCols, ((cols - MIN_COLS) / Math.max(1, maxScreen - MIN_COLS)) * 100);
   }
-  const colsMarks = document.getElementById("colsMarks");
-  if (colsMarks) {
-    const html = [];
-    for (let c = MIN_COLS; c <= maxScreen; c++) {
-      const locked = !isPro && c > FREE_MAX_COLS;
-      html.push(`<button type="button" data-cols="${c}" class="${c === cols ? "on" : ""}${locked ? " locked" : ""}">${c} 列${locked ? " · PRO" : ""}</button>`);
-    }
-    colsMarks.innerHTML = html.join("");
-  }
 
   setSwitch("swWidgetStacking", "lblWidgetStacking", isPro && !!s.widgetStackingEnabled);
 
-  const editMode = String(s.editTriggerMode || "button").toLowerCase() === "longpress" ? "longPress" : "button";
+  const editMode = String(s.editTriggerMode || "longPress").toLowerCase() === "button" ? "button" : "longPress";
   document.querySelectorAll("#segEditTrigger button").forEach(b => {
     b.classList.toggle("on", b.dataset.editMode === editMode);
   });
-  const resizeMode = String(s.widgetResizeMode || "toggle").toLowerCase() === "drag" ? "drag" : "toggle";
+  const resizeMode = String(s.widgetResizeMode || "drag").toLowerCase() === "toggle" ? "toggle" : "drag";
   document.querySelectorAll("#segResizeMode button").forEach(b => {
     b.classList.toggle("on", b.dataset.resizeMode === resizeMode);
   });
@@ -371,6 +377,7 @@ function syncAll() {
   // 数据与关于
   const dirEl = document.getElementById("lblPluginsDir");
   if (dirEl && state.pluginsDirectory) dirEl.textContent = state.pluginsDirectory;
+  translateDom(document.body);
 }
 
 /* ==================== 事件绑定 ==================== */
@@ -492,10 +499,6 @@ function selectColumns(cols) {
   postHost({ type: "setColumns", cols: clamped });
 }
 document.getElementById("rngCols")?.addEventListener("input", e => selectColumns(Number(e.currentTarget.value)));
-document.getElementById("colsMarks")?.addEventListener("click", e => {
-  const btn = e.target.closest("button[data-cols]");
-  if (btn) selectColumns(Number(btn.dataset.cols));
-});
 
 document.getElementById("rowWidgetStacking")?.addEventListener("click", () => {
   if (!state.license?.isPro) {
@@ -606,9 +609,9 @@ document.getElementById("btnTestNotify")?.addEventListener("click", () => {
   postHost({
     type: "notify",
     category: sample.cat,
-    categoryLabel: sample.catLabel,
-    title: sample.title,
-    body: sample.body,
+    categoryLabel: t(sample.catLabel),
+    title: t(sample.title),
+    body: t(sample.body),
     preview: true
   });
 });
@@ -713,6 +716,19 @@ window.__M1_SETTINGS_DISPATCH__ = msg => {
       break;
   }
 };
+
+const selLanguageEl = document.getElementById("selLanguage");
+if (selLanguageEl) {
+  populateLanguageSelect(selLanguageEl, state.settings.language);
+  selLanguageEl.addEventListener("change", () => {
+    const next = setLanguage(selLanguageEl.value);
+    state.settings.language = next;
+    document.title = t("MinusOne 设置");
+    syncAll();
+    postHost({ type: "setLanguage", language: next });
+  });
+}
+installDomTranslator(document.body);
 
 const initTab = new URLSearchParams(location.search).get("tab");
 if (initTab) switchTab(initTab);

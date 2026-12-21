@@ -1,3 +1,18 @@
+import { installDomTranslator, setLanguage, t } from "./i18n.js";
+
+const initLang = new URLSearchParams(location.search).get("lang");
+if (initLang) setLanguage(initLang);
+document.title = t("MinusOne 截图标注");
+window.__M1_SET_LANG__ = lang => {
+  setLanguage(lang);
+  document.title = t("MinusOne 截图标注");
+};
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", () => installDomTranslator(document.body), { once: true });
+} else {
+  installDomTranslator(document.body);
+}
+
 const canvas = document.querySelector("canvas");
 const context = canvas.getContext("2d", { willReadFrequently: true });
 const status = document.querySelector("#status");

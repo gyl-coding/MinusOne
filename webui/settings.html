@@ -117,6 +117,19 @@
         </header>
 
         <div class="st-group">
+          <div class="st-group-title">语言</div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">显示语言</div>
+              <div class="st-card-sub">切换界面、托盘菜单与所有内置小组件的显示语言（默认简体中文）</div>
+            </div>
+            <div class="st-card-ctl">
+              <select class="st-select" id="selLanguage" data-no-i18n="1" aria-label="显示语言"></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="st-group">
           <div class="st-group-title">开机启动</div>
           <div class="st-card st-clickable" id="rowStartup">
             <div class="st-card-info">
@@ -283,22 +296,19 @@
 
         <div class="st-group">
           <div class="st-group-title">网格与叠放</div>
-          <div class="st-card st-card-col" id="rowCols">
-            <div class="st-card-row">
-              <div class="st-card-info">
-                <div class="st-card-title">
-                  <span>组件列数</span>
-                  <i class="st-pro-tag">PRO</i>
-                  <span class="st-pro-hint" id="colProHint"></span>
-                </div>
-                <div class="st-card-sub">侧边栏横向容纳的网格列数（免费版支持 2 ~ 3 列，Pro 不限）</div>
+          <div class="st-card" id="rowCols">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span>组件列数</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="colProHint"></span>
               </div>
-              <div class="st-card-ctl st-rng-ctl">
-                <b class="st-val" id="lblColsVal">2 列</b>
-                <input type="range" class="st-rng" id="rngCols" min="2" max="8" step="1" value="2" />
-              </div>
+              <div class="st-card-sub">侧边栏横向容纳的网格列数（免费版支持 2 ~ 3 列，Pro 不限）</div>
             </div>
-            <div class="st-ticks" id="colsMarks"></div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblColsVal">2 列</b>
+              <input type="range" class="st-rng" id="rngCols" min="2" max="8" step="1" value="2" />
+            </div>
           </div>
 
           <div class="st-card st-clickable" id="rowWidgetStacking">
@@ -469,7 +479,7 @@
               </div>
               <div class="st-card-ctl">
                 <button type="button" class="st-btn st-btn-sm is-hidden" id="btnSysNtfPerm">打开系统权限</button>
-                <span class="st-sw-txt" id="lblTakeoverSysNtf">关</span>
+                <span class="st-sw-txt" id="lblTakeoverSysNtf">开</span>
                 <div class="st-sw" id="swTakeoverSysNtf"></div>
               </div>
             </div>

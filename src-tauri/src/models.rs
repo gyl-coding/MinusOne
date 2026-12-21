@@ -208,10 +208,10 @@ fn default_bottom_bar_mode() -> String {
     "always".to_string()
 }
 fn default_edit_trigger_mode() -> String {
-    "button".to_string()
+    "longPress".to_string()
 }
 fn default_widget_resize_mode() -> String {
-    "toggle".to_string()
+    "drag".to_string()
 }
 fn default_auto_hide_delay_ms() -> i32 {
     400
@@ -220,7 +220,10 @@ fn default_settings_section_mode() -> String {
     "always".to_string()
 }
 fn default_settings_open_mode() -> String {
-    "panel".to_string()
+    "window".to_string()
+}
+fn default_language() -> String {
+    crate::i18n::DEFAULT_LANGUAGE.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,6 +265,8 @@ pub struct AppSettings {
     pub settings_section_mode: String,
     #[serde(default = "default_settings_open_mode")]
     pub settings_open_mode: String,
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_widget_transparent")]
     pub widget_transparent: bool,
     #[serde(default = "default_widget_transparency")]
@@ -278,7 +283,7 @@ pub struct AppSettings {
     pub auto_update_enabled: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub takeover_system_notifications: bool,
     #[serde(default = "default_notify_pos")]
     pub notification_position: String,
@@ -290,9 +295,37 @@ pub struct AppSettings {
     pub notification_expand_mode: String,
     #[serde(default = "default_true")]
     pub notification_show_details: bool,
+    /// 已提示过的新版本号（每个版本只通知一次）
+    #[serde(default)]
+    pub notified_update_version: String,
+    /// 已通知过（或 v1.0.1 基线内）的插件 id（小写）；以 v1.0.1 随包 17 款为基线，新增插件首次启动通知一次后并入
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_plugin_ids: Option<Vec<String>>,
     #[serde(default)]
     pub widgets: Vec<WidgetInstance>,
 }
+
+// 固定为 v1.0.1 随包插件清单，严禁随版本修改（新增插件由 knownPluginIds 差异自动通知）
+/// v1.0.1 及之前随包发行的 17 款内置插件（作为“已见过”基线）
+pub const LEGACY_BUILTIN_PLUGIN_IDS: [&str; 17] = [
+    "plugin.clock",
+    "plugin.weather",
+    "plugin.sysmon",
+    "plugin.calendar",
+    "plugin.battery",
+    "plugin.focus",
+    "plugin.notes",
+    "plugin.quicklinks",
+    "plugin.photos",
+    "plugin.shortcuts",
+    "plugin.reminders",
+    "plugin.music",
+    "plugin.clipboard",
+    "plugin.filedrop",
+    "plugin.capture",
+    "plugin.calculator",
+    "plugin.colorpicker",
+];
 
 impl AppSettings {
     pub fn default_widgets() -> Vec<WidgetInstance> {
@@ -308,7 +341,7 @@ impl AppSettings {
 
     pub fn create_default() -> Self {
         Self {
-            config_version: 6,
+            config_version: 7,
             columns: 2,
             theme: ThemeMode::System,
             pin_mode: PinMode::DesktopLayer,
@@ -326,6 +359,7 @@ impl AppSettings {
             widget_stacking_enabled: false,
             settings_section_mode: default_settings_section_mode(),
             settings_open_mode: default_settings_open_mode(),
+            language: default_language(),
             widget_transparent: true,
             widget_transparency: 10,
             weather_location_id: default_weather_loc(),
@@ -334,12 +368,19 @@ impl AppSettings {
             update_check_interval_hours: 1,
             auto_update_enabled: true,
             notifications_enabled: true,
-            takeover_system_notifications: false,
+            takeover_system_notifications: true,
             notification_position: default_notify_pos(),
             notification_duration_seconds: 5,
             notification_max_stack_groups: default_notify_stack_groups(),
             notification_expand_mode: default_notify_expand_mode(),
             notification_show_details: true,
+            notified_update_version: String::new(),
+            known_plugin_ids: Some(
+                LEGACY_BUILTIN_PLUGIN_IDS
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect(),
+            ),
             widgets: Self::default_widgets(),
         }
     }

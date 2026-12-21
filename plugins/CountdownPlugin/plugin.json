@@ -1,0 +1,14 @@
+{
+  "id": "plugin.countdown",
+  "name": "倒数日",
+  "description": "重要纪念日与目标日倒数计时，支持每年重复、进度可视化与到期全局通知，100% 本地离线",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Small",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:02+08:00",
+  "webEntry": "widget.js"
+}

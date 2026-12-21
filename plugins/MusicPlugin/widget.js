@@ -109,10 +109,6 @@ export function mount(el, ctx) {
         </div>
       </div>
 
-      <div class="mu-med-lrc">
-        <div class="mu-med-track"></div>
-      </div>
-
       <div class="mu-bar-row">
         <div class="mu-progress" data-no-edit-hold="1"><i></i><em class="mu-prog-dot"></em></div>
         <div class="mu-time">0:00 / 0:00</div>
@@ -130,6 +126,10 @@ export function mount(el, ctx) {
             <div class="mu-vol-track mu-off-track"><i class="mu-off-zero"></i><i class="mu-off-fill"></i><em class="mu-vol-knob mu-off-knob"></em></div>
           </div>
         </div>
+      </div>
+
+      <div class="mu-med-lrc">
+        <div class="mu-med-track"></div>
       </div>
 
       <div class="mu-small-ctrl">
@@ -728,8 +728,8 @@ export function mount(el, ctx) {
       return;
     }
 
-    medTrackEl.innerHTML = lyricsLines.map(ln => `<div class="mu-med-line">${esc(ln.text)}</div>`).join("");
-    lrcWallEl.innerHTML = `<div class="mu-wall-track">${lyricsLines.map((ln, i) => `<div class="mu-wall-line" data-idx="${i}">${esc(ln.text)}</div>`).join("")}</div>`;
+    medTrackEl.innerHTML = lyricsLines.map(ln => `<div class="mu-med-line" data-no-i18n="1">${esc(ln.text)}</div>`).join("");
+    lrcWallEl.innerHTML = `<div class="mu-wall-track">${lyricsLines.map((ln, i) => `<div class="mu-wall-line" data-idx="${i}" data-no-i18n="1">${esc(ln.text)}</div>`).join("")}</div>`;
   }
 
   function renderLyricsAndProgress(forceScroll = false) {
@@ -753,11 +753,11 @@ export function mount(el, ctx) {
       syncOffsetUi();
       if (sz === "Medium") {
         medLrcEl.classList.remove("is-empty");
-        const medH = medLrcEl.clientHeight || 40;
-        medTrackEl.style.transform = `translateY(${Math.round(medH / 2 - 9)}px)`;
-        medTrackEl.innerHTML = `<div class="mu-med-line on">${esc(streamingLyricText)}</div>`;
+        const medH = medLrcEl.clientHeight || 36;
+        medTrackEl.style.transform = `translateY(${Math.round((medH - 18) / 2)}px)`;
+        medTrackEl.innerHTML = `<div class="mu-med-line on" data-no-i18n="1">${esc(streamingLyricText)}</div>`;
       } else if (sz === "Large" && cfg.largeTab !== "list") {
-        lrcWallEl.innerHTML = `<div class="mu-lrc-empty is-stream">${esc(streamingLyricText)}</div>`;
+        lrcWallEl.innerHTML = `<div class="mu-lrc-empty is-stream" data-no-i18n="1">${esc(streamingLyricText)}</div>`;
       }
       return;
     }
@@ -766,14 +766,15 @@ export function mount(el, ctx) {
       clearNextLyricWake();
       lyricsSignature = "";
       syncOffsetUi();
-      const canRetry = !lyricsLoading && hasActiveSession && songEl.textContent !== "未在播放";
+      const isIdleTrack = !hasActiveSession || !currentRawTitle || currentRawTitle === "未在播放";
+      const canRetry = !lyricsLoading && !isIdleTrack;
       if (sz === "Medium") {
         medLrcEl.classList.remove("is-empty");
         const msg = lyricsLoading
           ? "正在匹配同步歌词..."
-          : (songEl.textContent === "未在播放" ? "等待音乐播放" : "暂无同步歌词 · 点击重新匹配");
-        const medH = medLrcEl.clientHeight || 40;
-        medTrackEl.style.transform = `translateY(${Math.round(medH / 2 - 9)}px)`;
+          : (isIdleTrack ? "等待音乐播放" : "暂无同步歌词 · 点击重新匹配");
+        const medH = medLrcEl.clientHeight || 36;
+        medTrackEl.style.transform = `translateY(${Math.round((medH - 18) / 2)}px)`;
         medTrackEl.innerHTML = `<div class="mu-med-line on is-tip${canRetry ? " can-retry" : ""}">${msg}</div>`;
       } else {
         medLrcEl.classList.add("is-empty");
@@ -795,21 +796,27 @@ export function mount(el, ctx) {
     lastActiveLyricIdx = idx;
     const isBigJump = prevIdx >= 0 && Math.abs(idx - prevIdx) >= 3;
 
-    // 1) Medium 与 Large 同风格：无底框、居中、当前句垂直居中（每行 18px）
+    // 1) Medium 严格双行歌词视口（36px = 2×18px：当前句在首行高亮，下句在次行预告；末句补齐前一句）
     const medNodes = medTrackEl.children;
     for (let i = 0; i < medNodes.length; i++) {
       medNodes[i].classList.toggle("on", i === idx);
     }
     if (sz === "Medium") {
-      const medH = medLrcEl.clientHeight || 40;
+      const medH = medLrcEl.clientHeight || 36;
       const medLineH = 18;
+      const medOffsetY = lyricsLines.length <= 1
+        ? Math.round((medH - medLineH) / 2)
+        : -(Math.min(idx, lyricsLines.length - 2) * medLineH);
       if (isBigJump) {
         medTrackEl.style.transition = "none";
-        medTrackEl.style.transform = `translateY(${Math.round(medH / 2 - (idx * medLineH + medLineH / 2))}px)`;
+        medTrackEl.style.transform = `translateY(${medOffsetY}px)`;
         void medTrackEl.offsetWidth;
         medTrackEl.style.transition = "";
       } else {
-        medTrackEl.style.transform = `translateY(${Math.round(medH / 2 - (idx * medLineH + medLineH / 2))}px)`;
+        medTrackEl.style.transform = `translateY(${medOffsetY}px)`;
+      }
+      if (idx !== prevIdx && prevIdx >= 0 && isPlaying && performance.now() >= liveAudioUntilMs) {
+        syntheticKickUntilMs = performance.now() + 180;
       }
     }
 
@@ -939,6 +946,19 @@ export function mount(el, ctx) {
       streamingLyricText = rawTitle;
     }
 
+    const isPlaceholderTitle = !m.hasSession || displayTitle === "未在播放" || displayTitle === "未命名曲目" || displayTitle === "正在播放";
+    if (isPlaceholderTitle) {
+      slimTitle.removeAttribute("data-no-i18n");
+      songEl.removeAttribute("data-no-i18n");
+    } else {
+      slimTitle.setAttribute("data-no-i18n", "1");
+      songEl.setAttribute("data-no-i18n", "1");
+    }
+    if (!m.hasSession || !artist || artist === "系统媒体") {
+      artistEl.removeAttribute("data-no-i18n");
+    } else {
+      artistEl.setAttribute("data-no-i18n", "1");
+    }
     slimTitle.textContent = displayTitle;
     songEl.textContent = displayTitle;
     artistEl.textContent = artist;
@@ -1320,7 +1340,8 @@ export function mount(el, ctx) {
   }
 
   function isSpectrumVisible() {
-    return (ctx.instance.size || "Medium") === "Large";
+    const sz = ctx.instance.size || "Medium";
+    return sz === "Medium" || sz === "Large";
   }
 
   function isUiPausedOrHidden() {
@@ -1511,6 +1532,11 @@ export function mount(el, ctx) {
       renderLyricsAndProgress(true);
       renderListPane();
       syncPlaybackLoop();
+      requestAnimationFrame(() => {
+        specCanvasDirty = true;
+        if (isSpectrumVisible()) drawSpectrumCanvas(false);
+        syncPlaybackLoop();
+      });
     },
     unmount() {
       if (volCommitTimer) clearTimeout(volCommitTimer);

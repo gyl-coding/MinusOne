@@ -1,0 +1,14 @@
+{
+  "id": "plugin.dailyquote",
+  "name": "每日一读",
+  "description": "每日古诗词、一言金句与精选成语词典，书签式雅致排版，支持一键复制与完整诗文赏析",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "createdAt": "2026-12-18T15:00:05+08:00",
+  "webEntry": "widget.js"
+}

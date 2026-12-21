@@ -1,5 +1,15 @@
+import { installDomTranslator, setLanguage, t } from "./i18n.js";
+
 // MinusOne 固定贴图窗口：仅通过 host_message 与原生宿主通信，无 eval、无远端脚本。
 const params = new URLSearchParams(location.search);
+const initLang = params.get("lang");
+if (initLang) setLanguage(initLang);
+document.title = t("MinusOne 截图固定");
+window.__M1_SET_LANG__ = lang => {
+  setLanguage(lang);
+  document.title = t("MinusOne 截图固定");
+};
+installDomTranslator(document.body);
 const label = params.get("label") || "";
 const name = params.get("image") || "";
 const img = document.getElementById("img");
