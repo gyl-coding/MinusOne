@@ -2754,7 +2754,7 @@ body[data-bottom-bar="autoHide"] .panel:not(.editing) .board-actions.peek-show .
   pointer-events: auto;
 }
 
-/* 底部操作栏：始终实心不透明（两种模式下都一样），状态靠「选中」高亮表达 */
+/* 底部操作栏默认实色，开启小组件透明背景时与清除按钮共用卡片材质。 */
 .ba-btn{
   position: relative;
   display: flex;
@@ -4292,6 +4292,16 @@ body.notify-overlay-body .ntf-host{
 }
 .ntf-clear-all-btn:active{
   transform: scale(.96);
+}
+
+body[data-widget-transparent="1"] .panel:not(.plate) :is(.ba-btn:not(.primary), .ntf-clear-all-btn, .ntf-grp-name, .ntf-grp-btn){
+  background-color: var(--widget-bg);
+  background-image: var(--glass-sheen);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 .75px var(--widget-bd), 0 4px 12px rgba(0,0,0,.12);
+}
+body[data-widget-transparent="1"] .panel:not(.plate) :is(.ba-btn:not(.primary), .ntf-clear-all-btn, .ntf-grp-btn):hover{
+  box-shadow: inset 0 0 0 1px var(--widget-bd), 0 5px 14px rgba(0,0,0,.18);
 }
 
 /* 通知主卡片（与小组件卡片保持完全一致的圆角、材质与宽度边界） */
@@ -5912,3 +5922,7 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 .au-Large time{ width:55px; text-align:right; }
 .au-row b{ width:34%; height:5px; background:var(--ctl-chip); border-radius:4px; }
 .au-row b i{ display:block; height:100%; min-width:2px; background:var(--ink); border-radius:inherit; }
+
+#pluginSettings button.sw-row{
+  width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+}

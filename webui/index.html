@@ -116,6 +116,15 @@
                 <input type="range" class="rng" id="rngWidgetTrans" min="0" max="100" step="1" value="10" />
               </div>
             </div>
+            <div class="ctl-row" id="rowWidgetBlur">
+              <div class="ctl-label">
+                <label for="rngWidgetBlur">背景模糊</label>
+                <b id="lblWidgetBlur">0%</b>
+              </div>
+              <div class="rng-wrap">
+                <input type="range" class="rng" id="rngWidgetBlur" min="0" max="100" value="0" />
+              </div>
+            </div>
             <div class="ctl-row" id="rowBottomBar">
               <div class="ctl-label">
                 <span class="ctl-lbl-wrap">
@@ -282,8 +291,8 @@
             <div class="ntf-opts" id="ntfOpts">
               <div class="sw-row" id="rowTakeoverSysNtf" data-bool="takeoverSystemNotifications">
                 <div>
-                  <div class="sw-title">接管系统所有通知</div>
-                  <div class="sw-sub" id="lblTakeoverSysNtfSub">按应用分组与时间折叠展示，点击打开对应应用并清理通知（仅驻留内存，清理内存不丢失，退出时清空）</div>
+                  <div class="sw-title">静默收录系统通知</div>
+                  <div class="sw-sub" id="lblTakeoverSysNtfSub">保留 Windows 横幅，按应用分组收录到通知栏，不再重复弹窗</div>
                 </div>
                 <div class="sw" id="swTakeoverSysNtf"></div>
               </div>
@@ -350,6 +359,19 @@
           </div>
         </section>
 
+        <section class="sheet-sec" id="secPlugins" data-acc-sec="plugins">
+          <div class="sec-head">
+            <b>插件设置</b>
+            <span class="sec-head-r">
+              <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
+          </div>
+          <div class="sec-body">
+            <div id="pluginSettings"></div>
+            <div id="pluginSettingsStatus" class="sw-sub" role="status"></div>
+          </div>
+        </section>
+
         <section class="sheet-sec" id="secUpdate" data-acc-sec="update">
           <div class="sec-head">
             <b>系统与更新</b>
@@ -410,6 +432,13 @@
           </div>
           <div class="sec-body">
             <div class="lic-host" id="settingsLicHost"></div>
+          </div>
+        </section>
+
+        <section class="sheet-sec fb-sec">
+          <div class="fb-row">
+            <div class="fb-title">关于作者</div>
+            <button type="button" class="upd-btn fb-btn" id="btnAuthor">gyl ↗</button>
           </div>
         </section>
 

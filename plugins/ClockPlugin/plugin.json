@@ -9,5 +9,8 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
+  "settings": [
+    { "type": "switch", "key": "showSeconds", "label": "显示秒数", "default": true }
+  ],
   "webEntry": "widget.js"
 }

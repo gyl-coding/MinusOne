@@ -35,7 +35,7 @@ use crate::win32::{
     is_sidebar_occluded_or_fullscreen_present, is_window_covered_in_z_order, is_window_foreground,
     move_to_docked_desktop_bottom, move_to_docked_topmost,
     move_to_invisible_wakeup_corner_and_promote, primary_screen_metrics, promote_topmost,
-    reassert_desktop_bottom, set_click_through, set_desktop_owner, set_topmost,
+    reassert_desktop_bottom, set_click_through,
     show_notify_overlay_topmost,
 };
 use chrono::{Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
@@ -81,6 +81,7 @@ pub struct SidebarRuntimeState {
     pub pending_notifications: Vec<Value>,
     pub is_editing_in_web: bool,
     pub is_settings_open_in_web: bool,
+    standalone_settings_open: bool,
     pub is_modal_dialog_open: bool,
     pub post_modal_hold_until_reenter: bool,
     pub post_modal_grace_until: Option<Instant>,
@@ -139,6 +140,7 @@ pub struct AppCore {
     banner_wake: tokio::sync::Notify,
     alarm_wake: tokio::sync::Notify,
     update_wake: tokio::sync::Notify,
+    plugin_settings_io: Mutex<()>,
     reminder_io: Mutex<()>,
     desktop_changed: tokio::sync::Notify,
     desktop_hooks_ready: AtomicBool,
@@ -286,6 +288,7 @@ impl AppCore {
                 pending_notifications: Vec::new(),
                 is_editing_in_web: false,
                 is_settings_open_in_web: false,
+                standalone_settings_open: false,
                 is_modal_dialog_open: false,
                 post_modal_hold_until_reenter: false,
                 post_modal_grace_until: None,
@@ -320,6 +323,7 @@ impl AppCore {
             banner_wake: tokio::sync::Notify::new(),
             alarm_wake: tokio::sync::Notify::new(),
             update_wake: tokio::sync::Notify::new(),
+            plugin_settings_io: Mutex::new(()),
             reminder_io: Mutex::new(()),
             desktop_changed: tokio::sync::Notify::new(),
             desktop_hooks_ready: AtomicBool::new(false),
@@ -821,18 +825,25 @@ impl AppCore {
     }
 
     pub fn emit_system_app_notification(self: &Arc<Self>, item: CapturedSystemNotification) {
-        let group_key = format!("sysapp:{}", item.app_id.trim().to_ascii_lowercase());
-        self.emit_rich_notification(
-            &item.title,
-            &item.body,
-            "sysapp",
-            Some(&item.app_name),
-            Some(&group_key),
-            Some(item.app_id),
-            item.app_icon,
-            item.created_unix_ms,
-            false,
-        );
+        {
+            let st = self.state.lock();
+            if !st.settings.notifications_enabled || !st.settings.takeover_system_notifications {
+                return;
+            }
+        }
+        // Windows 已负责横幅。即使侧栏隐藏，也只向侧栏列表投递，避免再次唤起浮窗。
+        self.push_sidebar_notification(json!({
+            "type": "pushNotification",
+            "groupKey": format!("sysapp:{}", item.app_id.trim().to_ascii_lowercase()),
+            "category": "sysapp",
+            "categoryLabel": item.app_name,
+            "appId": item.app_id,
+            "appIcon": item.app_icon,
+            "title": item.title,
+            "body": item.body,
+            "createdAt": item.created_unix_ms,
+            "silent": true
+        }));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -947,6 +958,10 @@ impl AppCore {
             "absorbed": false
         });
 
+        self.push_sidebar_notification(payload);
+    }
+
+    fn push_sidebar_notification(&self, payload: Value) {
         let queued = {
             let mut st = self.state.lock();
             if !st.first_paint_done || st.is_elevating {
@@ -1144,6 +1159,25 @@ impl AppCore {
         self.state.lock().settings.language.clone()
     }
 
+    // 独立设置窗口只接收清单中声明的开关，避免传递插件的其他私有配置。
+    fn send_plugin_settings(&self) {
+        if self.app.get_webview_window("settings_window").is_none() {
+            return;
+        }
+        let groups: Vec<_> = self.plugins.get_discovered_plugins().into_iter()
+            .filter(|p| !p.settings.is_empty())
+            .map(|p| {
+                let cfg = self.storage.load_scoped_config(true, &p.id).unwrap_or_default();
+                let fields: Vec<_> = p.settings.iter().map(|field| json!({
+                    "key": field.key,
+                    "label": field.label,
+                    "value": cfg[&field.key].as_bool().unwrap_or(field.default)
+                })).collect();
+                json!({"id": p.id, "name": p.name, "settings": fields})
+            }).collect();
+        self.post_to_settings_window(&json!({"type": "pluginSettings", "groups": groups}));
+    }
+
     pub fn broadcast_settings_patched(&self) {
         let settings = self.state.lock().settings.clone();
         self.post_to_web(json!({
@@ -1291,17 +1325,22 @@ impl AppCore {
         });
     }
 
-    fn apply_window_layer_state(&self) {
-        let h_raw = self.state.lock().hwnd;
-        let resting = self.is_resting_on_desktop_layer();
+    fn apply_window_layer_state(self: &Arc<Self>) {
         let (left, top, width, height) = self.panel_bounds_dip();
+        let core = self.clone();
         self.on_ui_thread(move || {
-            let hwnd = HWND(h_raw as *mut c_void);
-            if resting {
-                set_topmost(hwnd, false);
-                set_desktop_owner(hwnd, true);
-            } else {
+            // 执行时确认当前层级，避免排队的旧操作重新置顶桌面侧栏。
+            let (hwnd, floating) = {
+                let st = core.state.lock();
+                if !st.is_open || st.is_elevating || st.is_sliding_out {
+                    return;
+                }
+                (HWND(st.hwnd as *mut c_void), st.is_floating_overlay)
+            };
+            if floating {
                 move_to_docked_topmost(hwnd, left, top, width, height);
+            } else {
+                reassert_desktop_bottom(hwnd);
             }
         });
     }
@@ -1437,11 +1476,8 @@ impl AppCore {
     pub fn initialize_display_on_startup(self: &Arc<Self>, start_minimized: bool) {
         let desktop_always = self.state.lock().settings.desktop_always_visible;
         if desktop_always {
-            if !start_minimized && self.is_sidebar_area_occluded() {
-                self.slide_in_floating();
-            } else {
-                self.show_on_desktop_layer();
-            }
+            // 已有应用遮挡桌面不代表用户主动唤出了浮层。
+            self.show_on_desktop_layer();
             return;
         }
         if !start_minimized {
@@ -1553,7 +1589,16 @@ impl AppCore {
         self.post_to_web(json!({ "type": "openSettings", "forcePanel": true }));
     }
 
+    fn set_standalone_settings_open(&self, open: bool) {
+        self.state.lock().standalone_settings_open = open;
+        self.auto_hide_gen.fetch_add(1, Ordering::SeqCst);
+        self.wake_window_checks();
+    }
+
     pub fn open_standalone_settings_window(self: &Arc<Self>, tab: Option<&str>) {
+        // 创建窗口和切换焦点之前就暂停自动收起，避免失焦事件先到。
+        self.set_standalone_settings_open(true);
+        // 保持当前桌面或浮层状态，设置窗口与侧栏的前后顺序由系统维护。
         if let Some(win) = self.app.get_webview_window("settings_window") {
             let _ = win.unminimize();
             let _ = win.show();
@@ -1574,6 +1619,11 @@ impl AppCore {
             _ => "settings.html".to_string(),
         };
         let lang = self.current_language();
+        let Some(sidebar) = self.app.get_webview_window("sidebar") else {
+            self.set_standalone_settings_open(false);
+            crate::log::warn("创建独立设置窗口失败：组件窗口不可用");
+            return;
+        };
         match WebviewWindowBuilder::new(&self.app, "settings_window", WebviewUrl::App(url.into()))
             .title(crate::i18n::settings_window_title(&lang))
             .data_directory(self.storage.data_directory().join("WebView2"))
@@ -1585,9 +1635,18 @@ impl AppCore {
             .center()
             .visible(false)
             .focused(false)
-            .build()
+            .owner(&sidebar)
+            .and_then(|builder| builder.build())
         {
             Ok(win) => {
+                let core = Arc::downgrade(self);
+                win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(core) = core.upgrade() {
+                            core.set_standalone_settings_open(false);
+                        }
+                    }
+                });
                 if let Some(icon) =
                     tauri::image::Image::from_bytes(include_bytes!("../icons/MinusOne.ico"))
                         .ok()
@@ -1617,6 +1676,7 @@ impl AppCore {
                 });
             }
             Err(e) => {
+                self.set_standalone_settings_open(false);
                 crate::log::warn(format!("独立设置窗口创建失败：{e}"));
                 self.open_in_panel_settings();
             }
@@ -1712,6 +1772,7 @@ impl AppCore {
         self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst);
         let ready = {
             let mut st = self.state.lock();
+            st.pending_slide_in = false;
             if !st.first_paint_done {
                 st.pending_desktop_show = true;
                 false
@@ -2119,6 +2180,8 @@ impl AppCore {
             && st.is_floating_overlay
             && !st.is_sliding_out
             && !st.is_elevating
+            && !st.standalone_settings_open
+            && !st.post_modal_grace_until.is_some_and(|until| Instant::now() < until)
             && st.settings.auto_hide_on_mouse_leave
             && !st.is_editing_in_web
             && !st.is_settings_open_in_web
@@ -2215,7 +2278,8 @@ impl AppCore {
                     if inside_panel && !st.is_modal_dialog_open && !grace {
                         st.post_modal_hold_until_reenter = false;
                     }
-                    let dismissable = !st.is_elevating
+                    let dismissable = !st.standalone_settings_open
+                        && !st.is_elevating
                         && !st.is_modal_dialog_open
                         && !st.is_editing_in_web
                         && !st.is_settings_open_in_web;
@@ -2338,7 +2402,8 @@ impl AppCore {
             st.is_settings_open_in_web = false;
             st.had_foreground_during_settings = false;
             self.storage.save_json("settings.json", &st.settings);
-            let slide = st.is_open && st.is_floating_overlay && !st.is_editing_in_web;
+            let slide = st.is_open && st.is_floating_overlay && !st.is_editing_in_web
+                && !st.standalone_settings_open;
             let resting_h = if st.settings.desktop_always_visible
                 && !st.is_floating_overlay
                 && !st.is_sliding_out
@@ -2375,7 +2440,8 @@ impl AppCore {
                 0
             };
             (
-                st.is_modal_dialog_open
+                st.standalone_settings_open
+                    || st.is_modal_dialog_open
                     || st.post_modal_grace_until.map(|t| Instant::now() < t).unwrap_or(false)
                     || (st.post_modal_hold_until_reenter && !is_mouse_button_down())
                     || st.is_elevating
@@ -2424,22 +2490,14 @@ impl AppCore {
 
     fn handle_desktop_always_visible_changed(self: &Arc<Self>, enabled: bool) {
         if enabled {
-            let can_sink = {
-                let st = self.state.lock();
-                !st.is_editing_in_web && !st.is_settings_open_in_web
-            } && !self.is_sidebar_area_occluded();
-
-            if can_sink {
-                self.sink_to_desktop_in_place();
-            } else {
-                self.sync_edge_trigger_visibility();
-            }
+            // 切换模式立即生效，即使设置窗口正在覆盖侧栏。
+            self.show_on_desktop_layer();
         } else {
             let action = {
                 let mut st = self.state.lock();
                 if st.is_open && !st.is_floating_overlay {
                     st.is_floating_overlay = true;
-                    if st.is_editing_in_web || st.is_settings_open_in_web {
+                    if st.is_editing_in_web || st.is_settings_open_in_web || st.standalone_settings_open {
                         1
                     } else {
                         2
@@ -3133,6 +3191,7 @@ impl AppCore {
                         && !st.is_sliding_out
                         && !st.is_editing_in_web
                         && !st.is_settings_open_in_web
+                        && !st.standalone_settings_open
                         && st.settings.desktop_always_visible
                     {
                         if st.is_floating_overlay {
@@ -3555,20 +3614,21 @@ impl AppCore {
             }
             "openStandaloneSettings" => {
                 let tab = msg.get("tab").and_then(Value::as_str).map(ToString::to_string);
-                let should_slide_floating = {
+                {
                     let mut st = self.state.lock();
+                    st.standalone_settings_open = true;
                     st.is_settings_open_in_web = false;
-                    st.is_open && st.is_floating_overlay && !st.is_editing_in_web
-                };
-                self.open_standalone_settings_window(tab.as_deref());
-                if should_slide_floating {
-                    self.slide_out();
+                    st.is_editing_in_web = false;
+                    st.had_foreground_during_settings = false;
                 }
+                self.open_standalone_settings_window(tab.as_deref());
             }
             "switchToInPanelSettings" => {
                 {
                     let mut st = self.state.lock();
                     st.settings.settings_open_mode = "panel".to_string();
+                    // 关闭独立窗口到内嵌设置显示之间继续保护侧栏。
+                    st.post_modal_grace_until = Some(Instant::now() + Duration::from_millis(400));
                     self.storage.save_json("settings.json", &st.settings);
                 }
                 self.broadcast_settings_patched();
@@ -3578,6 +3638,7 @@ impl AppCore {
                 self.open_in_panel_settings();
             }
             "settingsWindowReady" => {
+                self.send_plugin_settings();
                 if let Some(win) = self.app.get_webview_window("settings_window") {
                     let _ = win.show();
                     let _ = win.set_focus();
@@ -3764,11 +3825,32 @@ impl AppCore {
                     self.emit_notification(&title, &body, "focus", false);
                 }
             }
+            "setPluginSwitch" => {
+                let (Some(pid), Some(key), Some(value)) = (
+                    msg["pluginId"].as_str(), msg["key"].as_str(), msg["value"].as_bool()
+                ) else { return };
+                if !self.plugins.declares_switch(pid, key) {
+                    return;
+                }
+                let saved = {
+                    let _guard = self.plugin_settings_io.lock();
+                    self.storage.save_plugin_switch(pid, key, value)
+                };
+                if !saved {
+                    self.post_to_web(json!({"type": "pluginSettingError", "pluginId": pid}));
+                    return;
+                }
+                self.post_to_web(json!({
+                    "type": "pluginSwitchChanged", "pluginId": pid, "key": key, "value": value
+                }));
+            }
             "savePluginConfig" => {
                 if let (Some(pid), Some(cfg)) = (
                     msg.get("pluginId").and_then(Value::as_str),
                     msg.get("config"),
                 ) {
+                    let settings_guard = self.plugins.has_settings(pid)
+                        .then(|| self.plugin_settings_io.lock());
                     if pid == "plugin.reminders" {
                         let _guard = self.reminder_io.lock();
                         if self.storage.save_scoped_config(true, pid, cfg) {
@@ -3776,6 +3858,10 @@ impl AppCore {
                         }
                     } else {
                         let _ = self.storage.save_scoped_config(true, pid, cfg);
+                    }
+                    if settings_guard.is_some() {
+                        drop(settings_guard);
+                        self.send_plugin_settings();
                     }
                     if pid == "plugin.appusage" {
                         self.app_usage.config_changed();
@@ -4161,6 +4247,16 @@ impl AppCore {
                     "events": events
                 }));
             }
+            "setWidgetBackgroundBlur" => {
+                if let Some(value) = msg["value"].as_i64() {
+                    {
+                        let mut st = self.state.lock();
+                        st.settings.widget_background_blur = value.clamp(0, 100) as i32;
+                        self.storage.save_json("settings.json", &st.settings);
+                    }
+                    self.broadcast_settings_patched();
+                }
+            }
             "setWidgetTransparency" => {
                 if let Some(val) = msg.get("value").and_then(Value::as_i64) {
                     let clamped = (val as i32).clamp(0, 100);
@@ -4206,6 +4302,7 @@ impl AppCore {
             }
             "refreshPlugins" => {
                 let list = self.plugins.discover_all();
+                self.send_plugin_settings();
                 self.post_to_web(json!({
                     "type": "pluginsUpdated",
                     "plugins": list

@@ -689,3 +689,6 @@ body[data-license="pro"] .st-pro-tag{ display: none; }
 .st-qr-box.is-empty .st-qr-fallback{ display: block; }
 .st-qr-card b{ font-size: 13px; color: var(--text); }
 .st-qr-card span{ font-size: 11.5px; color: var(--text-2); }
+
+#pluginSettings button.st-card{ width: 100%; color: inherit; font: inherit; text-align: left; }
+#pluginSettings button + button{ margin-top: 6px; }

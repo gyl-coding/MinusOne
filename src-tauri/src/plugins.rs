@@ -1,4 +1,4 @@
-use crate::models::{WebPluginDescriptor, WidgetSize};
+use crate::models::{PluginSwitch, WebPluginDescriptor, WidgetSize};
 use crate::storage::StorageService;
 use chrono::DateTime;
 use parking_lot::RwLock;
@@ -11,6 +11,8 @@ use std::time::UNIX_EPOCH;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PluginManifest {
+    #[serde(default)]
+    settings: serde_json::Value,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -126,9 +128,34 @@ impl WidgetPluginManager {
         list
     }
 
+    pub fn has_settings(&self, id: &str) -> bool {
+        self.discovered.read().iter().any(|p| p.id == id && !p.settings.is_empty())
+    }
+
+    pub fn declares_switch(&self, id: &str, key: &str) -> bool {
+        self.discovered.read().iter()
+            .any(|p| p.id == id && p.settings.iter().any(|field| field.key == key))
+    }
+
     pub fn get_discovered_plugins(&self) -> Vec<WebPluginDescriptor> {
         self.discovered.read().clone()
     }
+}
+
+// 忽略无效条目，避免可选设置影响插件发现。仅允许顶层布尔字段。
+fn parse_switches(settings: &serde_json::Value) -> Vec<PluginSwitch> {
+    let mut seen = std::collections::HashSet::new();
+    settings.as_array().into_iter().flatten()
+        .filter(|item| item["type"] == "switch")
+        .filter_map(|item| serde_json::from_value::<PluginSwitch>(item.clone()).ok())
+        .filter(|item| {
+            !item.label.trim().is_empty()
+                && item.key.starts_with(|c: char| c.is_ascii_alphabetic())
+                && item.key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !matches!(item.key.as_str(), "constructor" | "prototype")
+                && seen.insert(item.key.clone())
+        })
+        .collect()
 }
 
 fn known_plugin_dev_timestamp(id: &str) -> Option<i64> {
@@ -258,6 +285,7 @@ fn scan_directory(
         out.insert(
             manifest.id.to_ascii_lowercase(),
             WebPluginDescriptor {
+                settings: parse_switches(&manifest.settings),
                 id: manifest.id,
                 name: manifest.name,
                 description: manifest.description,
@@ -337,6 +365,22 @@ fn same_path(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_switches_are_optional_and_unique() {
+        let old: PluginManifest = serde_json::from_str("{}").unwrap();
+        assert!(parse_switches(&old.settings).is_empty());
+        let switches = parse_switches(&serde_json::json!([
+            {"type":"switch","key":"showSeconds","label":"显示秒数","default":true},
+            {"type":"switch","key":"showSeconds","label":"重复","default":false},
+            {"type":"switch","key":"__proto__","label":"无效","default":true},
+            {"type":"switch","key":"invalid","label":"类型错误","default":"true"},
+            {"type":"unknown","key":"other","label":"未知","default":false}
+        ]));
+        assert_eq!(switches.len(), 1);
+        assert_eq!(switches[0].key, "showSeconds");
+        assert!(switches[0].default);
+    }
 
     #[test]
     fn sanitize_homepage_url_allows_only_http_https() {

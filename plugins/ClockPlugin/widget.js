@@ -343,6 +343,13 @@ export function mount(el, ctx) {
   return {
     clockRate: () => cfg.showSeconds || ["Medium", "Large"].includes(ctx.instance.size) ? "second" : "minute",
     tickClock,
+    onConfigUpdated(next) {
+      if (typeof next.showSeconds !== "boolean") return;
+      cfg.showSeconds = next.showSeconds;
+      syncSecondsState();
+      ctx.clockChanged?.();
+      tickClock();
+    },
     onResize() {
       lastMinuteKey = "";
       ctx.clockChanged?.();

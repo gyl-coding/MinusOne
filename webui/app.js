@@ -1,3 +1,5 @@
+import { bindWidgetBlur, trackBlurRegions } from "./widget-blur.js";
+import { createPluginSettings } from "./plugin-settings.js";
 import {
   getLanguage,
   setLanguage,
@@ -382,6 +384,7 @@ function handleHostMessage(msg) {
 
     case "overApp":
       document.body.dataset.overApp = msg.overApp ? "1" : "0";
+      if (!msg.overApp && panelBody) panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
       break;
 
     case "clockChanged":
@@ -552,10 +555,7 @@ function handleHostMessage(msg) {
 
     case "openSettings":
       if (!msg.forcePanel && String(state.settings.settingsOpenMode || "window").toLowerCase() === "window") {
-        setEditing(false);
-        setLicenseOpen(false);
-        setSettingsOpen(false);
-        postHost({ type: "openStandaloneSettings" });
+        openStandaloneSettings();
       } else {
         setSettingsOpen(true);
       }
@@ -594,6 +594,7 @@ function handleHostMessage(msg) {
     case "pluginsUpdated": {
       const prevSig = (state.plugins || []).map(p => `${p.id}@${p.version}`).join("|");
       state.plugins = msg.plugins || [];
+      pluginSettings.render();
       const nextSig = state.plugins.map(p => `${p.id}@${p.version}`).join("|");
       if (state.editing && prevSig !== nextSig) {
         renderLibrary();
@@ -706,14 +707,24 @@ function handleHostMessage(msg) {
       eachCtrl(ctrl => ctrl.onCalendarIcsResult?.(msg));
       break;
 
-    case "pluginConfigUpdated":
-      if (msg.pluginId && msg.config) {
-        state.pluginConfigs[msg.pluginId] = msg.config;
+    case "pluginSettingError":
+      pluginSettings.receive(msg);
+      break;
+    case "pluginSwitchChanged":
+    case "pluginConfigUpdated": {
+      const id = msg.pluginId;
+      const config = msg.type === "pluginSwitchChanged"
+        ? { ...state.pluginConfigs[id], [msg.key]: msg.value }
+        : msg.config;
+      if (id && config) {
+        state.pluginConfigs[id] = config;
+        pluginSettings.receive(msg);
         eachCtrl(ctrl => {
-          if (ctrl.typeId === msg.pluginId) ctrl.onConfigUpdated?.(msg.config);
+          if (ctrl.typeId === id) ctrl.onConfigUpdated?.(config);
         });
       }
       break;
+    }
 
     case "focusDeadlineFired":
       eachCtrl(ctrl => ctrl.onFocusDeadlineFired?.(msg));
@@ -1090,6 +1101,7 @@ function inspectInnerWidgetWheel(e) {
   return "none";
 }
 
+const delegatedWheels = new WeakSet();
 panelBody?.addEventListener("wheel", e => {
   const innerWheel = inspectInnerWidgetWheel(e);
   if (innerWheel === "boundary-lock") {
@@ -1100,6 +1112,7 @@ panelBody?.addEventListener("wheel", e => {
     return;
   }
   if (innerWheel === "delegate") {
+    delegatedWheels.add(e);
     cancelLongPressEdit();
     return;
   }
@@ -1115,7 +1128,8 @@ panelBody?.addEventListener("wheel", e => {
 panelBody?.addEventListener("wheel", e => {
   flushPendingDockFloat();
   if (bottomBarPeekShown) setBottomBarPeek(false);
-  if (inspectInnerWidgetWheel(e) !== "none") return;
+  // 捕获阶段已检查内层滚动区，避免重复读取布局和样式。
+  if (delegatedWheels.has(e)) return;
   lastUserWheelOrTouchAt = performance.now();
   cancelSnapAnimation();
   if (!state.editing) {
@@ -1336,7 +1350,7 @@ panelBody?.addEventListener("scroll", () => {
   if (!inProgrammaticGuard) {
     lastPanelScrollAt = now;
   }
-  panel.classList.add("is-scrolling");
+  if (!panel.classList.contains("is-scrolling")) panel.classList.add("is-scrolling");
   if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
   scrollIdleTimer = setTimeout(() => {
     scrollIdleTimer = null;
@@ -1346,12 +1360,12 @@ panelBody?.addEventListener("scroll", () => {
     }
   }, 240);
 
-  if ((state.settings.widgetTransparency || 0) > 0) {
-    panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
-  }
-
   updateExpandedNotificationStickyAndFade();
   if (bottomBarPeekShown) syncDockAvoidOffset();
+  // 仅桌面壁纸层使用该偏移，浮在应用上方时避免让整个组件树重新计算样式。
+  if (document.body.dataset.overApp !== "1" && (state.settings.widgetTransparency || 0) > 0) {
+    panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
+  }
 
   if (!inProgrammaticGuard && !state.editing && needsUserScrollSnap) {
     scheduleSettledRowSnap(340);
@@ -2136,7 +2150,8 @@ function enqueueInWindowNotification(msg) {
   const autoCloseMs = typeof msg.remainingMs === "number" && msg.remainingMs > 0
     ? Math.max(1000, Math.round(msg.remainingMs))
     : (durSec >= 31 ? null : (durSec <= 0 ? 750 : durSec * 1000));
-  const isAbsorbed = !!msg.absorbed;
+  const silent = msg.silent === true;
+  const isAbsorbed = !!msg.absorbed || silent;
   const vp = ensureNotificationGroupsViewport();
   if (!vp) return;
 
@@ -2195,7 +2210,7 @@ function enqueueInWindowNotification(msg) {
   }
 
   // 新通知置顶显示时，将分组滚动视口平滑回到顶部以展示最新分组
-  if (vp.scrollTop > 2) {
+  if (!silent && vp.scrollTop > 2) {
     animateNotificationViewportTo(0);
   }
 
@@ -2204,7 +2219,7 @@ function enqueueInWindowNotification(msg) {
   refreshNotificationLayout();
   ensureNotificationTicker();
 
-  if (panelBody) {
+  if (!silent && panelBody) {
     if (isNotificationBottomMode()) {
       const targetBottom = Math.max(0, panelBody.scrollHeight - panelBody.clientHeight);
       if (targetBottom > 0 && !state.settingsOpen) {
@@ -2550,70 +2565,6 @@ function computeLayout(widgets, cols) {
   const placements = [];
   let maxHalfRow = 0;
 
-  if (state.editing) {
-    // 编辑模式采用像素级列天际线排布，确保细/小/中/大组件与折叠/展开堆叠区下边距完全一致（统一 16px）
-    const colNextTop = new Array(cols).fill(0);
-    let maxVisualBottom = 0;
-
-    for (const unit of units) {
-      const [rawCw, baseHrSpan] = SIZE_SPANS[unit.size] || SIZE_SPANS.Small;
-      const cw = Math.min(rawCw, cols);
-      const cardHeight = baseHrSpan * HALF_ROW + (baseHrSpan - 1) * GAP;
-      const isExpanded = Boolean(unit.stackId && expandedStackId === unit.stackId && unit.members.length >= 2);
-      const isCollapsedStack = Boolean(unit.stackId && unit.members.length >= 2 && !isExpanded);
-      const headH = 34;
-      const zoneHeight = isExpanded
-        ? (headH + unit.members.length * cardHeight + (unit.members.length - 1) * EXPANDED_STACK_ITEM_GAP + EXPANDED_STACK_PAD_B)
-        : cardHeight;
-      const unitFootH = isExpanded
-        ? (zoneHeight + 4)
-        : (isCollapsedStack ? (cardHeight + 8) : (cardHeight + EDIT_CAPTION_FOOT));
-
-      let bestCol = 0;
-      let bestTop = Infinity;
-      for (let c = 0; c <= cols - cw; c++) {
-        let candTop = 0;
-        for (let k = c; k < c + cw; k++) {
-          if (colNextTop[k] > candTop) candTop = colNextTop[k];
-        }
-        if (candTop < bestTop) {
-          bestTop = candTop;
-          bestCol = c;
-        }
-      }
-
-      const nextTop = bestTop + unitFootH + GAP;
-      for (let k = bestCol; k < bestCol + cw; k++) {
-        colNextTop[k] = nextTop;
-      }
-      maxVisualBottom = Math.max(maxVisualBottom, bestTop + unitFootH);
-
-      const left = bestCol * (UNIT + GAP);
-      const width = cw * UNIT + (cw - 1) * GAP;
-      const height = isExpanded ? zoneHeight : cardHeight;
-      placements.push({
-        inst: unit.activeInst,
-        members: unit.members,
-        stackId: unit.stackId,
-        expanded: isExpanded,
-        col: bestCol,
-        hr: 0,
-        cw,
-        hrSpan: baseHrSpan,
-        baseHrSpan,
-        cardHeight,
-        zoneHeight,
-        left,
-        top: bestTop,
-        width,
-        height
-      });
-    }
-
-    const contentH = units.length === 0 ? UNIT : maxVisualBottom;
-    return { placements, contentH, maxHalfRow: 0 };
-  }
-
   const occ = new Set();
 
   const isFree = (col, hr, cw, hrSpan) => {
@@ -2630,7 +2581,7 @@ function computeLayout(widgets, cols) {
     const hrSpan = baseHrSpan;
 
     let col = 0, hr = 0, found = false;
-    for (let r = 0; r < 400 && !found; r++) {
+    for (let r = 0; r <= maxHalfRow && !found; r++) {
       for (let c = 0; c <= cols - cw; c++) {
         if (isFree(c, r, cw, hrSpan)) { col = c; hr = r; found = true; break; }
       }
@@ -2660,6 +2611,33 @@ function computeLayout(widgets, cols) {
       height: cardHeight
     });
     maxHalfRow = Math.max(maxHalfRow, hr + hrSpan);
+  }
+
+  if (state.editing && placements.length) {
+    // 先沿用普通模式的格位，再按半行计算实际高度。署名只推低后续行，不改变列。
+    const rowTop = new Array(maxHalfRow + 1).fill(0);
+    let contentH = 0;
+    // 后添加的细组件可能填入较早的空位，按行计算但保留原有拖拽顺序。
+    let row = 0;
+    for (const p of [...placements].sort((a, b) => a.hr - b.hr)) {
+      while (row < p.hr) {
+        rowTop[row + 1] = Math.max(rowTop[row + 1], rowTop[row] + HALF_ROW + GAP);
+        row++;
+      }
+      p.top = rowTop[p.hr];
+      p.expanded = Boolean(p.stackId && expandedStackId === p.stackId);
+      if (p.expanded) {
+        const count = p.members.length;
+        p.zoneHeight = 34 + count * p.cardHeight + (count - 1) * EXPANDED_STACK_ITEM_GAP + EXPANDED_STACK_PAD_B;
+        p.height = p.zoneHeight;
+      }
+      const footer = p.expanded ? 4 : (p.stackId ? 8 : EDIT_CAPTION_FOOT);
+      const bottom = p.top + p.height + footer;
+      const next = p.hr + p.hrSpan;
+      rowTop[next] = Math.max(rowTop[next], bottom + GAP);
+      contentH = Math.max(contentH, bottom);
+    }
+    return { placements, contentH, maxHalfRow };
   }
 
   const contentH = maxHalfRow === 0 ? UNIT : maxHalfRow * HALF_ROW + (maxHalfRow - 1) * GAP;
@@ -3580,6 +3558,12 @@ async function mountPluginWidget(inst, pluginDesc) {
       getPluginConfig: () => state.pluginConfigs[pluginDesc.id] || null,
       savePluginConfig: data => {
         state.pluginConfigs[pluginDesc.id] = data;
+        if (pluginDesc.settings?.length) {
+          pluginSettings.render();
+          eachCtrl(other => {
+            if (other !== ctrl && other.typeId === ctrl.typeId) other.onConfigUpdated?.(data);
+          });
+        }
         postHost({ type: "savePluginConfig", pluginId: pluginDesc.id, config: data });
       },
       readCache: key => requestScopedCache(true, pluginDesc.id, key),
@@ -4226,7 +4210,22 @@ function syncPlate() {
   panel.classList.toggle("plate", state.editing || state.settingsOpen || state.licenseOpen);
 }
 
+// 关闭内嵌弹层和打开独立设置合并为一条消息，避免中间状态触发侧栏下沉。
+let openingStandalone = false;
+function openStandaloneSettings() {
+  openingStandalone = true;
+  try {
+    setEditing(false);
+    setLicenseOpen(false);
+    setSettingsOpen(false);
+  } finally {
+    openingStandalone = false;
+  }
+  postHost({ type: "openStandaloneSettings" });
+}
+
 function pushUiState() {
+  if (openingStandalone) return;
   postHost({ type: "uiState", editing: state.editing, settingsOpen: !!(state.settingsOpen || state.licenseOpen) });
 }
 
@@ -4722,7 +4721,7 @@ function syncTakeoverSysNtfSub() {
       postHost({ type: "openSystemNotificationSettings" });
     });
   } else {
-    sub.textContent = "按应用分组与时间折叠展示，点击打开对应应用并清理通知（仅驻留内存，清理内存不丢失，退出时清空）";
+    sub.textContent = "保留 Windows 横幅，按应用分组收录到通知栏，不再重复弹窗";
   }
 }
 
@@ -4930,9 +4929,17 @@ function syncUpdateControls() {
   }
 }
 
+document.getElementById("btnAuthor").addEventListener("click", () => {
+  postHost({ type: "launch", target: "https://gyl-coding.github.io/gyl_coding/" });
+});
+const pluginSettings = createPluginSettings(postHost, state);
+
+const syncWidgetBlur = bindWidgetBlur(state, postHost, trackBlurRegions(panel, panelBody, gridWrap, postHost));
 function syncAppearanceAndControls() {
+  syncWidgetBlur();
   const prevLang = getLanguage();
   const nextLang = setLanguage(state.settings.language || "zh-CN");
+  pluginSettings.render();
   const selLang = document.getElementById("selLanguage");
   if (selLang) populateLanguageSelect(selLang, nextLang);
   if (prevLang !== nextLang) {
@@ -5111,10 +5118,7 @@ document.getElementById("btnEdit").addEventListener("click", () => setEditing(tr
 document.getElementById("btnDone").addEventListener("click", () => setEditing(false));
 document.getElementById("btnSettings").addEventListener("click", () => {
   if (String(state.settings.settingsOpenMode || "window").toLowerCase() !== "panel") {
-    setEditing(false);
-    setLicenseOpen(false);
-    setSettingsOpen(false);
-    postHost({ type: "openStandaloneSettings" });
+    openStandaloneSettings();
   } else {
     setSettingsOpen(true);
   }
@@ -5145,8 +5149,7 @@ document.getElementById("segSettingsOpenMode")?.addEventListener("click", e => {
   postHost({ type: "setSettingsOpenMode", mode });
   syncSettingsOpenModeControls();
   if (mode === "window") {
-    setSettingsOpen(false);
-    postHost({ type: "openStandaloneSettings" });
+    openStandaloneSettings();
   }
 });
 

@@ -1,6 +1,6 @@
 use base64::Engine;
 use parking_lot::{Condvar, Mutex};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -36,7 +36,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
-const SEEN_CAP: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct CapturedSystemNotification {
@@ -100,7 +99,6 @@ impl SystemNotificationTakeoverService {
                 }
 
                 let mut seen_set: HashSet<u32> = HashSet::new();
-                let mut seen_order: VecDeque<u32> = VecDeque::new();
                 let mut was_enabled = false;
                 let mut requested_once = false;
                 let mut subscription: Option<NotificationSubscription> = None;
@@ -193,23 +191,28 @@ impl SystemNotificationTakeoverService {
                     }
 
                     if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
-                        if let Ok(list) = op.get() {
-                            let count = list.Size().unwrap_or(0);
+                        if let Ok((list, count)) = op.get().and_then(|list| list.Size().map(|count| (list, count))) {
+                            let mut current = HashSet::new();
                             let mut captured = Vec::new();
                             for i in 0..count {
                                 let Ok(un) = list.GetAt(i) else {
                                     continue;
                                 };
                                 let id = un.Id().unwrap_or(0);
-                                if id == 0 || seen_set.contains(&id) {
+                                if id == 0 || !current.insert(id) || seen_set.contains(&id) {
                                     continue;
                                 }
-                                remember_seen(&mut seen_set, &mut seen_order, id);
 
                                 if let Some(item) = extract_notification(&un, &icon_cache) {
-                                    let _ = listener.RemoveNotification(id);
                                     captured.push(item);
                                 }
+                            }
+                            // 静默收录保留 Windows 原通知。按当前快照去重，避免旧通知被循环收录。
+                            if current.len() == count as usize {
+                                seen_set = current;
+                            } else {
+                                // 读取不完整时保留旧记录，避免下次扫描重复投递。
+                                seen_set.extend(current);
                             }
                             if !captured.is_empty() {
                                 captured.sort_by_key(|c| c.created_unix_ms);
@@ -336,17 +339,6 @@ fn wait_interruptible(wake: &(Mutex<u64>, Condvar), observed: u64, dur: Duration
     let mut seq = lock.lock();
     if *seq == observed {
         let _ = cv.wait_for(&mut seq, dur);
-    }
-}
-
-fn remember_seen(set: &mut HashSet<u32>, order: &mut VecDeque<u32>, id: u32) {
-    if set.insert(id) {
-        order.push_back(id);
-        while order.len() > SEEN_CAP {
-            if let Some(old) = order.pop_front() {
-                set.remove(&old);
-            }
-        }
     }
 }
 

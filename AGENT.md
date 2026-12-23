@@ -101,6 +101,21 @@
      "webEntry": "widget.js"
    }
    ```
+   **可选的插件设置**。在 `plugin.json` 中添加 `settings` 数组后，宿主会在独立窗口和面板内的「设置 → 插件设置」按组件名生成一组设置。组件名取自清单的 `name`，有本地化名称时使用当前语言。不声明或没有有效字段的插件不显示，打开设置不会加载插件脚本。
+
+   时钟插件的示例字段如下。
+
+   ```json
+   "settings": [
+     { "type": "switch", "key": "showSeconds", "label": "显示秒数", "default": true }
+   ]
+   ```
+
+   - 当前支持布尔开关 `switch`。`key` 对应插件配置的顶层字段，在插件内唯一，以英文字母开头，仅含英文字母、数字或下划线，不能使用 `constructor` 和 `prototype`。`label` 是非空的显示文本，`default` 必须是布尔值。
+   - 同一插件的所有实例共用设置。挂载时用 `ctx.getPluginConfig()?.showSeconds ?? true` 读取，默认值与清单保持一致。组件内保存配置时保留其他字段。
+   - 在 `mount` 返回的对象中实现 `onConfigUpdated(config)`，把最新配置同步到组件状态并刷新界面。回调内无需再次保存。宿主只修改已声明的字段。字段类型冲突或配置文件损坏时保留原文件并提示保存失败。
+   - 自测时分别从两个设置入口切换，检查已挂载组件即时更新、未挂载组件下次添加时生效，并验证重启后设置和其他字段保留。可参考 `plugins/ClockPlugin`。
+
 3. **入口契约 (`widget.js`)**：
    - 导出 `export function mount(el, ctx)`，返回 `{ updateTelemetry?(t, cpuHistory), onResize?(newSize), unmount?() }`。
    - 宿主注入的 `ctx` 标准能力包括：

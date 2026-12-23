@@ -1,3 +1,5 @@
+import { bindWidgetBlur } from "./widget-blur.js";
+import { createPluginSettings } from "./plugin-settings.js";
 import {
   installDomTranslator,
   populateLanguageSelect,
@@ -233,9 +235,12 @@ function syncSysNotifySub() {
   if (sub) {
     sub.textContent = denied
       ? "Windows 已关闭「用户通知访问权限」，请点击右侧按钮在系统设置中开启"
-      : "按应用分组与时间折叠展示，点击直达对应应用并清理通知（仅驻留内存，退出时清空）";
+      : "保留 Windows 横幅，按应用分组收录到通知栏，不再重复弹窗";
   }
 }
+
+const pluginSettings = createPluginSettings(postHost);
+const syncWidgetBlur = bindWidgetBlur(state, postHost);
 
 function syncAll() {
   const s = state.settings;
@@ -246,6 +251,7 @@ function syncAll() {
 
   // 常规
   const lang = setLanguage(s.language || "zh-CN");
+  pluginSettings.render();
   document.title = t("MinusOne 设置");
   const selLang = document.getElementById("selLanguage");
   if (selLang) populateLanguageSelect(selLang, lang);
@@ -264,6 +270,7 @@ function syncAll() {
   setSwitch("swTransparent", "lblTransparent", !!s.transparentBackground);
 
   const wt = Math.max(0, Math.min(100, Math.round(Number(s.widgetTransparency ?? 10))));
+  syncWidgetBlur();
   const rngWt = document.getElementById("rngWidgetTrans");
   const lblWt = document.getElementById("lblWidgetTransVal");
   if (lblWt) lblWt.textContent = `${wt}%`;
@@ -651,6 +658,11 @@ document.getElementById("licInput")?.addEventListener("keydown", e => {
 window.__M1_SETTINGS_DISPATCH__ = msg => {
   if (!msg || typeof msg !== "object") return;
   switch (msg.type) {
+    case "pluginSettings":
+    case "pluginSwitchChanged":
+    case "pluginSettingError":
+      pluginSettings.receive(msg);
+      break;
     case "settingsInit":
       if (msg.settings) state.settings = Object.assign({}, state.settings, msg.settings);
       if (msg.effectiveTheme) state.effectiveTheme = msg.effectiveTheme;

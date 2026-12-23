@@ -103,6 +103,24 @@ impl StorageService {
         atomic_write_json(&path, value)
     }
 
+    // 只更新声明的布尔字段。文件损坏或原字段类型不符时保留原文件。
+    pub fn save_plugin_switch(&self, id: &str, key: &str, value: bool) -> bool {
+        let path = self.scoped_dir(true, id).join("config.json");
+        let mut cfg = match fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(data) if data.is_object() => data,
+                _ => return false,
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(_) => return false,
+        };
+        if cfg.get(key).is_some_and(|old| !old.is_boolean()) {
+            return false;
+        }
+        cfg[key] = Value::Bool(value);
+        atomic_write_json(&path, &cfg)
+    }
+
     pub fn load_all_scoped_configs(&self, is_plugin: bool) -> HashMap<String, Value> {
         let mut map = HashMap::new();
         let root = self
@@ -458,5 +476,35 @@ mod write_tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+}
+#[cfg(test)]
+mod plugin_switch_tests {
+    use super::*;
+
+    #[test]
+    fn switch_preserves_other_fields_and_rejects_invalid_config() {
+        let root = std::env::temp_dir().join(format!("minus-one-switch-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let store = StorageService {
+            exe_dir: root.clone(),
+            data_dir: root.clone(),
+            is_msix: false,
+            is_portable: true,
+        };
+        let id = "plugin.clock";
+        assert!(store.save_plugin_switch(id, "showSeconds", true));
+        let data = serde_json::json!({"cities":["Asia/Tokyo"],"showSeconds":true});
+        assert!(store.save_scoped_config(true, id, &data));
+        assert!(store.save_plugin_switch(id, "showSeconds", false));
+        assert!(!store.save_plugin_switch(id, "cities", false));
+        let saved = store.load_scoped_config(true, id).unwrap();
+        assert_eq!(saved["cities"], data["cities"]);
+        assert_eq!(saved["showSeconds"], false);
+        let file = store.scoped_dir(true, id).join("config.json");
+        fs::write(&file, "{").unwrap();
+        assert!(!store.save_plugin_switch(id, "showSeconds", true));
+        assert_eq!(fs::read_to_string(file).unwrap(), "{");
+        fs::remove_dir_all(root).unwrap();
     }
 }

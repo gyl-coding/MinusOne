@@ -9,6 +9,7 @@ pub mod services;
 pub mod sidebar;
 pub mod storage;
 pub mod win32;
+mod widget_blur;
 
 use crate::licensing::LicenseService;
 use crate::plugins::WidgetPluginManager;
@@ -33,6 +34,25 @@ pub(crate) const WEBVIEW_BROWSER_ARGS: &str = "--process-per-site --disable-feat
 #[tauri::command]
 async fn host_message(core: State<'_, Arc<AppCore>>, msg: Value) -> Result<(), String> {
     let c = core.inner().clone();
+    // 几何变化按到达顺序提交，避免滚动结束后旧坐标覆盖新坐标。
+    if msg["type"] == "widgetBlurScroll" {
+        if let Some(offset) = msg["offsetY"].as_i64() {
+            c.app.run_on_main_thread(move || widget_blur::scroll(offset as f32))
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    if msg["type"] == "widgetBlurRegions" {
+        let rects = serde_json::from_value::<Vec<[f32; 5]>>(msg["rects"].clone())
+            .map_err(|e| e.to_string())?;
+        let hwnd = c.state.lock().hwnd;
+        let level = msg["level"].as_i64().unwrap_or(0).clamp(0, 100) as i32;
+        if hwnd != 0 && rects.len() <= 128 {
+            c.app.run_on_main_thread(move || widget_blur::update(hwnd, level, &rects))
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     tauri::async_runtime::spawn(async move {
         c.handle_web_message(msg).await;
     });

@@ -73,6 +73,13 @@
           <span>布局与组件</span>
         </button>
 
+        <button type="button" class="st-nav-item" data-tab="plugins" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-blue">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"/></svg>
+          </span>
+          <span>插件设置</span>
+        </button>
+
         <button type="button" class="st-nav-item" data-tab="behavior" role="tab" aria-selected="false">
           <span class="st-nav-ic ic-orange">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/><path d="M9 12h3m0 0-1.5-1.5M12 12l-1.5 1.5"/></svg>
@@ -92,6 +99,12 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
           </span>
           <span>数据与关于</span>
+        </button>
+        <button type="button" class="st-nav-item" data-launch="https://gyl-coding.github.io/gyl_coding/">
+          <span class="st-nav-ic ic-mint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10" cy="7" r="4"/><path d="M2 21a8 8 0 0 1 15-4M16 4h6v6m0-6-6 6"/></svg>
+          </span>
+          <span>关于作者</span><span aria-hidden="true">↗</span>
         </button>
       </nav>
 
@@ -264,6 +277,16 @@
               <input type="range" class="st-rng" id="rngWidgetTrans" min="0" max="100" step="1" value="10" />
             </div>
           </div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <label class="st-card-title" for="rngWidgetBlur">背景模糊</label>
+              <div class="st-card-sub">模糊小组件背后的窗口或壁纸，0% 保留原有毛玻璃效果</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblWidgetBlur">0%</b>
+              <input type="range" class="st-rng" id="rngWidgetBlur" min="0" max="100" value="0" />
+            </div>
+          </div>
         </div>
 
         <div class="st-group">
@@ -375,6 +398,12 @@
         </div>
       </section>
 
+      <section class="st-page" data-page="plugins">
+        <header class="st-head"><h1>插件设置</h1></header>
+        <div id="pluginSettings"></div>
+        <div id="pluginSettingsStatus" class="st-card-sub" role="status"></div>
+      </section>
+
       <!-- 4. 呼出与窗口 -->
       <section class="st-page" data-page="behavior">
         <header class="st-head">
@@ -453,7 +482,7 @@
         <header class="st-head st-head-row">
           <div>
             <h1>通知</h1>
-            <p>全局毛玻璃横幅提醒与 Windows 系统通知接管</p>
+            <p>横幅提醒与 Windows 系统通知收录</p>
           </div>
           <button type="button" class="st-btn" id="btnTestNotify">预览通知</button>
         </header>
@@ -474,8 +503,8 @@
           <div class="st-ntf-opts" id="ntfOpts">
             <div class="st-card st-clickable" id="rowTakeoverSysNtf" data-bool="takeoverSystemNotifications">
               <div class="st-card-info">
-                <div class="st-card-title">接管系统所有通知</div>
-                <div class="st-card-sub" id="lblTakeoverSysNtfSub">按应用分组与时间折叠展示，点击直达对应应用并清理通知（仅驻留内存，退出时清空）</div>
+                <div class="st-card-title">静默收录系统通知</div>
+                <div class="st-card-sub" id="lblTakeoverSysNtfSub">保留 Windows 横幅，按应用分组收录到通知栏，不再重复弹窗</div>
               </div>
               <div class="st-card-ctl">
                 <button type="button" class="st-btn st-btn-sm is-hidden" id="btnSysNtfPerm">打开系统权限</button>

@@ -272,6 +272,8 @@ pub struct AppSettings {
     pub widget_transparent: bool,
     #[serde(default = "default_widget_transparency")]
     pub widget_transparency: i32,
+    #[serde(default)]
+    pub widget_background_blur: i32,
     #[serde(default = "default_weather_loc")]
     pub weather_location_id: String,
     #[serde(default = "default_weather_city")]
@@ -363,6 +365,7 @@ impl AppSettings {
             language: default_language(),
             widget_transparent: true,
             widget_transparency: 10,
+            widget_background_blur: 0,
             weather_location_id: default_weather_loc(),
             weather_city_name: default_weather_city(),
             weather_parent_city: default_weather_city(),
@@ -425,7 +428,17 @@ impl LicenseStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PluginSwitch {
+    pub key: String,
+    pub label: String,
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WebPluginDescriptor {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<PluginSwitch>,
     pub id: String,
     pub name: String,
     pub description: String,

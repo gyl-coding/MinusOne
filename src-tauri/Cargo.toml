@@ -29,6 +29,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # 与 WebView2 绑定共用锁文件中已有的字符串类型。
 windows-strings = "0.5"
+windows-core = "0.58"
 tauri = { version = "2", features = ["tray-icon", "image-ico", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -50,6 +51,13 @@ flate2 = "1"
 [dependencies.windows]
 version = "0.58"
 features = [
+  "implement",
+  "Foundation_Numerics",
+  "Graphics_Effects",
+  "System",
+  "UI_Composition_Desktop",
+  "Win32_System_WinRT_Composition",
+  "Win32_System_WinRT_Graphics_Direct2D",
   "Foundation",
   "Foundation_Collections",
   "ApplicationModel",
