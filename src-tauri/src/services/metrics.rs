@@ -161,6 +161,15 @@ impl SystemMetricsService {
         svc
     }
 
+    // 仅展示电量时无需唤醒 PDH 或枚举网络、磁盘。
+    pub fn battery_snapshot() -> serde_json::Value {
+        let (battery, charging, present, remaining) = sample_battery();
+        serde_json::json!({
+            "battery": battery, "isCharging": charging,
+            "hasBattery": present, "batteryRemainingSec": remaining
+        })
+    }
+
     pub fn sample(&self) -> MetricsSnapshot {
         let _ = self.pdh_wake.try_send(());
 

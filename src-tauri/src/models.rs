@@ -9,7 +9,8 @@ pub const MIN_COLS: i32 = 2;
 pub const FREE_MAX_COLS: i32 = 3;
 pub const MAX_COLS: i32 = 64;
 
-pub const EDGE_MARGIN_RIGHT: f64 = 12.0;
+// 仅用于计算最大列数，保持原有的可用宽度。
+const COLUMN_WIDTH_RESERVE: f64 = 24.0;
 pub const EDGE_MARGIN_TOP: f64 = 48.0;
 pub const EDGE_MARGIN_BOTTOM: f64 = 10.0;
 pub const PANEL_PAD_TOP: f64 = 12.0;
@@ -31,7 +32,7 @@ pub fn calculate_panel_height(work_height_dip: f64) -> f64 {
 }
 
 pub fn calculate_max_columns_for_screen(work_area_width_dip: f64) -> i32 {
-    let usable = work_area_width_dip - EDGE_MARGIN_RIGHT * 2.0 - PAD * 2.0 + GAP;
+    let usable = work_area_width_dip - COLUMN_WIDTH_RESERVE - PAD * 2.0 + GAP;
     let raw = (usable / (UNIT + GAP)).floor() as i32;
     raw.clamp(MIN_COLS, MAX_COLS)
 }

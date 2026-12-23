@@ -1,4 +1,3 @@
-const pad2 = n => String(n).padStart(2, "0");
 
 const BT_BOLT_SVG = '<span class="bt-chg-ic" title="充电中"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z"/></svg></span>';
 
@@ -21,10 +20,6 @@ function esc(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
-}
-
-function formatYmd(y, m0, d) {
-  return `${y}-${pad2(m0 + 1)}-${pad2(d)}`;
 }
 
 function mountNodes(el, html) {
@@ -195,11 +190,15 @@ export function mount(el, ctx) {
       </div>`;
   }
 
+  let lastDisplay = "";
   function render() {
     const m = ctx.getTelemetry()?.metrics || {};
     const btList = ctx.getBluetoothBatteries?.() || [];
     const size = ctx.instance.size;
     const devices = buildDisplayEntries(m, btList);
+    const display = JSON.stringify([size, slimIdx, pageOffset, devices]);
+    if (display === lastDisplay) return;
+    lastDisplay = display;
     stage.dataset.wheelActive = (size !== "Slim" && devices.length > capForSize(size)) ? "1" : "0";
 
     if (size === "Slim") {
@@ -325,24 +324,11 @@ export function mount(el, ctx) {
     render();
   }, { passive: false });
 
-  let lastDayKey = "";
-  function tickClock() {
-    const now = new Date();
-    const dayKey = formatYmd(now.getFullYear(), now.getMonth(), now.getDate());
-    if (lastDayKey && dayKey !== lastDayKey) {
-      lastDayKey = dayKey;
-      render();
-    } else if (!lastDayKey) {
-      lastDayKey = dayKey;
-    }
-  }
-
   render();
 
   return {
     updateTelemetry: () => render(),
     updateBluetooth: () => render(),
-    tickClock,
     onResize: () => render(),
     unmount() {
       nodes.forEach(n => n.remove());

@@ -59,6 +59,7 @@ export function onLanguageChange(fn) {
 // ---------- 25 Built-in Plugins Metadata (name + description in 9 languages) ----------
 // Tuple order: [zh-TW, en, ja, ko, de, fr, es, ru]
 const PLUGIN_NAMES = {
+  "plugin.appusage": ["螢幕使用時間", "Screen Time", "スクリーンタイム", "스크린 타임", "Bildschirmzeit", "Temps d’écran", "Tiempo de pantalla", "Экранное время"],
   "plugin.clock": ["時鐘", "Clock", "時計", "시계", "Uhr", "Horloge", "Reloj", "Часы"],
   "plugin.weather": ["天氣", "Weather", "天気", "날씨", "Wetter", "Météo", "Clima", "Погода"],
   "plugin.sysmon": ["系統佔用", "System Monitor", "システムモニター", "시스템 모니터", "Systemmonitor", "Moniteur système", "Monitor del sistema", "Системный монитор"],
@@ -87,6 +88,16 @@ const PLUGIN_NAMES = {
 };
 
 const PLUGIN_DESCS = {
+  "plugin.appusage": [
+    "查看今日使用時間、螢幕亮起時間和 App 排名。收合後繼續統計，螢幕關閉時暫停。點選色環設定背景播放、通話和忽略的 App。",
+    "See today’s usage, screen-on time and top apps. Tracking continues when collapsed and pauses when the screen turns off. Click the ring to configure playback, calls and excluded apps.",
+    "今日の使用時間、画面点灯時間、アプリ別の順位を表示します。折りたたんでも計測を続け、消灯時に一時停止します。リングをクリックしてバックグラウンド再生、通話、除外アプリを設定できます。",
+    "오늘의 사용 시간, 화면 켜짐 시간, 앱 순위를 확인하세요. 접어도 측정하며 화면이 꺼지면 일시 중지합니다. 링을 클릭해 백그라운드 재생, 통화 및 제외할 앱을 설정하세요.",
+    "Zeigt die heutige Nutzung, die Zeit mit eingeschaltetem Bildschirm und die meistgenutzten Apps. Die Erfassung läuft eingeklappt weiter und pausiert bei ausgeschaltetem Bildschirm. Über den Ring lassen sich Wiedergabe, Anrufe und Ausnahmen einstellen.",
+    "Consultez l’utilisation du jour, le temps d’écran allumé et les apps les plus utilisées. Le suivi continue en mode réduit et s’arrête quand l’écran s’éteint. Cliquez sur l’anneau pour régler la lecture, les appels et les exclusions.",
+    "Consulta el uso de hoy, el tiempo de pantalla encendida y las apps más usadas. El registro continúa al contraer el widget y se pausa al apagarse la pantalla. Pulsa el anillo para configurar la reproducción, las llamadas y las exclusiones.",
+    "Время использования за сегодня, время работы экрана и рейтинг приложений. Учёт продолжается при сворачивании и приостанавливается при выключении экрана. Нажмите на кольцо, чтобы настроить воспроизведение, звонки и исключения."
+  ],
   "plugin.clock": [
     "即時數字與錶盤雙模時鐘，內建農曆節氣、多時區世界時鐘與碼錶",
     "Digital & analog clock with world time zones, lunar calendar, and stopwatch.",
@@ -358,6 +369,7 @@ export function getPluginLocalizedMeta(pluginId, fallbackName = "", fallbackDesc
 // Key: Simplified Chinese source string
 // Value: [zh-TW, en, ja, ko, de, fr, es, ru]
 const PHRASES = {
+  "屏幕时长": PLUGIN_NAMES["plugin.appusage"],
   // === Window Titles & Brand ===
   "MinusOne 设置": ["MinusOne 設定", "MinusOne Settings", "MinusOne 設定", "MinusOne 설정", "MinusOne Einstellungen", "Paramètres MinusOne", "Ajustes de MinusOne", "Настройки MinusOne"],
   "MinusOne 截图标注": ["MinusOne 截圖標註", "MinusOne Screenshot Editor", "MinusOne スクリーンショット編集", "MinusOne 스크린샷 편집", "MinusOne Screenshot-Editor", "MinusOne Éditeur de capture", "MinusOne Editor de capturas", "MinusOne Редактор снимков"],

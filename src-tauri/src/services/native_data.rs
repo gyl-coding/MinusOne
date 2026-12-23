@@ -1736,12 +1736,12 @@ fn ensure_photo_thumbnail(src: &Path, cache_dir: &Path) -> Option<String> {
     Some(name)
 }
 
-fn request_fresh_smtc_manager() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
+pub(super) fn request_fresh_smtc_manager() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
     let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?;
     op.get().ok()
 }
 
-fn is_session_playing(sess: &GlobalSystemMediaTransportControlsSession) -> bool {
+pub(super) fn is_session_playing(sess: &GlobalSystemMediaTransportControlsSession) -> bool {
     sess.GetPlaybackInfo()
         .and_then(|p| p.PlaybackStatus())
         .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
@@ -2270,7 +2270,7 @@ fn read_session_cover_data_url(
     ))
 }
 
-fn friendly_player_name(app_id: &str) -> String {
+pub(super) fn friendly_player_name(app_id: &str) -> String {
     let low = app_id.to_ascii_lowercase();
     let mapped = if low.contains("qqmusic") {
         "QQ 音乐"

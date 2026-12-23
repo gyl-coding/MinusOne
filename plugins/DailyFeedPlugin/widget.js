@@ -64,11 +64,16 @@ function fmtHot(v) {
   return s.slice(0, 8);
 }
 
-function fmtHm(ts) {
+function formatRefreshTime(ts, lang) {
   if (!ts) return "";
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return "";
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const day = d.getDate();
+  const hour = String(d.getHours()).padStart(2, "0");
+  if (lang === "zh-TW" || lang === "ja") return `${day}日${hour}時`;
+  if (lang === "ko") return `${day}일${hour}시`;
+  if (!lang || lang.startsWith("zh")) return `${day}日${hour}时`;
+  return `${day} · ${hour}:00`;
 }
 
 export function mount(el, ctx) {
@@ -144,7 +149,7 @@ export function mount(el, ctx) {
           const parsed = JSON.parse(raw);
           if (parsed?.items?.length) {
             cacheMap.set(tabKey, parsed);
-            if (Date.now() - (parsed.ts || 0) < meta.ttl) {
+            if (parsed.version === 2 && Date.now() - (parsed.ts || 0) < meta.ttl) {
               if (!unmounted) render();
               return;
             }
@@ -161,7 +166,7 @@ export function mount(el, ctx) {
         const json = await fetchJson("https://60s.viki.moe/v2/60s");
         const arr = json?.data?.news;
         if (Array.isArray(arr) && arr.length) {
-          items = arr.slice(0, 12).map((line, i) => ({
+          items = arr.map((line, i) => ({
             title: String(line).replace(/^\d+[、.\s]+/, "").trim(),
             meta: `${i + 1}`,
             url: ""
@@ -172,7 +177,7 @@ export function mount(el, ctx) {
           const json = await fetchJson("https://60s.viki.moe/v2/today_in_history");
           const arr = json?.data?.items;
           if (Array.isArray(arr) && arr.length) {
-            items = arr.slice(0, 12).map(it => ({
+            items = arr.map(it => ({
               title: String(it.title || "").trim(),
               meta: String(it.year || ""),
               url: /^https:\/\//i.test(it.link || "") ? it.link : ""
@@ -185,7 +190,7 @@ export function mount(el, ctx) {
           const json = await fetchJson(`https://baike.baidu.com/cms/home/eventsOnHistory/${mm}.json`);
           const arr = json?.[mm]?.[`${mm}${dd}`];
           if (Array.isArray(arr) && arr.length) {
-            items = arr.slice(0, 12).map(it => ({
+            items = arr.map(it => ({
               title: stripTags(it.title),
               meta: String(it.year || ""),
               url: /^https:\/\//i.test(it.link || "") ? it.link : ""
@@ -196,7 +201,7 @@ export function mount(el, ctx) {
         const json = await fetchJson(`https://uapis.cn/api/v1/misc/hotboard?type=${encodeURIComponent(tabKey)}`);
         const arr = json?.list;
         if (Array.isArray(arr) && arr.length) {
-          items = arr.slice(0, 12).map(it => ({
+          items = arr.map(it => ({
             title: String(it.title || "").trim(),
             meta: fmtHot(it.hot_value || it.hot || ""),
             url: /^https:\/\//i.test(it.url || "") ? it.url : ""
@@ -205,7 +210,7 @@ export function mount(el, ctx) {
       }
 
       if (items.length) {
-        const entry = { ts: Date.now(), items };
+        const entry = { version: 2, ts: Date.now(), items };
         cacheMap.set(tabKey, entry);
         try { ctx.writeCache(cacheKey, JSON.stringify(entry)); } catch {}
       }
@@ -217,19 +222,69 @@ export function mount(el, ctx) {
     }
   }
 
+  function bindList(list, size, previousCount, previousTop) {
+    const box = root.querySelector(".feed-list");
+    const batch = size === "Small" ? 3 : size === "Medium" ? 4 : 9;
+    let count = 0;
+
+    function appendRows(amount) {
+      const start = count;
+      count = Math.min(list.length, start + amount);
+      box.insertAdjacentHTML("beforeend", list.slice(start, count).map((item, offset) => {
+        const i = start + offset;
+        return `
+          <button type="button" class="feed-row" data-open-idx="${i}">
+            <span class="feed-rank r${i + 1}">${i + 1}</span>
+            <span class="feed-title">${esc(item.title)}</span>
+            ${size !== "Small" && item.meta ? `<span class="feed-meta">${esc(item.meta)}</span>` : ""}
+          </button>`;
+      }).join(""));
+    }
+
+    appendRows(previousCount || batch);
+    // 首批不足以滚动时继续补齐，避免无法触发下一页。
+    function fillViewport() {
+      while (count < list.length && box.clientHeight && box.scrollHeight <= box.clientHeight + 1) {
+        appendRows(batch);
+      }
+    }
+    fillViewport();
+    box.scrollTop = previousTop;
+    box.addEventListener("scroll", () => {
+      if (count < list.length && box.scrollHeight - box.scrollTop - box.clientHeight <= 24) {
+        appendRows(batch);
+      }
+    }, { passive: true });
+    return fillViewport;
+  }
+
+  let renderedTab;
+  let fillList;
+  const resizeObserver = new ResizeObserver(() => fillList?.());
+  resizeObserver.observe(root);
+
   function render() {
+    const previous = renderedTab === cfg.tab ? root.querySelector(".feed-list") : null;
+    const previousTop = previous?.scrollTop || 0;
+    const previousCount = previousTop ? previous.childElementCount : 0;
+    renderedTab = cfg.tab;
+    fillList = null;
     const sz = ctx.instance.size || "Large";
     el.dataset.size = sz;
     const list = currentList();
     const tabMeta = TABS.find(t => t.key === cfg.tab) || TABS[0];
-    const updatedTs = cacheMap.get(cfg.tab)?.ts || 0;
+    // 各频道独立读取最近一次成功更新的时间，离线或刷新失败时不改写。
+    const updated = formatRefreshTime(cacheMap.get(cfg.tab)?.ts, ctx.getLanguage?.());
+    const stamp = updated ? `<span class="feed-time" data-no-i18n>${updated}</span>` : "";
+    const status = toastText ? `<span class="feed-time">${esc(toastText)}</span>` : stamp;
 
     if (sz === "Slim") {
-      const idx = list.length ? (slimIdx % Math.min(5, list.length)) : 0;
+      const idx = list.length ? (slimIdx % list.length) : 0;
       const top = list[idx] || { title: "今日热榜", url: "" };
       root.innerHTML = `
-        <div class="feed-slim">
+        <div class="feed-slim${stamp ? " has-time" : ""}" data-wheel-active="1">
           <button type="button" class="feed-slim-badge" data-act="cycle-tab" title="点击切换榜单">${ICON_FLAME}<span>${esc(tabMeta.short)}</span></button>
+          ${stamp}
           <div class="feed-slim-txt" data-open-idx="${idx}" title="${esc(top.title)}">${esc(top.title)}</div>
           <button type="button" class="feed-ico-btn" data-act="next-slim" title="下一条">${ICON_NEXT}</button>
         </div>`;
@@ -239,16 +294,14 @@ export function mount(el, ctx) {
     if (sz === "Small") {
       root.innerHTML = `
         <div class="feed-head">
-          <button type="button" class="feed-tab-cycle" data-act="cycle-tab" title="点击切换热榜频道">${ICON_FLAME}<span>${esc(tabMeta.label)}</span></button>
-          <button type="button" class="feed-ico-btn${loading ? " is-spin" : ""}" data-act="refresh" title="刷新">${ICON_REFRESH}</button>
+          <button type="button" class="feed-tab-cycle" data-act="cycle-tab" aria-label="点击切换热榜频道">${ICON_FLAME}<span>${esc(stamp ? tabMeta.short : tabMeta.label)}</span></button>
+          <div class="feed-head-r">
+            ${status}
+            <button type="button" class="feed-ico-btn${loading ? " is-spin" : ""}" data-act="refresh" aria-label="刷新">${ICON_REFRESH}</button>
+          </div>
         </div>
-        <div class="feed-list sm">
-          ${list.slice(0, 3).map((item, i) => `
-            <button type="button" class="feed-row" data-open-idx="${i}" title="${esc(item.title)}">
-              <span class="feed-rank r${i + 1}">${i + 1}</span>
-              <span class="feed-title">${esc(item.title)}</span>
-            </button>`).join("")}
-        </div>`;
+        <div class="feed-list sm"></div>`;
+      fillList = bindList(list, sz, previousCount, previousTop);
       return;
     }
 
@@ -260,18 +313,12 @@ export function mount(el, ctx) {
             ${medTabs.map(t => `<button type="button" class="feed-tab${t.key === cfg.tab ? " is-on" : ""}" data-tab="${t.key}">${esc(t.short)}</button>`).join("")}
           </div>
           <div class="feed-head-r">
-            ${toastText ? `<span class="feed-time">${esc(toastText)}</span>` : (updatedTs ? `<span class="feed-time">${esc(fmtHm(updatedTs))}</span>` : "")}
-            <button type="button" class="feed-ico-btn${loading ? " is-spin" : ""}" data-act="refresh" title="刷新">${ICON_REFRESH}</button>
+            ${status}
+            <button type="button" class="feed-ico-btn${loading ? " is-spin" : ""}" data-act="refresh" aria-label="刷新">${ICON_REFRESH}</button>
           </div>
         </div>
-        <div class="feed-list med">
-          ${list.slice(0, 4).map((item, i) => `
-            <button type="button" class="feed-row" data-open-idx="${i}" title="${esc(item.title)}">
-              <span class="feed-rank r${i + 1}">${i + 1}</span>
-              <span class="feed-title">${esc(item.title)}</span>
-              ${item.meta ? `<span class="feed-meta">${esc(item.meta)}</span>` : ""}
-            </button>`).join("")}
-        </div>`;
+        <div class="feed-list med"></div>`;
+      fillList = bindList(list, sz, previousCount, previousTop);
       return;
     }
 
@@ -282,19 +329,25 @@ export function mount(el, ctx) {
           ${TABS.map(t => `<button type="button" class="feed-tab${t.key === cfg.tab ? " is-on" : ""}" data-tab="${t.key}">${esc(t.short)}</button>`).join("")}
         </div>
         <div class="feed-head-r">
-          ${toastText ? `<span class="feed-time">${esc(toastText)}</span>` : ""}
-          <button type="button" class="feed-ico-btn${loading ? " is-spin" : ""}" data-act="refresh" title="刷新榜单">${ICON_REFRESH}</button>
+          ${status}
+          <button type="button" class="feed-ico-btn${loading ? " is-spin" : ""}" data-act="refresh" aria-label="刷新榜单">${ICON_REFRESH}</button>
         </div>
       </div>
-      <div class="feed-list lg">
-        ${list.slice(0, 9).map((item, i) => `
-          <button type="button" class="feed-row" data-open-idx="${i}" title="${esc(item.title)}">
-            <span class="feed-rank r${i + 1}">${i + 1}</span>
-            <span class="feed-title">${esc(item.title)}</span>
-            ${item.meta ? `<span class="feed-meta">${esc(item.meta)}</span>` : ""}
-          </button>`).join("")}
-      </div>`;
+      <div class="feed-list lg"></div>`;
+    fillList = bindList(list, sz, previousCount, previousTop);
   }
+
+  let lastWheel = -Infinity;
+  root.addEventListener("wheel", e => {
+    if (!e.target.closest(".feed-slim") || ctx.isEditing?.() || !e.deltaY || e.ctrlKey) return;
+    const total = currentList().length;
+    if (total < 2) return;
+    e.preventDefault();
+    if (e.timeStamp - lastWheel < 150) return;
+    lastWheel = e.timeStamp;
+    slimIdx = (slimIdx + Math.sign(e.deltaY) + total) % total;
+    render();
+  }, { passive: false });
 
   root.addEventListener("click", e => {
     if (ctx.isEditing?.()) return;
@@ -334,7 +387,7 @@ export function mount(el, ctx) {
       render();
       loadTab(cfg.tab, false);
     } else if (act === "next-slim") {
-      slimIdx = (slimIdx + 1) % Math.max(1, Math.min(5, currentList().length));
+      slimIdx = (slimIdx + 1) % Math.max(1, currentList().length);
       render();
     } else if (act === "refresh") {
       loadTab(cfg.tab, true);
@@ -346,18 +399,20 @@ export function mount(el, ctx) {
     loadTab(cfg.tab, false);
   }
 
-  const timer = isPreview ? null : setInterval(() => {
+  const cancelRefresh = isPreview ? null : ctx.setVisibleInterval(() => {
     if (document.body.classList.contains("paused")) return;
     loadTab(cfg.tab, false);
   }, HOT_TTL);
 
   return {
+    onLanguageChanged: render,
     onResize() {
       render();
     },
     unmount() {
       unmounted = true;
-      if (timer) clearInterval(timer);
+      resizeObserver.disconnect();
+      cancelRefresh?.();
       if (toastTimer) clearTimeout(toastTimer);
       for (const ctrl of inflight) {
         try { ctrl.abort(); } catch {}

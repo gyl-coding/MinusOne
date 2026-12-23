@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::{GUID, PCWSTR};
+use windows::core::{Interface, GUID, PCWSTR};
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
     BluetoothLEScanningMode,
@@ -19,7 +19,7 @@ use windows::Devices::Bluetooth::{
     BluetoothCacheMode, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
 };
 use windows::Devices::Enumeration::DeviceInformation;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{IReference, PropertyValue, TimeSpan, TypedEventHandler};
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW,
@@ -94,6 +94,9 @@ impl SplitBleReading {
         parts.join(" · ")
     }
 }
+
+const MIN_BLE_RSSI: i16 = -78;
+const BLE_PUSH_SECONDS: u64 = 3;
 
 struct BtInner {
     ble_readings: HashMap<String, SplitBleReading>,
@@ -171,10 +174,25 @@ impl BluetoothBatteryService {
     }
 
     fn start_passive_ble_watcher(&self) {
-        let Ok(watcher) = BluetoothLEAdvertisementWatcher::new() else {
-            return;
-        };
-        let _ = watcher.SetScanningMode(BluetoothLEScanningMode::Passive);
+        // 优先由系统过滤弱信号和重复广播，旧驱动不支持时使用原来的默认监听。
+        if self.try_start_watcher(true).is_err() {
+            let _ = self.try_start_watcher(false);
+        }
+    }
+
+    fn try_start_watcher(&self, filtered: bool) -> windows::core::Result<()> {
+        let watcher = BluetoothLEAdvertisementWatcher::new()?;
+        watcher.SetScanningMode(BluetoothLEScanningMode::Passive)?;
+        if filtered {
+            let filter = watcher.SignalStrengthFilter()?;
+            let threshold: IReference<i16> = PropertyValue::CreateInt16(MIN_BLE_RSSI)?.cast()?;
+            // WinRT 用 100 纳秒表示一个时间单位。
+            let interval: IReference<TimeSpan> = PropertyValue::CreateTimeSpan(TimeSpan {
+                Duration: BLE_PUSH_SECONDS as i64 * 10_000_000,
+            })?.cast()?;
+            filter.SetInRangeThresholdInDBm(&threshold)?;
+            filter.SetSamplingInterval(&interval)?;
+        }
         let svc = self.clone();
         let handler = TypedEventHandler::<
             BluetoothLEAdvertisementWatcher,
@@ -185,14 +203,18 @@ impl BluetoothBatteryService {
             }
             Ok(())
         });
-        if watcher.Received(&handler).is_ok() && watcher.Start().is_ok() {
-            self.inner.lock().watcher = Some(watcher);
+        let token = watcher.Received(&handler)?;
+        if let Err(err) = watcher.Start() {
+            let _ = watcher.RemoveReceived(token);
+            return Err(err);
         }
+        self.inner.lock().watcher = Some(watcher);
+        Ok(())
     }
 
     fn on_ble_advertisement(&self, args: &BluetoothLEAdvertisementReceivedEventArgs) {
         let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
-        if rssi < -78 {
+        if rssi < MIN_BLE_RSSI {
             return;
         }
         let Ok(adv) = args.Advertisement() else {
@@ -262,7 +284,7 @@ impl BluetoothBatteryService {
             if changed
                 && st
                     .last_live_push
-                    .map(|t| t.elapsed() >= Duration::from_secs(3))
+                    .map(|t| t.elapsed() >= Duration::from_secs(BLE_PUSH_SECONDS))
                     .unwrap_or(true)
             {
                 st.last_live_push = Some(Instant::now());

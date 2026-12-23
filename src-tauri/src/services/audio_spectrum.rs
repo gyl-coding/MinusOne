@@ -24,7 +24,7 @@ const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
 const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_D1: u32 = 0x0000_0003;
 const KSDATAFORMAT_SUBTYPE_PCM_D1: u32 = 0x0000_0001;
 
-type SpectrumCallback = Arc<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
+type SpectrumCallback = Arc<dyn Fn([u8; BAND_COUNT]) + Send + Sync + 'static>;
 
 pub struct AudioSpectrumService {
     active: Arc<AtomicBool>,
@@ -297,7 +297,7 @@ fn run_capture_session(
         });
         if changed {
             last_sent = quantized;
-            on_bands(quantized.to_vec());
+            on_bands(quantized);
         }
 
         wait_interruptible(wake, Duration::from_millis(42));

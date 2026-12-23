@@ -299,7 +299,7 @@ export function mount(el, ctx) {
     refreshImage(false);
   }
 
-  const timer = isPreview ? null : setInterval(() => {
+  const cancelRefresh = isPreview ? null : ctx.setVisibleInterval(() => {
     if (document.body.classList.contains("paused")) return;
     refreshImage(true);
   }, AUTO_ROTATE_MS);
@@ -311,7 +311,7 @@ export function mount(el, ctx) {
     unmount() {
       unmounted = true;
       loadGen++;
-      if (timer) clearInterval(timer);
+      cancelRefresh?.();
       for (const ctrl of inflight) {
         try { ctrl.abort(); } catch {}
       }

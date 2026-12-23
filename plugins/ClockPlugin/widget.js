@@ -208,7 +208,9 @@ export function mount(el, ctx) {
     const h = d.getHours(), m = d.getMinutes(), s = d.getSeconds();
     const size = ctx.instance.size;
 
-    tEl.innerHTML = `${pad2(h)}:${pad2(m)}<em class="clk-sec">:${pad2(s)}</em>`;
+    const hm = `${pad2(h)}:${pad2(m)}`;
+    if (tEl.firstChild.nodeValue !== hm) tEl.firstChild.nodeValue = hm;
+    if (cfg.showSeconds) tEl.lastElementChild.firstChild.nodeValue = ":" + pad2(s);
 
     if (size === "Medium" || size === "Large") {
       const hrDeg = ((h % 12) + m / 60) * 30;
@@ -216,7 +218,7 @@ export function mount(el, ctx) {
       const scDeg = s * 6;
       hrHand.setAttribute("transform", `rotate(${hrDeg.toFixed(1)} 40 40)`);
       mnHand.setAttribute("transform", `rotate(${mnDeg.toFixed(1)} 40 40)`);
-      scHand.setAttribute("transform", `rotate(${scDeg} 40 40)`);
+      if (cfg.showSeconds) scHand.setAttribute("transform", `rotate(${scDeg} 40 40)`);
     }
 
     const minKey = `${size}|${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${h}:${m}|${cfg.cities.join(",")}`;
@@ -261,6 +263,7 @@ export function mount(el, ctx) {
     e.stopPropagation();
     if (ctx.isEditing()) return;
     cfg.showSeconds = !cfg.showSeconds;
+    ctx.clockChanged?.();
     ctx.savePluginConfig(cfg);
     syncSecondsState();
     tickClock();
@@ -317,13 +320,11 @@ export function mount(el, ctx) {
     if (swRunning) {
       swAccumMs += Date.now() - swStartMs;
       swRunning = false;
-      if (swTimer) { clearInterval(swTimer); swTimer = null; }
+      if (swTimer) { swTimer(); swTimer = null; }
     } else {
       swStartMs = Date.now();
       swRunning = true;
-      swTimer = setInterval(() => {
-        if (!document.body.classList.contains("paused")) renderStopwatch();
-      }, 120);
+      swTimer = ctx.setVisibleInterval(renderStopwatch, 120);
     }
     renderStopwatch();
   });
@@ -333,20 +334,22 @@ export function mount(el, ctx) {
     if (ctx.isEditing()) return;
     swRunning = false;
     swAccumMs = 0;
-    if (swTimer) { clearInterval(swTimer); swTimer = null; }
+    if (swTimer) { swTimer(); swTimer = null; }
     renderStopwatch();
   });
 
   tickClock();
 
   return {
+    clockRate: () => cfg.showSeconds || ["Medium", "Large"].includes(ctx.instance.size) ? "second" : "minute",
     tickClock,
     onResize() {
       lastMinuteKey = "";
+      ctx.clockChanged?.();
       tickClock();
     },
     unmount() {
-      if (swTimer) { clearInterval(swTimer); swTimer = null; }
+      if (swTimer) { swTimer(); swTimer = null; }
       nodes.forEach(n => n.remove());
       el.classList.remove("w-clock");
       delete el.dataset.showSec;

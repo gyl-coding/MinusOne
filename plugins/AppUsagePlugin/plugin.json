@@ -1,0 +1,13 @@
+{
+  "id": "plugin.appusage",
+  "name": "屏幕时长",
+  "description": "查看应用使用、亮屏时长及应用排行。折叠后继续统计，息屏暂停。点击色环设置后台播放、通话和忽略应用。",
+  "version": "1.1.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "webEntry": "widget.js"
+}

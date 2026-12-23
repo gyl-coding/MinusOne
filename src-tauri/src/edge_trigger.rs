@@ -25,7 +25,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const TIMER_HOVER: usize = 1;
-const TIMER_GUARD: usize = 2;
 
 struct EdgeState {
     hwnd: isize,
@@ -45,7 +44,6 @@ struct EdgeState {
     win_h: i32,
     should_suppress: Arc<dyn Fn() -> bool + Send + Sync>,
     on_triggered: Arc<dyn Fn() + Send + Sync>,
-    on_env_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -58,7 +56,6 @@ impl EdgeTriggerWindow {
         delay_ms: i32,
         should_suppress: impl Fn() -> bool + Send + Sync + 'static,
         on_triggered: impl Fn() + Send + Sync + 'static,
-        on_env_changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let clamped_delay = delay_ms.clamp(40, 1000) as u32;
         let state = Arc::new(Mutex::new(EdgeState {
@@ -79,7 +76,6 @@ impl EdgeTriggerWindow {
             win_h: 400,
             should_suppress: Arc::new(should_suppress),
             on_triggered: Arc::new(on_triggered),
-            on_env_changed: Arc::new(on_env_changed),
         }));
 
         unsafe {
@@ -139,7 +135,6 @@ impl EdgeTriggerWindow {
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             promote_topmost(hwnd);
-            let _ = SetTimer(hwnd, TIMER_GUARD, 75, None);
         }
     }
 
@@ -150,6 +145,7 @@ impl EdgeTriggerWindow {
                 return;
             }
             st.visible = false;
+            st.tracking_leave = false;
             st.hovered = false;
             st.cursor_at_edge_active = false;
             st.hover_timer_active = false;
@@ -157,7 +153,6 @@ impl EdgeTriggerWindow {
         };
         unsafe {
             let _ = KillTimer(hwnd, TIMER_HOVER);
-            let _ = KillTimer(hwnd, TIMER_GUARD);
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
@@ -197,7 +192,7 @@ impl EdgeTriggerWindow {
     }
 
     pub fn refresh_suppression_state(&self) {
-        let (hwnd, visible, delay_ms, sup_fn, env_fn) = {
+        let (hwnd, visible, delay_ms, sup_fn) = {
             let st = self.inner.lock();
             if st.hwnd == 0 || !st.visible {
                 return;
@@ -207,7 +202,6 @@ impl EdgeTriggerWindow {
                 st.visible,
                 st.delay_ms,
                 st.should_suppress.clone(),
-                st.on_env_changed.clone(),
             )
         };
         if !visible {
@@ -219,9 +213,8 @@ impl EdgeTriggerWindow {
 
         let m = primary_screen_metrics();
         if suppress {
-            let (x, y, w, h, changed, fg_changed) = {
+            let (x, y, w, h, changed) = {
                 let mut st = self.inner.lock();
-                let fg_ch = cur_fg != 0 && cur_fg != st.last_fg_hwnd;
                 if cur_fg != 0 {
                     st.last_fg_hwnd = cur_fg;
                 }
@@ -235,19 +228,16 @@ impl EdgeTriggerWindow {
                 st.hovered = false;
                 let ch = !st.suppressed;
                 st.suppressed = true;
-                (st.win_x, st.win_y, st.win_w, st.win_h, ch, fg_ch)
+                (st.win_x, st.win_y, st.win_w, st.win_h, ch)
             };
             set_click_through(hwnd, true);
             if changed {
                 paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, true);
             }
-            if changed || fg_changed {
-                env_fn();
-            }
             return;
         }
 
-        let (need_promote, env_changed) = {
+        let need_promote = {
             let mut st = self.inner.lock();
             let fg_changed = cur_fg != 0 && cur_fg != st.last_fg_hwnd;
             if cur_fg != 0 {
@@ -257,14 +247,11 @@ impl EdgeTriggerWindow {
                 st.fg_changed_at = Some(Instant::now());
             }
             let was_sup = st.suppressed;
-            (was_sup || fg_changed, was_sup || fg_changed)
+            was_sup || fg_changed
         };
         set_click_through(hwnd, false);
         if need_promote {
             promote_topmost(hwnd);
-        }
-        if env_changed {
-            env_fn();
         }
 
         let (cx, cy) = get_cursor_pos_px();
@@ -348,7 +335,14 @@ unsafe extern "system" fn edge_wnd_proc(
             }
         }
         WM_MOUSEMOVE => {
-            let sup_fn = state_mutex.lock().should_suppress.clone();
+            // 进入触发区域时复核一次，避免每个像素移动都重新枚举窗口。
+            let sup_fn = {
+                let st = state_mutex.lock();
+                if !st.visible || (st.tracking_leave && st.hover_timer_active) {
+                    return LRESULT(0);
+                }
+                st.should_suppress.clone()
+            };
             if !sup_fn() && !is_mouse_button_down() {
                 let mut repaint = None;
                 {
@@ -366,7 +360,12 @@ unsafe extern "system" fn edge_wnd_proc(
                     if !st.hovered || !st.hover_timer_active {
                         st.hovered = true;
                         st.hover_timer_active = true;
-                        let _ = SetTimer(hwnd, TIMER_HOVER, st.delay_ms, None);
+                        let (cx, _) = get_cursor_pos_px();
+                        let fast = cx - st.prev_cx >= 10 && st.fg_changed_at
+                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(200));
+                        st.prev_cx = cx;
+                        let delay = if fast { 40 } else { st.delay_ms };
+                        let _ = SetTimer(hwnd, TIMER_HOVER, delay, None);
                         repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h));
                     }
                 }
@@ -429,16 +428,15 @@ unsafe extern "system" fn edge_wnd_proc(
                     (st.should_suppress.clone(), st.on_triggered.clone())
                 };
                 // IMPORTANT: invoke callbacks AFTER releasing state_mutex to avoid reentrant UI-thread deadlock!
-                if !sup_fn() {
+                let (cx, cy) = get_cursor_pos_px();
+                let inside = {
+                    let st = state_mutex.lock();
+                    st.visible && cx >= st.win_x - 2 * st.win_w && cx <= st.win_x + st.win_w + 4
+                        && cy >= st.win_y && cy < st.win_y + st.win_h
+                };
+                if inside && !is_mouse_button_down() && !sup_fn() {
                     trig_fn();
                 }
-            } else if id == TIMER_GUARD {
-                let arc_clone = {
-                    Arc::increment_strong_count(ptr);
-                    Arc::from_raw(ptr)
-                };
-                let wrapper = EdgeTriggerWindow { inner: arc_clone };
-                wrapper.refresh_suppression_state();
             }
             return LRESULT(0);
         }

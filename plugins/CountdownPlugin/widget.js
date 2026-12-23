@@ -343,7 +343,7 @@ export function mount(el, ctx) {
   render();
   checkDueNotifications();
 
-  const timer = isPreview ? null : setInterval(() => {
+  const cancelRefresh = isPreview ? null : ctx.setVisibleInterval(() => {
     if (document.body.classList.contains("paused")) return;
     checkDueNotifications();
     render();
@@ -354,7 +354,7 @@ export function mount(el, ctx) {
       render();
     },
     unmount() {
-      if (timer) clearInterval(timer);
+      cancelRefresh?.();
       el.classList.remove("w-cd");
       root.remove();
     }

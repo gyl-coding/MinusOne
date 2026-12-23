@@ -173,27 +173,21 @@ export function mount(el, ctx) {
     paint();
   }
 
+  // 宿主负责到期提醒。这里仅保留一次到期回调，兼容多个专注实例。
   function ensureTicker() {
-    if (iv) return;
-    iv = setInterval(() => {
+    stopTicker();
+    iv = setTimeout(() => {
       if (!running) return;
-      const left = Math.max(0, Math.ceil((endUnixMs - Date.now()) / 1000));
-      remSec = left;
-      if (left <= 0) {
-        const expiredMs = endUnixMs;
-        const n = nextDeadlineNotificationText();
-        ctx.completeFocusDeadline?.(expiredMs, n.title, n.body);
-        advancePhase(true);
-        return;
-      }
-      if (!document.body.classList.contains("paused")) {
-        paint();
-      }
-    }, 500);
+      if (Date.now() < endUnixMs) return ensureTicker();
+      const n = nextDeadlineNotificationText();
+      ctx.completeFocusDeadline?.(endUnixMs, n.title, n.body);
+      advancePhase(true);
+    }, Math.max(0, endUnixMs - Date.now()));
   }
 
   function stopTicker() {
-    if (iv) { clearInterval(iv); iv = null; }
+    clearTimeout(iv);
+    iv = null;
   }
 
   function toggleRun() {
@@ -212,7 +206,12 @@ export function mount(el, ctx) {
     paint();
   }
 
+  let lastRunning = false;
   function paint() {
+    if (lastRunning !== running) {
+      lastRunning = running;
+      ctx.clockChanged?.();
+    }
     const C = 119.4;
     const ratio = totalSec > 0 ? Math.max(0, Math.min(1, remSec / totalSec)) : 0;
     fg.style.strokeDashoffset = (C - C * ratio).toFixed(1);
@@ -342,6 +341,7 @@ export function mount(el, ctx) {
   paint();
 
   return {
+    clockRate: () => running ? "second" : "day",
     tickClock() {
       if (refreshDay()) paint();
       if (running) {

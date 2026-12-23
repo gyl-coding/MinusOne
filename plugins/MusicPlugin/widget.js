@@ -199,8 +199,7 @@ export function mount(el, ctx) {
     el.classList.toggle("mu-vinyl", !!cfg.vinylMode);
     el.classList.toggle("mu-playing", !!isPlaying);
     if (!cfg.vinylMode) {
-      vinylAngleDeg = 0;
-      artEl.style.transform = "";
+      el.classList.remove("mu-spinning");
     }
     applyArtwork(latestCoverUrl);
     syncPlaybackLoop();
@@ -277,6 +276,7 @@ export function mount(el, ctx) {
   }
   function setVolOpen(open) {
     volOpen = !!open;
+    ctx.clockChanged?.();
     volBox.classList.toggle("open", volOpen);
     if (volOpen && offOpen) setOffOpen(false);
     if (!volOpen) cancelVolHide();
@@ -301,6 +301,7 @@ export function mount(el, ctx) {
   }
   function setOffOpen(open) {
     offOpen = !!open;
+    ctx.clockChanged?.();
     offBox.classList.toggle("open", offOpen);
     if (offOpen && volOpen) setVolOpen(false);
     if (!offOpen) cancelOffHide();
@@ -691,9 +692,9 @@ export function mount(el, ctx) {
   function scheduleNextLyricWake() {
     clearNextLyricWake();
     if (!isPlaying || isSeeking || streamDetect.active || !lyricsLines.length) return;
-    if (document.body.classList.contains("paused")) return;
+    if (isUiPausedOrHidden()) return;
     const sz = ctx.instance.size || "Medium";
-    if (sz !== "Medium" && sz !== "Large") return;
+    if (sz !== "Medium" && (sz !== "Large" || cfg.largeTab === "list")) return;
 
     const pos = getLivePosSec();
     const eff = pos + getEffectiveOffsetSec() + 0.20;
@@ -708,44 +709,82 @@ export function mount(el, ctx) {
     const waitMs = Math.max(35, Math.min(4500, Math.round((lyricsLines[nextIdx].timeSec - eff) * 1000) + 14));
     nextLyricTimer = setTimeout(() => {
       nextLyricTimer = null;
-      if (isPlaying && !isSeeking && !document.body.classList.contains("paused")) {
+      if (isPlaying && !isSeeking && !isUiPausedOrHidden()) {
         renderLyricsAndProgress();
       }
     }, waitMs);
   }
 
-  function ensureLyricTracksBuilt() {
-    const sig = `${currentTrackKey}|${lyricsLines.length}`;
-    if (sig === lyricsSignature) return;
-    lyricsSignature = sig;
-    lastActiveLyricIdx = -2;
-    syncOffsetUi();
-
-    if (!lyricsLines.length) {
-      medTrackEl.innerHTML = "";
-      medTrackEl.style.transform = "translateY(0)";
-      lrcWallEl.innerHTML = "";
-      return;
+  // 保持原来的行高、位移、点击索引和过渡，只挂载可见区域及动画两侧的歌词。
+  function updateLyricWindow(size, index) {
+    const medium = size === "Medium";
+    const sig = `${size}|${currentTrackKey}|${lyricsLines.length}`;
+    if (sig !== lyricsSignature) {
+      lyricsSignature = sig;
+      lastActiveLyricIdx = -2;
+      syncOffsetUi();
+      medTrackEl.replaceChildren();
+      lrcWallEl.replaceChildren();
+      if (!medium) {
+        const wall = document.createElement("div");
+        wall.className = "mu-wall-track";
+        lrcWallEl.append(wall);
+      }
     }
-
-    medTrackEl.innerHTML = lyricsLines.map(ln => `<div class="mu-med-line" data-no-i18n="1">${esc(ln.text)}</div>`).join("");
-    lrcWallEl.innerHTML = `<div class="mu-wall-track">${lyricsLines.map((ln, i) => `<div class="mu-wall-line" data-idx="${i}" data-no-i18n="1">${esc(ln.text)}</div>`).join("")}</div>`;
+    const track = medium ? medTrackEl : lrcWallEl.firstElementChild;
+    const radius = medium ? 5 : 12;
+    const first = Math.max(0, index - radius);
+    const last = Math.min(lyricsLines.length - 1, index + radius);
+    const existing = new Map();
+    for (const line of Array.from(track.children)) {
+      const i = Number(line.dataset.idx);
+      if (i < first || i > last) line.remove();
+      else existing.set(i, line);
+    }
+    for (let i = first; i <= last; i++) {
+      let line = existing.get(i);
+      if (!line) {
+        line = document.createElement("div");
+        line.className = medium ? "mu-med-line" : "mu-wall-line";
+        line.dataset.idx = i;
+        line.dataset.noI18n = "1";
+        line.textContent = lyricsLines[i].text;
+        line.style.cssText = `position:absolute;left:0;right:0;top:${i * (medium ? 18 : 22)}px`;
+        track.insertBefore(line, track.children[i - first] || null);
+      }
+      line.classList.toggle("on", i === index);
+    }
+    return track;
   }
 
+  let lastNotice = "";
   function renderLyricsAndProgress(forceScroll = false) {
     const sz = ctx.instance.size || "Medium";
     const pos = getLivePosSec();
     const ratio = durationSec > 1 ? Math.max(0, Math.min(1, pos / durationSec)) : 0;
     const pctStr = `${(ratio * 100).toFixed(1)}%`;
-    barFill.style.width = pctStr;
-    progDot.style.left = pctStr;
-    timeEl.textContent = `${fmtMmSs(pos)} / ${fmtMmSs(durationSec)}`;
+    if (barFill.style.width !== pctStr) {
+      barFill.style.width = pctStr;
+      progDot.style.left = pctStr;
+    }
+    const timeText = `${fmtMmSs(pos)} / ${fmtMmSs(durationSec)}`;
+    if (timeEl.textContent !== timeText) timeEl.textContent = timeText;
 
-    if (sz !== "Medium" && sz !== "Large") {
+    if ((sz !== "Medium" && sz !== "Large") || (sz === "Large" && cfg.largeTab === "list")) {
       clearNextLyricWake();
+      if (lyricsSignature) {
+        lyricsSignature = "";
+        medTrackEl.replaceChildren();
+        lrcWallEl.replaceChildren();
+      }
       return;
     }
 
+    const notice = streamDetect.active && streamingLyricText
+      ? `stream|${sz}|${streamingLyricText}`
+      : !lyricsLines.length ? `empty|${sz}|${lyricsLoading}|${hasActiveSession}|${currentRawTitle}` : "";
+    if (notice && notice === lastNotice && !forceScroll) return;
+    lastNotice = notice;
     // SMTC Title 实时歌词流模式（播放器通过 Title 推送当前行歌词）
     if (streamDetect.active && streamingLyricText) {
       clearNextLyricWake();
@@ -786,21 +825,17 @@ export function mount(el, ctx) {
     }
 
     medLrcEl.classList.remove("is-empty");
-    ensureLyricTracksBuilt();
 
     const idx = Math.max(0, findActiveLyricIndex(pos));
     scheduleNextLyricWake();
 
+    if (idx === lastActiveLyricIdx && lyricsSignature && !forceScroll) return;
+    const track = updateLyricWindow(sz, idx);
     const prevIdx = lastActiveLyricIdx;
-    if (idx === prevIdx && !forceScroll) return;
     lastActiveLyricIdx = idx;
     const isBigJump = prevIdx >= 0 && Math.abs(idx - prevIdx) >= 3;
 
     // 1) Medium 严格双行歌词视口（36px = 2×18px：当前句在首行高亮，下句在次行预告；末句补齐前一句）
-    const medNodes = medTrackEl.children;
-    for (let i = 0; i < medNodes.length; i++) {
-      medNodes[i].classList.toggle("on", i === idx);
-    }
     if (sz === "Medium") {
       const medH = medLrcEl.clientHeight || 36;
       const medLineH = 18;
@@ -821,12 +856,8 @@ export function mount(el, ctx) {
     }
 
     // 2) Large 平滑滚动居中当前句（每行 22px，上移锚点缩短已播放歌词与进度条间距）
-    const wallTrack = lrcWallEl.querySelector(".mu-wall-track");
-    if (wallTrack && sz === "Large" && cfg.largeTab !== "list") {
-      const nodes = wallTrack.children;
-      for (let i = 0; i < nodes.length; i++) {
-        nodes[i].classList.toggle("on", i === idx);
-      }
+    if (sz === "Large") {
+      const wallTrack = track;
       const wallH = lrcWallEl.clientHeight || 110;
       const lineH = 22;
       const offsetY = Math.round(wallH * 0.42 - (idx * lineH + lineH / 2));
@@ -959,10 +990,11 @@ export function mount(el, ctx) {
     } else {
       artistEl.setAttribute("data-no-i18n", "1");
     }
-    slimTitle.textContent = displayTitle;
-    songEl.textContent = displayTitle;
-    artistEl.textContent = artist;
-    appTagEl.textContent = m.appName || "系统媒体";
+    if (slimTitle.textContent !== displayTitle) slimTitle.textContent = displayTitle;
+    if (songEl.textContent !== displayTitle) songEl.textContent = displayTitle;
+    if (artistEl.textContent !== artist) artistEl.textContent = artist;
+    const appName = m.appName || "系统媒体";
+    if (appTagEl.textContent !== appName) appTagEl.textContent = appName;
 
     const trackKey = streamDetect.active
       ? `${streamDetect.anchorTitle}|${lyricArtist}`
@@ -984,7 +1016,10 @@ export function mount(el, ctx) {
     if (prevPlaying !== isPlaying) {
       playBtns.forEach(b => { b.innerHTML = btnSvg; });
     }
-    syncVinylState();
+    if (prevPlaying !== isPlaying) {
+      syncVinylState();
+      ctx.clockChanged?.();
+    }
 
     const nextCoverUrl = (m.hasSession && m.coverDataUrl) ? m.coverDataUrl : "";
     if (nextCoverUrl !== latestCoverUrl) {
@@ -1071,6 +1106,19 @@ export function mount(el, ctx) {
   let lastAppliedArtKey = "";
   let artBakeSeq = 0;
   const bakedVinylCache = new Map();
+  // 封面和烘焙图都是长字符串，按最近使用顺序淘汰，限制每张卡片的缓存。
+  let artworkChars = 0;
+  function cacheArtwork(key, value) {
+    const cost = key.length + value.length;
+    if (cost > 2 * 1024 * 1024) return;
+    while (bakedVinylCache.size >= 5 || artworkChars + cost > 2 * 1024 * 1024) {
+      const oldest = bakedVinylCache.keys().next().value;
+      artworkChars -= oldest.length + bakedVinylCache.get(oldest).length;
+      bakedVinylCache.delete(oldest);
+    }
+    bakedVinylCache.set(key, value);
+    artworkChars += cost;
+  }
 
   function punchVinylCenterHole(ctx2d, size) {
     const cx = size * 0.5;
@@ -1162,8 +1210,11 @@ export function mount(el, ctx) {
     }
 
     const cacheKey = `${theme}|${coverUrl || "__default__"}`;
+    const mySeq = ++artBakeSeq;
     const cached = bakedVinylCache.get(cacheKey);
     if (cached) {
+      bakedVinylCache.delete(cacheKey);
+      bakedVinylCache.set(cacheKey, cached);
       artEl.style.backgroundImage = `url("${cached}")`;
       artEl.classList.add("has-cover");
       artEl.innerHTML = "";
@@ -1173,7 +1224,7 @@ export function mount(el, ctx) {
     if (!coverUrl) {
       const defUrl = bakeDefaultVinylDataUrl(theme);
       if (defUrl) {
-        bakedVinylCache.set(cacheKey, defUrl);
+        cacheArtwork(cacheKey, defUrl);
         artEl.style.backgroundImage = `url("${defUrl}")`;
         artEl.classList.add("has-cover");
         artEl.innerHTML = "";
@@ -1189,7 +1240,6 @@ export function mount(el, ctx) {
     artEl.style.backgroundImage = `url("${coverUrl}")`;
     artEl.classList.add("has-cover");
     artEl.innerHTML = "";
-    const mySeq = ++artBakeSeq;
     const img = new Image();
     img.onload = () => {
       try {
@@ -1215,8 +1265,7 @@ export function mount(el, ctx) {
         const dataUrl = c.toDataURL("image/png");
         c.width = 0;
         c.height = 0;
-        if (bakedVinylCache.size > 12) bakedVinylCache.clear();
-        bakedVinylCache.set(cacheKey, dataUrl);
+        cacheArtwork(cacheKey, dataUrl);
         if (mySeq === artBakeSeq && cfg.vinylMode) {
           artEl.style.backgroundImage = `url("${dataUrl}")`;
         }
@@ -1251,7 +1300,7 @@ export function mount(el, ctx) {
   }
   const targetBands = new Float32Array(BAND_COUNT);
   const renderBands = new Float32Array(BAND_COUNT).fill(0.16);
-  let vinylAngleDeg = 0;
+  let disposed = false;
   let animRafId = 0;
   let lastFrameDrawMs = 0;
   let liveAudioUntilMs = 0;
@@ -1265,11 +1314,21 @@ export function mount(el, ctx) {
   let specGradKick = null;
   let specCanvasDirty = true;
 
+  // 仅布局变化时重新测量，绘制期间不反复触发同步布局。
+  let measureSpectrum = true;
+  const spectrumSize = new ResizeObserver(() => {
+    measureSpectrum = true;
+    specCanvasDirty = true;
+    if (!isUiPausedOrHidden()) syncPlaybackLoop();
+  });
+  if (spectrumEl) spectrumSize.observe(spectrumEl);
+
   function ensureSpecCanvasReady() {
     if (!specCanvas || !specCtx || !spectrumEl) return false;
-    const w = spectrumEl.clientWidth - 4;
-    const h = spectrumEl.clientHeight - 2;
-    if (w <= 4 || h <= 4) return false;
+    const w = measureSpectrum ? spectrumEl.clientWidth - 4 : specCssW;
+    const h = measureSpectrum ? spectrumEl.clientHeight - 2 : specCssH;
+    measureSpectrum = false;
+    if (w <= 4 || h <= 4) { measureSpectrum = true; return false; }
     const dpr = window.devicePixelRatio || 1;
     const theme = document.body.dataset.theme || "dark";
     if (w !== specCssW || h !== specCssH || dpr !== specDpr) {
@@ -1344,8 +1403,9 @@ export function mount(el, ctx) {
     return sz === "Medium" || sz === "Large";
   }
 
+  let inViewport = false;
   function isUiPausedOrHidden() {
-    return document.body.classList.contains("paused") || el.classList.contains("is-stack-hidden");
+    return disposed || !inViewport || document.hidden || document.body.classList.contains("paused") || el.classList.contains("is-stack-hidden");
   }
 
   function hasSpectrumSettledAtRest() {
@@ -1370,26 +1430,20 @@ export function mount(el, ctx) {
       return;
     }
     const specVis = isSpectrumVisible();
-    const needSpin = isPlaying && !!cfg.vinylMode;
     const needSpec = specVis && (isPlaying || !hasSpectrumSettledAtRest());
-    if (!needSpin && !needSpec) {
+    if (!needSpec) {
       if (specVis && specCanvasDirty) drawSpectrumCanvas(false);
       lastFrameDrawMs = 0;
       return;
     }
 
-    // 120Hz/144Hz/240Hz 显示器上锁定 60 FPS（每 2 帧垂直同步提交 1 次），60Hz 屏保持满帧 60 FPS
-    if (lastFrameDrawMs > 0 && (now - lastFrameDrawMs) < 15.4) {
+    // 音频输入约 24 次/秒，频谱插值按约 30 帧绘制，唱片旋转交给 CSS。
+    if (lastFrameDrawMs > 0 && now - lastFrameDrawMs < 31) {
       animRafId = requestAnimationFrame(tickPlaybackAnim);
       return;
     }
-    const dtSec = lastFrameDrawMs > 0 ? Math.min(0.1, (now - lastFrameDrawMs) / 1000) : (1 / 60);
+    const dtSec = lastFrameDrawMs > 0 ? Math.min(0.1, (now - lastFrameDrawMs) / 1000) : (1 / 30);
     lastFrameDrawMs = now;
-
-    if (needSpin) {
-      vinylAngleDeg = (vinylAngleDeg + dtSec * (360 / 9.5)) % 360;
-      artEl.style.transform = `rotate(${vinylAngleDeg.toFixed(2)}deg)`;
-    }
 
     if (specVis) {
       const liveMode = isPlaying && now < liveAudioUntilMs;
@@ -1422,12 +1476,14 @@ export function mount(el, ctx) {
   }
 
   function syncPlaybackLoop() {
-    if (isUiPausedOrHidden()) {
+    const hidden = isUiPausedOrHidden();
+    el.classList.toggle("mu-spinning", !!cfg.vinylMode && isPlaying && !hidden);
+    if (hidden) {
       stopPlaybackLoop();
       return;
     }
     const specVis = isSpectrumVisible();
-    const shouldRun = (isPlaying && (!!cfg.vinylMode || specVis)) || (specVis && !hasSpectrumSettledAtRest());
+    const shouldRun = specVis && (isPlaying || !hasSpectrumSettledAtRest());
     if (shouldRun) {
       if (!animRafId) {
         lastFrameDrawMs = 0;
@@ -1455,7 +1511,7 @@ export function mount(el, ctx) {
     }
     const lowAvg = ((Number(bands[0]) || 0) + (Number(bands[1]) || 0) + (Number(bands[2]) || 0)) / 3;
     liveKickActive = lowAvg > 66;
-    syncPlaybackLoop();
+    if (!animRafId) syncPlaybackLoop();
   }
 
   // 监听面板暂停态、主题切换与堆叠显隐，实现 0ms 休眠与唤醒
@@ -1464,8 +1520,7 @@ export function mount(el, ctx) {
     specCanvasDirty = true;
     syncPlaybackLoop();
   });
-  stateObs.observe(document.body, { attributes: true, attributeFilter: ["class", "data-theme"] });
-  stateObs.observe(el, { attributes: true, attributeFilter: ["class"] });
+  stateObs.observe(document.body, { attributes: true, attributeFilter: ["data-theme"] });
 
   compactLegacyConfig();
   syncTabs();
@@ -1487,9 +1542,16 @@ export function mount(el, ctx) {
       syncVolumeFromSwitches(t?.switches || ctx.getSwitches?.());
     },
     onAudioSpectrum,
+    onVisibilityChanged(visible) {
+      inViewport = visible;
+      if (visible) measureSpectrum = specCanvasDirty = true;
+      syncPlaybackLoop();
+      scheduleNextLyricWake();
+    },
     onSwitchesUpdated(sw) {
       syncVolumeFromSwitches(sw);
     },
+    clockRate: () => (volOpen || offOpen || (isPlaying && ctx.instance.size !== "Slim")) ? "second" : null,
     tickClock() {
       if (volOpen && !volDragging && !volBox.matches(":hover")) setVolOpen(false);
       if (offOpen && !offDragging && !offBox.matches(":hover")) setOffOpen(false);
@@ -1527,6 +1589,7 @@ export function mount(el, ctx) {
       }
     },
     onResize() {
+      ctx.clockChanged?.();
       lastActiveLyricIdx = -2;
       specCanvasDirty = true;
       renderLyricsAndProgress(true);
@@ -1539,11 +1602,15 @@ export function mount(el, ctx) {
       });
     },
     unmount() {
+      disposed = true;
+      spectrumSize.disconnect();
+      artBakeSeq++;
+      bakedVinylCache.clear();
+      artworkChars = 0;
       if (volCommitTimer) clearTimeout(volCommitTimer);
       if (beatKickTimer) clearTimeout(beatKickTimer);
       stopPlaybackLoop();
       stateObs.disconnect();
-      clearLiveSpectrum();
       clearRetryTimer();
       clearNextLyricWake();
       cancelVolHide();

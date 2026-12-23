@@ -12,6 +12,7 @@ MinusOne（灵动负一屏）尊重并保护您的个人隐私。本隐私政策
 - 您的个人偏好设置、组件布局、备忘录、提醒事项、剪贴板历史、本地截图与局域网快传文件均**仅存储在您的本地设备**中（Microsoft Store 商店版位于 `%LOCALAPPDATA%\MinusOne\`，独立便携版位于安装目录 `Data\`）。
 - 上述任何个人数据、文件内容、剪贴板记录或截图**绝不会上传至开发者服务器或任何第三方服务器**。
 - 「局域网快传」仅在您的本地局域网内进行设备间点对点传输，不经过公网中转服务器。
+- 添加「屏幕时长」后，应用在本机识别前台应用，并按设置识别后台媒体播放和估算通话。当天应用名称、累计时长、分时统计和未归属时间汇总保存在本机，不上传。面板收起时继续统计，息屏或移除该组件后暂停。
 
 ### 2. 系统通知接管与媒体控制
 - 当您启用「接管系统通知」或使用「正在播放」组件时，软件通过 Windows 官方系统接口在本地内存中读取通知展示文本、来源应用图标与系统媒体会话（SMTC）状态，用于桌面侧边栏展示与快捷控制。
@@ -43,6 +44,7 @@ MinusOne ("MinusOne Desktop Widgets") respects and protects your privacy. This P
 - Your preferences, widget layout, notes, reminders, clipboard history, screenshots, and LAN FileDrop transfers are stored **strictly locally on your device** (in `%LOCALAPPDATA%\MinusOne\` for the Microsoft Store edition, or `<InstallDir>\Data\` for the portable edition).
 - None of your personal notes, files, clipboard entries, or screenshots are ever uploaded to developer servers or third-party cloud services.
 - LAN FileDrop operates strictly peer-to-peer over your local area network without any cloud relay.
+- When you add Screen Time, MinusOne identifies foreground apps locally and can include media playback and estimated call time. Daily app names, durations, hourly totals and unassigned time stay on your device. Tracking continues while the panel is hidden and pauses when the display is off or you remove the widget.
 
 ### 2. System Notifications & Media Control
 - When you enable System Notification Takeover or use the Now Playing widget, MinusOne reads Windows notification display metadata, app icons, and System Media Transport Controls (SMTC) state locally in memory for sidebar rendering and quick controls.

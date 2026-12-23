@@ -10,7 +10,7 @@
       3. 将源码分支与版本标签 v<版本> 同步推送至 GitHub 与 Gitee；
       4. 将独立一键安装包 (.exe) 与绿色包 (.zip) 发布至：
          - GitHub Releases（REST API 自动创建 Release 并上传资产）
-         - Gitee `release` 独立单提交下载分支（免登录一键直连下载 .exe，不膨胀源码历史）
+         - Gitee `release` 独立下载分支（保留各版本下载文件及提交历史）
          - 若配置了 $env:GITEE_TOKEN 或 %USERPROFILE%\.minusone\gitee.token，同步上传至 Gitee 发行版 (Releases)
 #>
 [CmdletBinding()]
@@ -83,7 +83,9 @@ if ($remotes -contains "gitee")  { git remote set-url gitee  $GiteeRepoUrl  } el
 
 Write-Step "检查远端版本标签防覆盖门禁 ($tag)"
 $ghExistingTag = git ls-remote --tags github "refs/tags/$tag"
+if ($LASTEXITCODE -ne 0) { throw "无法核实 GitHub 标签" }
 $gtExistingTag = git ls-remote --tags gitee  "refs/tags/$tag"
+if ($LASTEXITCODE -ne 0) { throw "无法核实 Gitee 标签" }
 if ($ghExistingTag -or $gtExistingTag) {
     throw "发版被中止：远端仓库已存在标签 $tag！按 AGENT.md §8.1 规范，严禁同版本覆盖发版，请先在 src-tauri\Cargo.toml 中升级一个小版本号后再发布。"
 }
@@ -97,6 +99,7 @@ $forbiddenPatterns = @(
     '(^|/)\.env(\.|$)',
     '(^|/)\.workbuddy(/|$)', '(^|/)\.idea(/|$)',
     '(^|/)Data(/|$)', '(^|/)settings\.json$', '(^|/)license\.json$', '(^|/)weather-cache\.json$',
+    '(^|/)packaging/.*\.local\.json$', 'store-identity\.local\.json$',
     'MinusOne\.log',
     '(src/MinusOne/WebUI|webui)/assets/(?!(qr-(author|group)|avatars/[a-z0-9_-]+)\.png$).*\.(png|jpg|jpeg)$'
 )
@@ -132,17 +135,17 @@ if (-not (Test-Path $zipFile))  { throw "缺少绿色压缩包 ZIP：$zipFile" }
 # ---------- 4. 同步推送源码与新版本 Tag 到 GitHub 与 Gitee ----------
 Write-Step "同步推送源码与新版本标签 ($tag) 到 GitHub 与 Gitee"
 $existingLocalTag = git tag -l $tag
-if ($existingLocalTag) { git tag -d $tag | Out-Null }
+if ($existingLocalTag) { throw "本地标签 $tag 已存在，请确认版本号" }
 git tag -a $tag -m "Release $tag"
+if ($LASTEXITCODE -ne 0) { throw "创建标签失败" }
 
 Write-Host "    -> 推送源码与新标签到 GitHub (main + $tag) ..."
-git push github HEAD:main
-git push github $tag
+git push github HEAD:main $tag
+if ($LASTEXITCODE -ne 0) { throw "推送 GitHub 失败" }
 
 Write-Host "    -> 推送源码与新标签到 Gitee (main / master + $tag) ..."
-git push gitee HEAD:main
-git push gitee HEAD:master
-git push gitee $tag
+git push gitee HEAD:main HEAD:master $tag
+if ($LASTEXITCODE -ne 0) { throw "推送 Gitee 失败" }
 
 # ---------- 5. 发布 EXE 与 ZIP 到 GitHub Releases ----------
 Write-Step "发布 EXE 与 ZIP 到 GitHub Releases ($tag)"
@@ -195,6 +198,13 @@ Write-Step "发布 EXE 与 ZIP 到 Gitee ($tag)"
 $tmpRelDir = Join-Path $env:TEMP ("minusone-gitee-rel-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmpRelDir | Out-Null
 try {
+    git clone -q --depth 1 --single-branch --branch release $GiteeRepoUrl $tmpRelDir
+    if ($LASTEXITCODE -ne 0) { throw "获取 Gitee 下载分支失败" }
+    foreach ($asset in @($setupExe, $zipFile)) {
+        if (Test-Path -LiteralPath (Join-Path $tmpRelDir (Split-Path $asset -Leaf))) {
+            throw "下载分支已存在 $tag 文件，已停止发布"
+        }
+    }
     Copy-Item $setupExe (Join-Path $tmpRelDir "MinusOne-Setup-win-x64.exe") -Force
     Copy-Item $setupExe (Join-Path $tmpRelDir (Split-Path $setupExe -Leaf)) -Force
     Copy-Item $zipFile  (Join-Path $tmpRelDir (Split-Path $zipFile -Leaf))  -Force
@@ -202,17 +212,22 @@ try {
 
     Push-Location $tmpRelDir
     try {
-        git init -q
-        git checkout -q --orphan release
-        git add -A
-        git commit -q -m "Release $tag Windows x64 installer (.exe & .zip)"
-        git push $GiteeRepoUrl HEAD:refs/heads/release --force
+        git add -- MinusOne-Setup-win-x64.exe "MinusOne-Setup-$tag-win-x64.exe" "MinusOne-$tag-win-x64.zip" VERSION.txt
+        if ($LASTEXITCODE -ne 0) { throw "暂存发行文件失败" }
+        git commit -q -m "🚀 deploy(release): 发布 $tag Windows x64 安装包和便携包"
+        if ($LASTEXITCODE -ne 0) { throw "提交发行文件失败" }
+        git push origin HEAD:refs/heads/release
+        if ($LASTEXITCODE -ne 0) { throw "推送 Gitee 下载分支失败" }
         Write-Host "    + Gitee 免登录一键直连 EXE 已发布: https://gitee.com/gyl_coding/minus-one/raw/release/MinusOne-Setup-win-x64.exe" -ForegroundColor Green
     } finally {
         Pop-Location
     }
 } finally {
-    Remove-Item -LiteralPath $tmpRelDir -Recurse -Force -ErrorAction SilentlyContinue
+    $resolved = (Resolve-Path -LiteralPath $tmpRelDir).Path
+    if ((Split-Path $resolved -Parent) -eq (Resolve-Path -LiteralPath $env:TEMP).Path -and
+        (Split-Path $resolved -Leaf) -match '^minusone-gitee-rel-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $giteeToken = @(

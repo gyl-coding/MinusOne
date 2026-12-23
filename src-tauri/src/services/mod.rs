@@ -13,3 +13,4 @@ pub mod system_control;
 pub mod theme;
 pub mod update;
 pub mod weather;
+pub mod app_usage;

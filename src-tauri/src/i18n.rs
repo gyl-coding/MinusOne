@@ -208,11 +208,26 @@ pub fn file_received_title(lang: &str) -> &'static str {
     }
 }
 
-/// Localized display name for all 25 built-in plugins (falls back to manifest name).
+fn screen_time_name(lang: &str) -> &'static str {
+    match lang {
+        "zh-TW" => "螢幕使用時間",
+        "en" => "Screen Time",
+        "ja" => "スクリーンタイム",
+        "ko" => "스크린 타임",
+        "de" => "Bildschirmzeit",
+        "fr" => "Temps d’écran",
+        "es" => "Tiempo de pantalla",
+        "ru" => "Экранное время",
+        _ => "屏幕时长",
+    }
+}
+
+/// 内置组件的本地化名称，缺失时使用清单名称。
 pub fn plugin_display_name(plugin_id: &str, fallback: &str, lang: &str) -> String {
     let l = normalize_language(lang);
     let key = plugin_id.trim().to_ascii_lowercase();
     let translated = match key.as_str() {
+        "plugin.appusage" => screen_time_name(l),
         "plugin.clock" => match l {
             "zh-CN" => "时钟",
             "zh-TW" => "時鐘",
@@ -528,6 +543,7 @@ pub fn notification_category_label(category: &str, lang: &str) -> &'static str {
     let l = normalize_language(lang);
     let cat = category.trim().to_ascii_lowercase();
     let plugin_key = match cat.as_str() {
+        "appusage" | "plugin.appusage" => return screen_time_name(l),
         "shortcuts" | "plugin.shortcuts" => Some("plugin.shortcuts"),
         "focus" | "plugin.focus" => Some("plugin.focus"),
         "reminder" | "reminders" | "plugin.reminders" => Some("plugin.reminders"),
@@ -1063,6 +1079,16 @@ pub fn photo_files_dialog_texts(lang: &str) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_time_labels_match() {
+        for lang in ["zh-CN", "zh-TW", "en", "ja", "ko", "de", "fr", "es", "ru"] {
+            let name = plugin_display_name("plugin.appusage", "", lang);
+            assert!(!name.is_empty());
+            assert_eq!(name, notification_category_label("appusage", lang));
+            assert_eq!(name, notification_category_label("plugin.appusage", lang));
+        }
+    }
 
     fn has_cjk(s: &str) -> bool {
         s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))

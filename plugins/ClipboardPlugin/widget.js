@@ -150,10 +150,8 @@ export function mount(el, ctx) {
     onResize() {
       render();
     },
-    tickClock() {
-      // Refresh relative timestamps once per minute without any background polling
-      if (new Date().getSeconds() === 0) render();
-    },
+    clockRate: () => "minute",
+    tickClock: render,
     unmount() {
       if (copiedTimer) clearTimeout(copiedTimer);
       root.remove();

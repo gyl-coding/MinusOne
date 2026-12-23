@@ -8,12 +8,12 @@ use std::sync::{
 };
 use std::time::Duration;
 use windows::core::{w, PCWSTR};
-use windows::Foundation::Size;
+use windows::Foundation::{EventRegistrationToken, Size, TypedEventHandler};
 use windows::Storage::Streams::DataReader;
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
-use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification, UserNotificationChangedEventArgs};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, SIZE};
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
@@ -83,7 +83,7 @@ impl SystemNotificationTakeoverService {
         cv.notify_all();
     }
 
-    pub fn start(&self, on_captured: CaptureCallback, on_access: AccessCallback) {
+    pub fn start(&self, app: tauri::AppHandle, on_captured: CaptureCallback, on_access: AccessCallback) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -103,6 +103,9 @@ impl SystemNotificationTakeoverService {
                 let mut seen_order: VecDeque<u32> = VecDeque::new();
                 let mut was_enabled = false;
                 let mut requested_once = false;
+                let mut subscription: Option<NotificationSubscription> = None;
+                let mut tried = false;
+                let mut last_capture = None;
 
                 let report_status = |status: &str, force: bool| {
                     let changed = {
@@ -126,6 +129,8 @@ impl SystemNotificationTakeoverService {
 
                 loop {
                     if !enabled.load(Ordering::SeqCst) {
+                        subscription = None;
+                        tried = false;
                         was_enabled = false;
                         requested_once = false;
                         let (lock, cv) = &*wake;
@@ -137,11 +142,14 @@ impl SystemNotificationTakeoverService {
                     }
 
                     let just_enabled = !was_enabled;
+                    let observed = *wake.0.lock();
                     was_enabled = true;
 
                     let Ok(listener) = UserNotificationListener::Current() else {
+                        subscription = None;
+                        tried = false;
                         report_status("unavailable", just_enabled);
-                        wait_interruptible(&wake, Duration::from_secs(5));
+                        wait_interruptible(&wake, observed, Duration::from_secs(5));
                         continue;
                     };
 
@@ -163,15 +171,23 @@ impl SystemNotificationTakeoverService {
                     match status {
                         UserNotificationListenerAccessStatus::Allowed => {
                             report_status("allowed", just_enabled);
+                            if !tried {
+                                tried = true;
+                                subscription = NotificationSubscription::on_ui_thread(&app, wake.clone());
+                            }
                         }
                         UserNotificationListenerAccessStatus::Denied => {
+                            subscription = None;
+                            tried = false;
                             report_status("denied", just_enabled);
-                            wait_interruptible(&wake, Duration::from_millis(2500));
+                            wait_interruptible(&wake, observed, Duration::from_millis(2500));
                             continue;
                         }
                         _ => {
+                            subscription = None;
+                            tried = false;
                             report_status("unspecified", just_enabled);
-                            wait_interruptible(&wake, Duration::from_millis(2500));
+                            wait_interruptible(&wake, observed, Duration::from_millis(2500));
                             continue;
                         }
                     }
@@ -197,12 +213,14 @@ impl SystemNotificationTakeoverService {
                             }
                             if !captured.is_empty() {
                                 captured.sort_by_key(|c| c.created_unix_ms);
+                                last_capture = Some(std::time::Instant::now());
                                 on_captured(captured);
                             }
                         }
                     }
 
-                    wait_interruptible(&wake, Duration::from_millis(500));
+                    let delay = notification_delay(subscription.is_some(), last_capture.map(|t| t.elapsed()));
+                    wait_interruptible(&wake, observed, delay);
                 }
 
                 #[allow(unreachable_code)]
@@ -255,10 +273,70 @@ impl SystemNotificationTakeoverService {
     }
 }
 
-fn wait_interruptible(wake: &(Mutex<u64>, Condvar), dur: Duration) {
+struct NotificationSubscription(UserNotificationListener, EventRegistrationToken);
+
+// 订阅不可用时，连续消息保持快速接收，安静后降低枚举频率。
+fn notification_delay(subscribed: bool, age: Option<Duration>) -> Duration {
+    if subscribed {
+        Duration::from_secs(5)
+    } else if age.is_some_and(|t| t < Duration::from_secs(10)) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(2)
+    }
+}
+
+#[test]
+fn notification_idle_and_burst() {
+    assert_eq!(notification_delay(true, None), Duration::from_secs(5));
+    assert_eq!(notification_delay(false, None), Duration::from_secs(2));
+    assert_eq!(notification_delay(false, Some(Duration::ZERO)), Duration::from_millis(500));
+    assert_eq!(notification_delay(false, Some(Duration::from_secs(10))), Duration::from_secs(2));
+}
+
+impl NotificationSubscription {
+    fn on_ui_thread(app: &tauri::AppHandle, wake: Arc<(Mutex<u64>, Condvar)>) -> Option<Self> {
+        // 只把事件注册交给窗口线程，通知枚举和图标处理仍在工作线程。
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let sub = UserNotificationListener::Current().ok()
+                .and_then(|listener| Self::attach(&listener, wake));
+            let _ = tx.send(sub);
+        }).ok()?;
+        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+    }
+
+    fn attach(listener: &UserNotificationListener, wake: Arc<(Mutex<u64>, Condvar)>) -> Option<Self> {
+        let handler = TypedEventHandler::<UserNotificationListener, UserNotificationChangedEventArgs>::new(
+            move |_, _| {
+                let mut seq = wake.0.lock();
+                *seq = seq.wrapping_add(1);
+                wake.1.notify_one();
+                Ok(())
+            },
+        );
+        match listener.NotificationChanged(&handler) {
+            Ok(token) => Some(Self(listener.clone(), token)),
+            Err(err) => {
+                crate::log::warn(format!("通知事件注册失败，使用自适应轮询：{:08X}", err.code().0));
+                None
+            }
+        }
+    }
+}
+
+impl Drop for NotificationSubscription {
+    fn drop(&mut self) {
+        let _ = self.0.RemoveNotificationChanged(self.1);
+    }
+}
+
+fn wait_interruptible(wake: &(Mutex<u64>, Condvar), observed: u64, dur: Duration) {
     let (lock, cv) = wake;
     let mut seq = lock.lock();
-    let _ = cv.wait_for(&mut seq, dur);
+    if *seq == observed {
+        let _ = cv.wait_for(&mut seq, dur);
+    }
 }
 
 fn remember_seen(set: &mut HashSet<u32>, order: &mut VecDeque<u32>, id: u32) {
@@ -881,7 +959,7 @@ unsafe extern "system" fn enum_window_match_proc(hwnd: HWND, lparam: LPARAM) -> 
     BOOL(1)
 }
 
-fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
+pub(super) fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 512];
@@ -905,6 +983,14 @@ fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_during_scan_skips_wait() {
+        let wake = (Mutex::new(3), Condvar::new());
+        let start = std::time::Instant::now();
+        wait_interruptible(&wake, 2, Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn builtin_self_icon_decodes_to_png_data_url() {

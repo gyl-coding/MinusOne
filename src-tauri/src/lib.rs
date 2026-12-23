@@ -332,6 +332,7 @@ fn setup_tray_icon(app: &tauri::AppHandle, core: Arc<AppCore>) -> tauri::Result<
             "settings" => c_menu.open_settings_modal(),
             "log" => open_log_file_in_explorer(),
             "quit" => {
+                c_menu.app_usage.flush();
                 c_menu.clipboard.detach();
                 c_menu.file_drop.stop();
                 app_handle.exit(0);

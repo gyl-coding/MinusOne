@@ -256,7 +256,7 @@ function runSlideIn() {
   clearSlideTimers();
   state.visible = true;
   document.body.classList.remove("paused");
-  eachCtrl(ctrl => ctrl.tickClock?.());
+  syncObservedWidgets();
 
   if (!panel.classList.contains("slide-hidden")) {
     panel.classList.remove("slide-anim");
@@ -384,10 +384,14 @@ function handleHostMessage(msg) {
       document.body.dataset.overApp = msg.overApp ? "1" : "0";
       break;
 
+    case "clockChanged":
+      runClock(true);
+      break;
+
     case "occluded": {
       const pause = !!msg.occluded || !state.visible;
       document.body.classList.toggle("paused", pause);
-      if (!pause) eachActiveCtrl(ctrl => ctrl.tickClock?.());
+      syncObservedWidgets();
       break;
     }
 
@@ -479,7 +483,7 @@ function handleHostMessage(msg) {
       document.body.classList.remove("paused");
       document.body.dataset.desktopResting = "1";
       panel.classList.remove("slide-anim", "slide-hidden");
-      eachCtrl(ctrl => ctrl.tickClock?.());
+      syncObservedWidgets();
       break;
 
     case "slideIn":
@@ -490,7 +494,13 @@ function handleHostMessage(msg) {
       runSlideOut();
       break;
 
+    case "appUsage":
+      state.appUsage = msg.data;
+      for (const ctrl of visibleUsageWidgets) ctrl.updateTelemetry?.();
+      break;
+
     case "telemetry":
+      if (msg.battery) Object.assign(state.telemetry.metrics ??= {}, msg.battery);
       if (msg.metrics) {
         state.telemetry.metrics = msg.metrics;
         if (state.cpuHistory.length >= 16) state.cpuHistory.shift();
@@ -507,11 +517,16 @@ function handleHostMessage(msg) {
       if (msg.switches) {
         state.switches = Object.assign({}, state.switches, msg.switches);
         state.switches.notificationsEnabled = state.settings.notificationsEnabled !== false;
-        eachCtrl(ctrl => ctrl.onSwitchesUpdated?.(state.switches));
+        eachCtrl(ctrl => { if (ctrl.visible) ctrl.onSwitchesUpdated?.(state.switches); });
       }
       if (Array.isArray(msg.bluetoothBatteries)) state.bluetoothBatteries = msg.bluetoothBatteries;
       if (typeof msg.wifiConnected === "boolean") state.telemetry.wifiConnected = msg.wifiConnected;
-      eachActiveCtrl(ctrl => ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory));
+      eachActiveCtrl(ctrl => {
+        if (!ctrl.visible || ctrl.typeId === "plugin.appusage") return;
+        if (ctrl.typeId === "plugin.shortcuts") return;
+        if (ctrl.onAudioSpectrum ? !msg.media : !msg.metrics && !msg.bluetoothBatteries) return;
+        ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
+      });
       break;
 
     case "themeChanged":
@@ -527,9 +542,8 @@ function handleHostMessage(msg) {
       if (!state.visible) {
         setEditing(false);
         setSettingsOpen(false);
-      } else {
-        eachActiveCtrl(ctrl => ctrl.tickClock?.());
       }
+      syncObservedWidgets();
       break;
 
     case "toggleEdit":
@@ -625,7 +639,7 @@ function handleHostMessage(msg) {
     case "bluetoothBatteriesUpdated":
       if (Array.isArray(msg.devices)) {
         state.bluetoothBatteries = msg.devices;
-        eachCtrl(ctrl => ctrl.updateBluetooth?.(state.bluetoothBatteries));
+        eachCtrl(ctrl => { if (ctrl.visible) ctrl.updateBluetooth?.(state.bluetoothBatteries); });
       }
       break;
 
@@ -656,7 +670,7 @@ function handleHostMessage(msg) {
 
     case "audioSpectrum":
       if (Array.isArray(msg.bands)) {
-        eachActiveCtrl(ctrl => ctrl.onAudioSpectrum?.(msg.bands));
+        for (const ctrl of visibleMusic) ctrl.onAudioSpectrum(msg.bands);
       }
       break;
 
@@ -2424,8 +2438,7 @@ function switchStackActive(stackId, targetIdxOrDelta, isDelta = false) {
   const nextCtrl = mounted.get(members[nextIdx].id);
   if (nextCtrl) {
     try {
-      nextCtrl.tickClock?.();
-      nextCtrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
+      syncWidgetVisibility(nextCtrl);
     } catch {}
   }
 
@@ -2505,6 +2518,7 @@ function applyWidgetOrStackSize(inst, nextSize, persistNow = true) {
   for (const w of targets) {
     mounted.get(w.id)?.onResize?.(nextSize);
   }
+  syncMusicDemand();
   if (persistNow) persistWidgets();
   return true;
 }
@@ -3338,6 +3352,155 @@ function pruneUnusedPluginModules() {
   }
 }
 
+// 所有组件共用可见性观察器，隐藏后保留下一次到期时间，不保留轮询。
+const visibleUsageWidgets = new Set();
+const visibleClocks = new Set();
+const observedWidgets = new Map();
+let clockTimer = null;
+let clockDue = 0;
+const visibleMusic = new Set();
+const visibleMonitors = new Set();
+const visibleBatteries = new Set();
+let musicMode = 0;
+
+function syncMusicDemand() {
+  const mode = !visibleMusic.size ? 0 :
+    [...visibleMusic].some(c => ["Medium", "Large"].includes(c.instance.size)) ? 2 : 1;
+  if (mode === musicMode) return;
+  musicMode = mode;
+  postHost({ type: "musicVisibility", visible: mode > 0, spectrum: mode === 2 });
+}
+
+// 所有卡片共享一个定时器，按最快的可见时钟对齐到下一个本地时间边界。
+function scheduleClock() {
+  const now = Date.now();
+  let due = Infinity;
+  for (const ctrl of visibleClocks) {
+    const rate = ctrl.clockRate ? ctrl.clockRate() : "second";
+    if (!rate) continue;
+    if (rate === "day") {
+      due = Math.min(due, new Date(now).setHours(24, 0, 0, 0));
+    } else {
+      const ms = rate === "minute" ? 60000 : 1000;
+      due = Math.min(due, now - now % ms + ms);
+    }
+  }
+  if (clockTimer !== null && (due === clockDue || (clockDue <= now && Number.isFinite(due)))) return;
+  clearTimeout(clockTimer);
+  clockDue = due;
+  clockTimer = Number.isFinite(due) ? setTimeout(runClock, Math.max(1, due - now)) : null;
+}
+
+function runClock(force = false) {
+  clearTimeout(clockTimer);
+  clockTimer = null;
+  const now = Date.now();
+  for (const ctrl of visibleClocks) {
+    try {
+      const rate = ctrl.clockRate ? ctrl.clockRate() : "second";
+      if (!force && (!rate || now < ctrl.nextTick)) continue;
+      tickVisibleClock(ctrl, now);
+    } catch (err) { reportClientError(ctrl.typeId, String(err)); }
+  }
+  scheduleClock();
+}
+
+function tickVisibleClock(ctrl, now) {
+  const rate = ctrl.clockRate ? ctrl.clockRate() : "second";
+  ctrl.nextTick = rate === "day" ? new Date(now).setHours(24, 0, 0, 0) :
+    rate === "minute" ? now - now % 60000 + 60000 : 0;
+  ctrl.tickClock();
+}
+
+function syncWidgetVisibility(ctrl) {
+  const visible = ctrl.inView && ctrl.el.isConnected && !document.hidden &&
+    !document.body.classList.contains("paused") && !isCtrlHiddenInStack(ctrl);
+  if (ctrl.visible === visible) return;
+  ctrl.visible = visible;
+  if (ctrl.typeId === "plugin.appusage") {
+    const previous = visibleUsageWidgets.size > 0;
+    if (visible) visibleUsageWidgets.add(ctrl);
+    else visibleUsageWidgets.delete(ctrl);
+    const any = visibleUsageWidgets.size > 0;
+    if (previous !== any) postHost({ type: "appUsageVisibility", visible: any });
+  }
+  if (ctrl.tickClock) {
+    if (visible) visibleClocks.add(ctrl);
+    else visibleClocks.delete(ctrl);
+  }
+  const demand = ctrl.typeId === "plugin.sysmon" ? visibleMonitors :
+    ctrl.typeId === "plugin.battery" ? visibleBatteries : null;
+  if (demand) {
+    const wasActive = demand.size > 0;
+    if (visible) demand.add(ctrl);
+    else demand.delete(ctrl);
+    if (wasActive !== (demand.size > 0)) {
+      postHost({ type: "metricsVisibility", metrics: visibleMonitors.size > 0, battery: visibleBatteries.size > 0 });
+    }
+  }
+  if (ctrl.onAudioSpectrum) {
+    if (visible) visibleMusic.add(ctrl);
+    else visibleMusic.delete(ctrl);
+    syncMusicDemand();
+  }
+  for (const task of ctrl.timers) task.sync();
+  ctrl.onVisibilityChanged?.(visible);
+  if (visible) {
+    ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
+    if (ctrl.tickClock) tickVisibleClock(ctrl, Date.now());
+  }
+  if (ctrl.tickClock) scheduleClock();
+}
+
+function syncObservedWidgets() {
+  observedWidgets.forEach(syncWidgetVisibility);
+}
+const widgetViewport = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const ctrl = observedWidgets.get(entry.target);
+    if (!ctrl) continue;
+    ctrl.inView = entry.intersectionRatio > 0;
+    syncWidgetVisibility(ctrl);
+  }
+}, { threshold: [0, 0.001] });
+new MutationObserver(syncObservedWidgets).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+document.addEventListener("visibilitychange", syncObservedWidgets);
+
+function observeWidget(ctrl) {
+  const visibility = new MutationObserver(() => syncWidgetVisibility(ctrl));
+  visibility.observe(ctrl.el, { attributes: true, attributeFilter: ["class"] });
+  observedWidgets.set(ctrl.el, ctrl);
+  widgetViewport.observe(ctrl.el);
+  return () => {
+    visibility.disconnect();
+    widgetViewport.unobserve(ctrl.el);
+    observedWidgets.delete(ctrl.el);
+    ctrl.inView = false;
+    syncWidgetVisibility(ctrl);
+    ctrl.timers.clear();
+  };
+}
+
+function visibleInterval(ctrl, fn, period) {
+  let timer = null;
+  let due = Date.now() + period;
+  const task = {
+    sync() {
+      clearTimeout(timer);
+      if (!ctrl.visible) return;
+      timer = setTimeout(() => {
+        if (!ctrl.visible || !ctrl.timers.has(task)) return;
+        due = Date.now() + period;
+        task.sync();
+        fn();
+      }, Math.max(0, due - Date.now()));
+    }
+  };
+  ctrl.timers.add(task);
+  task.sync();
+  return () => { clearTimeout(timer); ctrl.timers.delete(task); };
+}
+
 async function mountPluginWidget(inst, pluginDesc) {
   const el = document.createElement("article");
   el.className = "widget";
@@ -3353,7 +3516,7 @@ async function mountPluginWidget(inst, pluginDesc) {
   el.appendChild(buildResizeCorner(el, inst));
   attachCardDrag(el, inst);
 
-  const ctrl = { el, instance: inst, typeId: inst.typeId };
+  const ctrl = { el, instance: inst, typeId: inst.typeId, timers: new Set(), inView: false };
   mounted.set(inst.id, ctrl);
   gridWrap.appendChild(el);
   layout();
@@ -3365,8 +3528,16 @@ async function mountPluginWidget(inst, pluginDesc) {
       loadedPluginModules.set(pluginDesc.id, mod);
     }
 
+    if (mounted.get(inst.id) !== ctrl) return;
     const hostCtx = {
+      clockChanged: () => {
+        if (!visibleClocks.has(ctrl)) return;
+        ctrl.nextTick = 0;
+        scheduleClock();
+      },
+      setVisibleInterval: (fn, period) => visibleInterval(ctrl, fn, period),
       instance: inst,
+      getAppUsage: pluginDesc.id === "plugin.appusage" ? () => state.appUsage : undefined,
       isEditing: () => state.editing,
       getLanguage: () => getLanguage(),
       t: text => t(text),
@@ -3477,8 +3648,13 @@ async function mountPluginWidget(inst, pluginDesc) {
       ctrl.onConfigUpdated = handle.onConfigUpdated;
       ctrl.onLanguageChanged = handle.onLanguageChanged;
       ctrl.tickClock = handle.tickClock;
+      ctrl.clockRate = handle.clockRate;
+      ctrl.onVisibilityChanged = handle.onVisibilityChanged;
       ctrl.unmount = handle.unmount;
-      ctrl.updateTelemetry?.(state.telemetry, state.cpuHistory);
+      if (mounted.get(inst.id) === ctrl) {
+        const stop = observeWidget(ctrl);
+        ctrl.unmount = () => { stop(); handle.unmount?.(); };
+      }
     }
     renderLibrary();
   } catch (err) {
@@ -3573,6 +3749,7 @@ const FALLBACK_PLUGIN_DEV_TS = {
   "plugin.countdown":   1797663602000,
   "plugin.express":     1797663603000,
   "plugin.dailyfeed":   1797663604000,
+  "plugin.appusage":    1797897600000,
   "plugin.dailyquote":  1797663605000,
   "plugin.quicktools":  1797663606000,
   "plugin.galleryfeed": 1797663607000,
@@ -5506,18 +5683,13 @@ document.addEventListener("keydown", e => {
   }
 });
 
-// 1s clock ticker (skips work when panel is hidden or occluded behind apps)
-setInterval(() => {
-  if (!state.visible || document.body.classList.contains("paused")) return;
-  eachActiveCtrl(ctrl => ctrl.tickClock?.());
-}, 1000);
 
 // 切回桌面或窗口从系统遮挡态恢复可见时，0ms 解除暂停并通知宿主立刻复核遮挡状态
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.visible) {
     if (document.body.classList.contains("paused")) {
       document.body.classList.remove("paused");
-      eachActiveCtrl(ctrl => ctrl.tickClock?.());
+      syncObservedWidgets();
     }
     postHost({ type: "checkOcclusionNow" });
   }

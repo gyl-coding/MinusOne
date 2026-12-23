@@ -796,7 +796,7 @@ export function mount(el, ctx) {
     refreshActive(false);
   }
 
-  const timer = isPreview ? null : setInterval(() => {
+  const cancelRefresh = isPreview ? null : ctx.setVisibleInterval(() => {
     if (document.body.classList.contains("paused")) return;
     refreshActive(false);
   }, STOCK_TTL);
@@ -807,7 +807,7 @@ export function mount(el, ctx) {
     },
     unmount() {
       unmounted = true;
-      if (timer) clearInterval(timer);
+      cancelRefresh?.();
       for (const ctrl of inflight) {
         try { ctrl.abort(); } catch {}
       }

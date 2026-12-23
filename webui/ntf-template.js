@@ -28,6 +28,7 @@ export const NTF_CATEGORY_LABELS = {
   countdown: "倒数日",
   express: "快递追踪",
   dailyfeed: "今日热榜",
+  appusage: "屏幕时长",
   dailyquote: "每日一读",
   quicktools: "极客工具",
   galleryfeed: "随机画报",

@@ -3,7 +3,7 @@ use crate::licensing::LicenseService;
 use crate::models::{
     calculate_max_columns_for_screen, calculate_panel_height, calculate_panel_width,
     get_max_allowed_columns, AppSettings, MediaSnapshot, ThemeMode, UpdateStateSnapshot,
-    WallpaperInfo, WidgetInstance, WidgetSize, EDGE_MARGIN_BOTTOM, EDGE_MARGIN_RIGHT,
+    WallpaperInfo, WidgetInstance, EDGE_MARGIN_BOTTOM,
     EDGE_MARGIN_TOP, MIN_COLS, PANEL_PAD_BOTTOM, PANEL_PAD_TOP,
 };
 use crate::notification::{AbsorbedBannerItem, NotificationService};
@@ -53,6 +53,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, HWND_NOTOPMOST, STYLESTRUCT, SWP_NOMOVE, SWP_NOSIZE,
@@ -92,15 +93,19 @@ pub struct SidebarRuntimeState {
     pub unocclude_grace_until: Option<Instant>,
     pub resting_bounds_px: Option<(i32, i32, i32, i32)>,
     pub last_media_playing: bool,
+    metrics_visible: bool,
+    battery_visible: bool,
+    music_visible: bool,
+    spectrum_visible: bool,
     pub focus_deadline_unix_ms: i64,
     pub focus_deadline_title: String,
     pub focus_deadline_body: String,
-    pub reminder_check_tick: u32,
     pub current_wallpaper_path: Option<PathBuf>,
     pub last_pushed_cover_sig: String,
 }
 
 pub struct AppCore {
+    pub app_usage: crate::services::app_usage::AppUsage,
     pub app: AppHandle,
     pub storage: StorageService,
     pub startup: StartupService,
@@ -129,6 +134,16 @@ pub struct AppCore {
     settings_watch_running: AtomicBool,
     floating_watch_running: AtomicBool,
     telemetry_interval_notify: tokio::sync::Notify,
+    panel_active: tokio::sync::watch::Sender<bool>,
+    media_active: tokio::sync::watch::Sender<bool>,
+    banner_wake: tokio::sync::Notify,
+    alarm_wake: tokio::sync::Notify,
+    update_wake: tokio::sync::Notify,
+    reminder_io: Mutex<()>,
+    desktop_changed: tokio::sync::Notify,
+    desktop_hooks_ready: AtomicBool,
+    floating_changed: tokio::sync::Notify,
+    settings_changed: tokio::sync::Notify,
 }
 
 impl AppCore {
@@ -232,6 +247,7 @@ impl AppCore {
         sync_referenced_photos(&native_data, storage.load_scoped_config(true, "plugin.photos").as_ref());
 
         let core = Arc::new(Self {
+            app_usage: Default::default(),
             app,
             storage,
             startup,
@@ -282,10 +298,13 @@ impl AppCore {
                 unocclude_grace_until: None,
                 resting_bounds_px: None,
                 last_media_playing: false,
+                metrics_visible: false,
+                battery_visible: false,
+                music_visible: false,
+                spectrum_visible: false,
                 focus_deadline_unix_ms: 0,
                 focus_deadline_title: String::new(),
                 focus_deadline_body: String::new(),
-                reminder_check_tick: 0,
                 current_wallpaper_path: None,
                 last_pushed_cover_sig: String::new(),
             }),
@@ -296,6 +315,16 @@ impl AppCore {
             settings_watch_running: AtomicBool::new(false),
             floating_watch_running: AtomicBool::new(false),
             telemetry_interval_notify: tokio::sync::Notify::new(),
+            panel_active: tokio::sync::watch::channel(false).0,
+            media_active: tokio::sync::watch::channel(false).0,
+            banner_wake: tokio::sync::Notify::new(),
+            alarm_wake: tokio::sync::Notify::new(),
+            update_wake: tokio::sync::Notify::new(),
+            reminder_io: Mutex::new(()),
+            desktop_changed: tokio::sync::Notify::new(),
+            desktop_hooks_ready: AtomicBool::new(false),
+            floating_changed: tokio::sync::Notify::new(),
+            settings_changed: tokio::sync::Notify::new(),
         });
 
         let _ = hotkey_core.set(Arc::downgrade(&core));
@@ -333,7 +362,7 @@ impl AppCore {
         let c_med_open = core.clone();
         let c_med_push = core.clone();
         core.native_data.set_media_listener(
-            move || c_med_open.state.lock().is_open,
+            move || *c_med_open.media_active.borrow(),
             move |media| {
                 let is_playing = media.has_session && media.is_playing;
                 let is_occ = {
@@ -417,11 +446,19 @@ impl AppCore {
             let _ = SetWindowSubclass(hwnd, Some(sidebar_subclass_proc), 0x4D31, raw_ptr);
         }
 
+        let weak = Arc::downgrade(self);
+        self.app_usage.start(self.storage.clone(), hwnd, move |data| {
+            if let Some(core) = weak.upgrade() {
+                core.post_to_web(json!({ "type": "appUsage", "data": data }));
+            }
+        });
+        self.sync_app_usage();
+
         // Create EdgeTriggerWindow on UI thread
         let delay_ms = self.state.lock().settings.hover_trigger_delay_ms;
         let c_sup = self.clone();
         let c_trig = self.clone();
-        let c_env = self.clone();
+        install_desktop_events(self);
         let et = EdgeTriggerWindow::create(
             delay_ms,
             move || {
@@ -439,22 +476,6 @@ impl AppCore {
             move || {
                 c_trig.on_right_edge_triggered();
             },
-            move || {
-                let should_check = {
-                    let st = c_env.state.lock();
-                    st.is_open && !st.is_floating_overlay
-                };
-                if should_check {
-                    let c_chk = c_env.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let was_occ = c_chk.state.lock().is_occluded_paused;
-                        let now_occ = c_chk.sync_occlusion_pause();
-                        if was_occ && !now_occ {
-                            c_chk.push_live_telemetry(false).await;
-                        }
-                    });
-                }
-            },
         );
         *self.edge_trigger.lock() = Some(et);
 
@@ -465,12 +486,62 @@ impl AppCore {
         self.initialize_display_on_startup(start_minimized);
     }
 
+    fn sync_app_usage(&self) {
+        let enabled = self.state.lock().settings.widgets.iter()
+            .any(|w| w.type_id == "plugin.appusage");
+        self.app_usage.enable(enabled);
+    }
+
     fn spawn_background_loops(self: &Arc<Self>) {
+        // 前台切换、移动和最小化事件合并处理。低频复核覆盖无事件的窗口变化。
+        let desktop = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut settle = false;
+            loop {
+                let monitor = {
+                    let st = desktop.state.lock();
+                    !st.is_floating_overlay && (st.is_open || st.settings.right_edge_float_enabled)
+                };
+                // 动画结束后再核对一次。系统钩子不完整时保留原复核周期。
+                let delay = if settle {
+                    Duration::from_millis(550)
+                } else if desktop.desktop_hooks_ready.load(Ordering::Relaxed) {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::from_secs(3)
+                };
+                tokio::select! {
+                    _ = desktop.desktop_changed.notified() => {
+                        settle = true;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    _ = tokio::time::sleep(delay), if monitor => { settle = false; }
+                }
+                let (resting, was_occ, edge) = {
+                    let st = desktop.state.lock();
+                    (st.is_open && !st.is_floating_overlay, st.is_occluded_paused,
+                     st.settings.right_edge_float_enabled && !st.is_floating_overlay)
+                };
+                if edge {
+                    if let Some(et) = desktop.edge_trigger.lock().clone() {
+                        let _ = desktop.app.run_on_main_thread(move || et.refresh_suppression_state());
+                    }
+                }
+                if resting && !desktop.sync_occlusion_pause() && was_occ {
+                    desktop.push_live_telemetry(false).await;
+                }
+            }
+        });
         // 1) Visible-only configurable telemetry loop (default 2s, Pro 1~5s; 0% idle CPU when hidden!)
         let c_tel = self.clone();
         tauri::async_runtime::spawn(async move {
             let mut last_mem_warn: Option<Instant> = None;
+            let mut active = c_tel.panel_active.subscribe();
             loop {
+                if !*active.borrow_and_update() {
+                    let _ = active.changed().await;
+                    continue;
+                }
                 let sec = {
                     let is_pro = c_tel.license.current().is_pro;
                     let cfg_sec = c_tel.state.lock().settings.metrics_refresh_interval_sec;
@@ -483,6 +554,7 @@ impl AppCore {
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(sec)) => {}
                     _ = c_tel.telemetry_interval_notify.notified() => {}
+                    _ = active.changed() => continue,
                 }
                 let open = c_tel.state.lock().is_open;
                 if open {
@@ -515,12 +587,26 @@ impl AppCore {
         // 1b) Visible-only 950ms fast SMTC media sync check (catches players that skip COM events; 0% CPU when hidden)
         let c_med = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(950));
+            let mut active = c_med.media_active.subscribe();
             let mut last_sig = String::new();
             let mut last_pos_sec = 0.0_f64;
             let mut last_pos_at = Instant::now();
+            let mut refresh = true;
             loop {
-                interval.tick().await;
+                if !*active.borrow_and_update() {
+                    let _ = active.changed().await;
+                    refresh = true;
+                    continue;
+                }
+                // 恢复可见时立刻读一次，避免展示遮挡前的曲目或进度。
+                if !std::mem::take(&mut refresh) {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(950)) => {}
+                        _ = active.changed() => continue,
+                    }
+                } else {
+                    last_sig.clear();
+                }
                 let (open, occ) = {
                     let st = c_med.state.lock();
                     (st.is_open, st.is_occluded_paused)
@@ -569,22 +655,24 @@ impl AppCore {
             }
         });
 
-        // 2) 1s lightweight alarm check (Focus deadline + Reminders)
+        // 只等待最近的截止时间。Notify 保留计算期间到达的配置变化。
         let c_alm = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
             loop {
-                interval.tick().await;
-                c_alm.check_background_alarms();
+                let due = c_alm.check_background_alarms();
+                wait_for_deadline(due, &c_alm.alarm_wake).await;
             }
         });
 
         // 2b) 150ms active-only standalone notification overlay ticker + desktop-return auto-absorption
         let c_ntf = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(150));
             loop {
-                interval.tick().await;
+                if !c_ntf.notify.has_active_banners() {
+                    c_ntf.banner_wake.notified().await;
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 if !c_ntf.notify.has_active_banners() {
                     continue;
                 }
@@ -615,6 +703,7 @@ impl AppCore {
             let c_sys_cap = self.clone();
             let c_sys_acc = self.clone();
             self.sys_notify.start(
+                self.app.clone(),
                 Arc::new(move |items: Vec<CapturedSystemNotification>| {
                     for item in items {
                         c_sys_cap.emit_system_app_notification(item);
@@ -637,11 +726,22 @@ impl AppCore {
         // 2.6) Real-time WASAPI loopback audio spectrum (0% CPU when hidden, occluded, or paused)
         {
             let c_spec = self.clone();
-            self.audio_spectrum.start(Arc::new(move |bands: Vec<u8>| {
-                c_spec.post_to_web(json!({
-                    "type": "audioSpectrum",
-                    "bands": bands
-                }));
+            self.audio_spectrum.start(Arc::new(move |bands| {
+                // 频谱直接使用 WebView2 消息通道，避免每帧编译新的脚本。
+                let Some(win) = c_spec.app.get_webview_window("sidebar") else { return; };
+                let fallback = c_spec.clone();
+                if win.with_webview(move |wv| {
+                    let text = format!(r#"{{"type":"audioSpectrum","bands":{:?}}}"#, bands);
+                    let msg = windows_strings::HSTRING::from(text);
+                    let sent = unsafe {
+                        wv.controller().CoreWebView2().and_then(|core| core.PostWebMessageAsJson(&msg))
+                    };
+                    if sent.is_err() {
+                        fallback.post_to_web(json!({"type": "audioSpectrum", "bands": bands}));
+                    }
+                }).is_err() {
+                    c_spec.post_to_web(json!({"type": "audioSpectrum", "bands": bands}));
+                }
             }));
             self.sync_audio_spectrum_active();
         }
@@ -653,19 +753,36 @@ impl AppCore {
             c_new.check_new_plugins_and_notify();
         });
 
-        // 3) Startup 6s update check + 5m scheduled check
+        // 启动检查后按实际截止时间等待。仅已有待安装版本时保留安装重试。
         let c_upd = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(6)).await;
             c_upd.update.check_and_auto_download(false).await;
             c_upd.try_auto_apply_ready_update(false).await;
 
-            let mut interval = tokio::time::interval(Duration::from_secs(300));
             loop {
-                interval.tick().await;
-                let hrs = c_upd.state.lock().settings.update_check_interval_hours;
-                if c_upd.update.should_run_scheduled_check(hrs) {
+                let (hrs, auto) = {
+                    let st = c_upd.state.lock();
+                    (st.settings.update_check_interval_hours, st.settings.auto_update_enabled)
+                };
+                let snap = c_upd.update.current();
+                let now = Utc::now().timestamp_millis();
+                let due = snap.is_supported.then(|| {
+                    let next = snap.last_checked_unix_ms
+                        + i64::from(UpdateService::normalize_interval_hours(hrs)) * 3_600_000;
+                    if auto && snap.status == "ready" { next.min(now + 300_000) } else { next }
+                });
+                wait_for_deadline(due, &c_upd.update_wake).await;
+                let current_hours = c_upd.state.lock().settings.update_check_interval_hours;
+                if c_upd.update.should_run_scheduled_check(current_hours) {
                     c_upd.update.check_and_auto_download(false).await;
+                } else if due.is_some_and(|time| time <= now)
+                    && c_upd.update.current().last_checked_unix_ms == snap.last_checked_unix_ms
+                    && hrs == current_hours
+                {
+                    // 手动检查完成后会发出唤醒信号，避免下载期间重复检查。
+                    let _ = tokio::time::timeout(Duration::from_secs(300), c_upd.update_wake.notified()).await;
+                    continue;
                 }
                 c_upd.try_auto_apply_ready_update(false).await;
             }
@@ -783,6 +900,7 @@ impl AppCore {
                 bypass_enable_check,
             ) {
                 self.sync_notify_overlay(Some(&group_key));
+                self.banner_wake.notify_one();
             }
             return;
         }
@@ -1039,6 +1157,7 @@ impl AppCore {
         let should_forward_settings = !matches!(
             msg_type,
             "telemetry"
+                | "appUsage"
                 | "audioSpectrum"
                 | "slideIn"
                 | "slideOut"
@@ -1078,27 +1197,23 @@ impl AppCore {
         }
     }
 
-    fn panel_width_dip(&self) -> f64 {
-        calculate_panel_width(self.state.lock().settings.columns)
-    }
-
     pub fn panel_bounds_dip(&self) -> (f64, f64, f64, f64) {
+        let columns = self.state.lock().settings.columns;
         let m = primary_screen_metrics();
         let (band_top, band_bottom) = m.panel_vertical_band_dip();
         let band_h = (band_bottom - band_top).max(480.0);
-        let w = self.panel_width_dip();
+        let w = calculate_panel_width(columns);
         let h = calculate_panel_height(band_h);
         let grid_h = (h - PANEL_PAD_TOP - PANEL_PAD_BOTTOM).max(0.0);
         let orig_grid_top = (band_bottom - EDGE_MARGIN_BOTTOM - grid_h).max(band_top + EDGE_MARGIN_TOP);
         let max_win_top = (band_bottom - 4.0 - h).max(band_top + 2.0);
         let top = (orig_grid_top - PANEL_PAD_TOP).min(max_win_top).max(band_top + 2.0);
-        let left = m.work_right_dip - w - EDGE_MARGIN_RIGHT;
+        let left = panel_left_dip(m.work_right_dip, w);
         (left, top, w, h)
     }
 
-    pub fn panel_bounds_px(&self) -> (i32, i32, i32, i32) {
+    fn panel_bounds_px((left, top, w, h): (f64, f64, f64, f64)) -> (i32, i32, i32, i32) {
         let m = primary_screen_metrics();
-        let (left, top, w, h) = self.panel_bounds_dip();
         (
             (left * m.scale_x).round() as i32,
             (top * m.scale_y).round() as i32,
@@ -1179,14 +1294,14 @@ impl AppCore {
     fn apply_window_layer_state(&self) {
         let h_raw = self.state.lock().hwnd;
         let resting = self.is_resting_on_desktop_layer();
+        let (left, top, width, height) = self.panel_bounds_dip();
         self.on_ui_thread(move || {
             let hwnd = HWND(h_raw as *mut c_void);
             if resting {
                 set_topmost(hwnd, false);
                 set_desktop_owner(hwnd, true);
             } else {
-                set_desktop_owner(hwnd, false);
-                set_topmost(hwnd, true);
+                move_to_docked_topmost(hwnd, left, top, width, height);
             }
         });
     }
@@ -1267,19 +1382,20 @@ impl AppCore {
     pub fn sync_audio_spectrum_active(&self) {
         let should_run = {
             let st = self.state.lock();
-            let has_spectrum_music = st.settings.widgets.iter().any(|w| {
-                (w.type_id == "plugin.music" || w.type_id == "music")
-                    && matches!(w.size, WidgetSize::Medium | WidgetSize::Large)
-                    && (!st.settings.widget_stacking_enabled
-                        || w.stack_id.is_none()
-                        || w.stack_active
-                        || st.is_editing_in_web)
+            let visible = st.is_open && !st.is_sliding_out && !st.is_occluded_paused;
+            self.panel_active.send_if_modified(|active| {
+                let changed = *active != visible;
+                *active = visible;
+                changed
             });
-            st.is_open
-                && !st.is_sliding_out
-                && !st.is_occluded_paused
-                && has_spectrum_music
-                && st.last_media_playing
+            // 前端汇总实际进入视口的音乐卡片，滚出视口或堆叠隐藏时暂停采集。
+            let media = visible && st.music_visible;
+            self.media_active.send_if_modified(|active| {
+                let changed = *active != media;
+                *active = media;
+                changed
+            });
+            media && st.spectrum_visible && st.last_media_playing
         };
         self.audio_spectrum.set_active(should_run);
     }
@@ -1301,6 +1417,7 @@ impl AppCore {
     }
 
     fn sync_edge_trigger_visibility(&self) {
+        self.desktop_changed.notify_one();
         let should_hide = {
             let st = self.state.lock();
             !st.settings.right_edge_float_enabled || st.is_floating_overlay
@@ -1312,9 +1429,7 @@ impl AppCore {
             if should_hide {
                 et.hide();
             } else {
-                et.reposition();
                 et.show();
-                et.refresh_suppression_state();
             }
         });
     }
@@ -1615,7 +1730,7 @@ impl AppCore {
         self.absorb_standalone_banners_into_sidebar();
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
         let (left, top, width, height) = self.panel_bounds_dip();
-        let bounds_px = self.panel_bounds_px();
+        let bounds_px = Self::panel_bounds_px((left, top, width, height));
         let h_raw = {
             let mut st = self.state.lock();
             st.is_elevating = false;
@@ -1813,7 +1928,7 @@ impl AppCore {
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
 
         let (left, top, width, height) = self.panel_bounds_dip();
-        let bounds_px = self.panel_bounds_px();
+        let bounds_px = Self::panel_bounds_px((left, top, width, height));
         let h_raw = {
             let mut st = self.state.lock();
             st.is_elevating = false;
@@ -1837,6 +1952,7 @@ impl AppCore {
             move_to_docked_desktop_bottom(hwnd, left, top, width, height);
             apply_win11_backdrop(hwnd, eff);
         });
+        self.push_wallpaper_info();
         self.sync_over_app_state(true);
         self.post_to_web(json!({ "type": "restoreDesktop" }));
         self.sync_edge_trigger_visibility();
@@ -1922,13 +2038,14 @@ impl AppCore {
         self.sync_audio_spectrum_active();
         if desktop_always {
             let (left, top, width, height) = self.panel_bounds_dip();
-            let bounds_px = self.panel_bounds_px();
+            let bounds_px = Self::panel_bounds_px((left, top, width, height));
             self.state.lock().resting_bounds_px = Some(bounds_px);
             let c_after = self.clone();
             self.on_ui_thread(move || {
                 let hwnd = HWND(h_raw as *mut c_void);
                 set_click_through(hwnd, false);
                 move_to_docked_desktop_bottom(hwnd, left, top, width, height);
+                c_after.push_wallpaper_info();
                 c_after.sync_over_app_state(true);
                 c_after.post_to_web(json!({ "type": "restoreDesktop" }));
                 c_after.sync_edge_trigger_visibility();
@@ -1986,6 +2103,7 @@ impl AppCore {
                 0
             }
         };
+        self.wake_window_checks();
         if promote_h_raw != 0 {
             self.on_ui_thread(move || {
                 let hwnd = HWND(promote_h_raw as *mut c_void);
@@ -2059,16 +2177,30 @@ impl AppCore {
         });
     }
 
+    fn wake_window_checks(&self) {
+        if self.floating_watch_running.load(Ordering::SeqCst) {
+            self.floating_changed.notify_one();
+        }
+        if self.settings_watch_running.load(Ordering::SeqCst) {
+            self.settings_changed.notify_one();
+        }
+    }
+
     fn start_floating_dismiss_watch(self: &Arc<Self>) {
+        self.floating_changed.notify_one();
         if self.floating_watch_running.swap(true, Ordering::SeqCst) {
             return;
         }
         let c = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(90));
+            let mut delay = Duration::ZERO;
             let mut leave_hide_scheduled = false;
             loop {
-                interval.tick().await;
+                // 进入、离开和窗口切换会立即唤醒。兜底处理跨屏或鼠标捕获造成的漏报。
+                tokio::select! {
+                    _ = c.floating_changed.notified() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                }
                 let inside_panel = c.is_cursor_inside_panel_bounds();
                 let (keep_running, can_dismiss_click, in_grace, hold_reenter, opened_at, h_raw) = {
                     let mut st = c.state.lock();
@@ -2077,6 +2209,8 @@ impl AppCore {
                         return;
                     }
                     let now = Instant::now();
+                    delay = window_check_delay(st.floating_opened_at.map(|t| t.elapsed()),
+                        st.post_modal_grace_until.and_then(|t| t.checked_duration_since(now)));
                     let grace = st.post_modal_grace_until.map(|t| now < t).unwrap_or(false);
                     if inside_panel && !st.is_modal_dialog_open && !grace {
                         st.post_modal_hold_until_reenter = false;
@@ -2144,14 +2278,19 @@ impl AppCore {
     }
 
     fn start_settings_focus_watch(self: &Arc<Self>) {
+        self.settings_changed.notify_one();
         if self.settings_watch_running.swap(true, Ordering::SeqCst) {
             return;
         }
         let c = self.clone();
         tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(100));
+            let mut delay = Duration::ZERO;
             loop {
-                interval.tick().await;
+                tokio::select! {
+                    _ = c.settings_changed.notified() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                delay = Duration::from_secs(2);
                 let (open, opened_at, had_fg, hwnd) = {
                     let mut st = c.state.lock();
                     if !st.is_settings_open_in_web {
@@ -2174,7 +2313,8 @@ impl AppCore {
                     return;
                 }
                 if let Some(t0) = opened_at {
-                    if t0.elapsed() < Duration::from_millis(200) {
+                    if let Some(remaining) = Duration::from_millis(200).checked_sub(t0.elapsed()) {
+                        delay = remaining;
                         continue;
                     }
                 }
@@ -2310,6 +2450,7 @@ impl AppCore {
             };
             if action == 1 {
                 self.apply_window_layer_state();
+                self.push_wallpaper_info();
                 self.post_to_web(json!({ "type": "desktopResting", "resting": false }));
                 self.sync_over_app_state(true);
                 self.sync_edge_trigger_visibility();
@@ -2348,7 +2489,7 @@ impl AppCore {
 
         let (left, top, width, height) = self.panel_bounds_dip();
         if is_resting {
-            let bounds_px = self.panel_bounds_px();
+            let bounds_px = Self::panel_bounds_px((left, top, width, height));
             self.state.lock().resting_bounds_px = Some(bounds_px);
         }
         if is_open && !is_elevating {
@@ -2503,6 +2644,7 @@ impl AppCore {
     }
 
     fn exit_for_update(&self) {
+        self.app_usage.flush();
         self.clipboard.detach();
         self.file_drop.stop();
         std::thread::spawn(|| {
@@ -2638,10 +2780,11 @@ impl AppCore {
     pub async fn push_live_telemetry(self: &Arc<Self>, force_all: bool) {
         self.sync_over_app_state(false);
 
-        let tick = {
+        let (tick, full, battery) = {
             let mut st = self.state.lock();
             st.telemetry_tick_count = st.telemetry_tick_count.wrapping_add(1);
-            st.telemetry_tick_count
+            (st.telemetry_tick_count, force_all || st.metrics_visible || st.is_editing_in_web,
+                st.battery_visible)
         };
 
         let metrics_svc = self.metrics.clone();
@@ -2649,6 +2792,8 @@ impl AppCore {
         let ctrl_svc = self.system_control.clone();
         let bt_svc = self.bluetooth.clone();
 
+        // 媒体事件及快速同步负责播放变化，普通采样只需间歇校准。
+        let include_media = force_all || (tick % 3 == 0 && *self.media_active.borrow());
         let include_switches = force_all || (tick % 3 == 0);
         let sample_wifi = force_all || (tick % 4 == 0);
         if force_all || (tick % 9 == 0) {
@@ -2671,10 +2816,11 @@ impl AppCore {
                 }
             };
             let t = Instant::now();
-            let m = metrics_svc.sample();
+            let m = full.then(|| metrics_svc.sample());
+            let power = (!full && battery).then(SystemMetricsService::battery_snapshot);
             slow("metrics", t);
             let t = Instant::now();
-            let media = nd_svc.get_media_snapshot();
+            let media = include_media.then(|| nd_svc.get_media_snapshot());
             slow("media", t);
             let t = Instant::now();
             let switches = if include_switches {
@@ -2690,21 +2836,27 @@ impl AppCore {
                 None
             };
             slow("wifi", t);
-            (m, media, switches, wifi)
+            (m, power, media, switches, wifi)
         })
         .await;
 
-        let Ok((m, media, switches, wifi_opt)) = res else {
+        let Ok((m, power, media, switches, wifi_opt)) = res else {
             crate::log::warn("遥测采样任务执行失败");
             return;
         };
-        let bt = bt_svc.cached();
+        if !full && !battery && media.is_none() && switches.is_none() && wifi_opt.is_none() {
+            return;
+        }
+        let bt = (full || battery).then(|| bt_svc.cached());
 
-        let media_playing = media.has_session && media.is_playing;
-        let media_val = self.prepare_media_payload(media, false);
+        let media_val = media.map(|media| {
+            self.state.lock().last_media_playing = media.has_session && media.is_playing;
+            self.prepare_media_payload(media, false)
+        });
         let mut payload = json!({
             "type": "telemetry",
             "metrics": m,
+            "battery": power,
             "media": media_val,
             "switches": switches,
             "bluetoothBatteries": bt,
@@ -2713,7 +2865,6 @@ impl AppCore {
             payload["wifiConnected"] = Value::Bool(wifi);
         }
         self.post_to_web(payload);
-        self.state.lock().last_media_playing = media_playing;
         self.sync_audio_spectrum_active();
     }
 
@@ -2744,10 +2895,10 @@ impl AppCore {
         }
     }
 
-    fn check_background_alarms(self: &Arc<Self>) {
+    fn check_background_alarms(self: &Arc<Self>) -> Option<i64> {
         let now_ms = Utc::now().timestamp_millis();
         let mut fired_focus: Option<(i64, AppSettings, String, String)> = None;
-        let should_check_reminders = {
+        let mut next = {
             let mut st = self.state.lock();
             if st.focus_deadline_unix_ms > 0 && now_ms >= st.focus_deadline_unix_ms {
                 let deadline = st.focus_deadline_unix_ms;
@@ -2759,8 +2910,7 @@ impl AppCore {
                     st.focus_deadline_body.clone(),
                 ));
             }
-            st.reminder_check_tick = st.reminder_check_tick.wrapping_add(1);
-            st.reminder_check_tick % 8 == 0
+            (st.focus_deadline_unix_ms > 0).then_some(st.focus_deadline_unix_ms)
         };
 
         if let Some((deadline_ms, _s, title, body)) = fired_focus {
@@ -2771,15 +2921,12 @@ impl AppCore {
             }));
         }
 
-        if !should_check_reminders {
-            return;
-        }
-
+        let guard = self.reminder_io.lock();
         let Some(mut cfg) = self.storage.load_scoped_config(true, "plugin.reminders") else {
-            return;
+            return next;
         };
         let Some(items) = cfg.get_mut("items").and_then(Value::as_array_mut) else {
-            return;
+            return next;
         };
 
         let now_local = Local::now();
@@ -2807,6 +2954,19 @@ impl AppCore {
             }
             if let Some(due_ts) = parse_reminder_due_local_unix(due_str) {
                 let diff_sec = now_local.timestamp() - due_ts;
+                if diff_sec < 0 {
+                    let deadline = due_ts * 1000;
+                    next = Some(next.map_or(deadline, |old| old.min(deadline)));
+                } else if diff_sec > 12 * 3600 && due_str.len() <= 5 {
+                    // 旧版仅保存时分的提醒需要在次日重新解释。
+                    if let Some(tomorrow) = now_local.date_naive().succ_opt()
+                        .and_then(|date| date.and_hms_opt(0, 0, 0))
+                        .and_then(|time| Local.from_local_datetime(&time).earliest())
+                    {
+                        let deadline = tomorrow.timestamp_millis();
+                        next = Some(next.map_or(deadline, |old| old.min(deadline)));
+                    }
+                }
                 if (0..=12 * 3600).contains(&diff_sec) {
                     let text = obj
                         .get("text")
@@ -2830,6 +2990,7 @@ impl AppCore {
             let _ = self
                 .storage
                 .save_scoped_config(true, "plugin.reminders", &cfg);
+            drop(guard);
             let lang = self.current_language();
             let rem_title = crate::i18n::reminder_due_title(&lang);
             let rem_fallback = crate::i18n::reminder_due_fallback_body(&lang);
@@ -2847,6 +3008,7 @@ impl AppCore {
                 "config": cfg
             }));
         }
+        next
     }
 
     pub async fn handle_web_message(self: &Arc<Self>, msg: Value) {
@@ -2894,6 +3056,7 @@ impl AppCore {
                     st.unocclude_grace_until = Some(Instant::now() + Duration::from_millis(450));
                     st.is_occluded_paused
                 };
+                self.desktop_changed.notify_one();
                 let now_occ = self.sync_occlusion_pause();
                 if was_occ && !now_occ {
                     let c = self.clone();
@@ -2920,6 +3083,8 @@ impl AppCore {
                 if !st.is_modal_dialog_open {
                     st.post_modal_hold_until_reenter = false;
                 }
+                drop(st);
+                self.wake_window_checks();
             }
             "setModalDialogOpen" => {
                 if msg.get("open").and_then(Value::as_bool).unwrap_or(false) {
@@ -2931,6 +3096,8 @@ impl AppCore {
             "mouseLeave" => {
                 if self.can_auto_hide_now() && !self.is_cursor_inside_sidebar_or_right_edge() {
                     self.schedule_auto_hide();
+                } else {
+                    self.wake_window_checks();
                 }
             }
             "uiState" => {
@@ -2981,6 +3148,7 @@ impl AppCore {
                         activate_window(hwnd);
                     });
                 }
+                self.wake_window_checks();
                 if start_watch {
                     self.start_settings_focus_watch();
                 }
@@ -3009,6 +3177,31 @@ impl AppCore {
                     self.set_columns(cols as i32);
                 }
             }
+            "metricsVisibility" => {
+                let refresh = {
+                    let mut st = self.state.lock();
+                    let metrics = msg.get("metrics").and_then(Value::as_bool).unwrap_or(false);
+                    let battery = msg.get("battery").and_then(Value::as_bool).unwrap_or(false);
+                    let refresh = (metrics && !st.metrics_visible) || (battery && !st.battery_visible);
+                    st.metrics_visible = metrics;
+                    st.battery_visible = battery;
+                    refresh
+                };
+                if refresh { self.telemetry_interval_notify.notify_one(); }
+            }
+            "musicVisibility" => {
+                {
+                    let mut st = self.state.lock();
+                    st.music_visible = msg.get("visible").and_then(Value::as_bool).unwrap_or(false);
+                    st.spectrum_visible = msg.get("spectrum").and_then(Value::as_bool).unwrap_or(false);
+                }
+                self.sync_audio_spectrum_active();
+            }
+            "appUsageVisibility" => {
+                if let Some(visible) = msg.get("visible").and_then(Value::as_bool) {
+                    self.app_usage.set_visible(visible);
+                }
+            }
             "saveWidgets" => {
                 if let Some(w_val) = msg.get("widgets") {
                     if let Ok(parsed) =
@@ -3021,6 +3214,7 @@ impl AppCore {
                         st.settings.widgets = parsed;
                         self.storage.save_json("settings.json", &st.settings);
                         drop(st);
+                        self.sync_app_usage();
                         if !has_capture {
                             self.capture.clear_hotkeys();
                         }
@@ -3163,6 +3357,7 @@ impl AppCore {
                         {
                             let mut st = self.state.lock();
                             st.settings.auto_update_enabled = val;
+                            self.update_wake.notify_one();
                             self.storage.save_json("settings.json", &st.settings);
                         }
                         if val {
@@ -3526,6 +3721,7 @@ impl AppCore {
                 st.focus_deadline_unix_ms = end_ms;
                 st.focus_deadline_title = title;
                 st.focus_deadline_body = body;
+                self.alarm_wake.notify_one();
             }
             "completeFocusDeadline" => {
                 let end_ms = msg.get("endUnixMs").and_then(Value::as_i64).unwrap_or(0);
@@ -3564,6 +3760,7 @@ impl AppCore {
                     }
                 };
                 if let Some((_s, title, body)) = to_fire {
+                    self.alarm_wake.notify_one();
                     self.emit_notification(&title, &body, "focus", false);
                 }
             }
@@ -3572,7 +3769,17 @@ impl AppCore {
                     msg.get("pluginId").and_then(Value::as_str),
                     msg.get("config"),
                 ) {
-                    let _ = self.storage.save_scoped_config(true, pid, cfg);
+                    if pid == "plugin.reminders" {
+                        let _guard = self.reminder_io.lock();
+                        if self.storage.save_scoped_config(true, pid, cfg) {
+                            self.alarm_wake.notify_one();
+                        }
+                    } else {
+                        let _ = self.storage.save_scoped_config(true, pid, cfg);
+                    }
+                    if pid == "plugin.appusage" {
+                        self.app_usage.config_changed();
+                    }
                     if pid == "plugin.photos" {
                         sync_referenced_photos(&self.native_data, Some(cfg));
                     }
@@ -4120,13 +4327,7 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     self.broadcast_settings_patched();
-                    if self.update.should_run_scheduled_check(norm) {
-                        let c_upd = self.clone();
-                        tauri::async_runtime::spawn(async move {
-                            c_upd.update.check_and_auto_download(false).await;
-                            c_upd.try_auto_apply_ready_update(false).await;
-                        });
-                    }
+                    self.update_wake.notify_one();
                 }
             }
             "checkUpdateNow" => {
@@ -4134,6 +4335,7 @@ impl AppCore {
                 tauri::async_runtime::spawn(async move {
                     c_upd.update.check_and_auto_download(true).await;
                     c_upd.try_auto_apply_ready_update(true).await;
+                    c_upd.update_wake.notify_one();
                 });
             }
             "installUpdate" => {
@@ -4278,6 +4480,88 @@ impl AppCore {
     }
 }
 
+// 桌面与侧滑模式共用工作区右边界，组件内边距由前端保留。
+fn panel_left_dip(work_right: f64, width: f64) -> f64 {
+    work_right - width
+}
+
+#[test]
+fn panel_flush_right_at_common_scales() {
+    for columns in [2, 3, 5] {
+        let width = calculate_panel_width(columns);
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let left = panel_left_dip(2560.0 / scale, width);
+            assert_eq!((left * scale).round() + (width * scale).round(), 2560.0);
+        }
+    }
+}
+
+// 仅在打开保护期的边界、对话框宽限期结束时额外复核。
+fn window_check_delay(elapsed: Option<Duration>, grace: Option<Duration>) -> Duration {
+    let next = elapsed.and_then(|age| {
+        [280, 420, 750].into_iter().map(Duration::from_millis)
+            .find(|&limit| limit > age).map(|limit| limit - age)
+    }).unwrap_or(Duration::from_secs(1));
+    grace.map_or(next, |remaining| remaining.min(next))
+}
+
+#[test]
+fn window_check_respects_grace_and_opening() {
+    let ms = Duration::from_millis;
+    assert_eq!(window_check_delay(Some(ms(270)), None), ms(10));
+    assert_eq!(window_check_delay(Some(ms(280)), None), ms(140));
+    assert_eq!(window_check_delay(Some(ms(420)), None), ms(330));
+    assert_eq!(window_check_delay(Some(ms(900)), Some(ms(125))), ms(125));
+    assert_eq!(window_check_delay(None, None), ms(1000));
+}
+
+// 进程外事件在注册它的窗口线程上回调。只发出唤醒信号，避免回调中枚举窗口。
+thread_local! {
+    static DESKTOP_HOOKS: std::cell::RefCell<(Weak<AppCore>, Vec<HWINEVENTHOOK>)> =
+        std::cell::RefCell::new((Weak::new(), Vec::new()));
+}
+
+unsafe extern "system" fn desktop_event(
+    _: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32,
+) {
+    DESKTOP_HOOKS.with(|slot| {
+        if let Some(core) = slot.borrow().0.upgrade() {
+            core.desktop_changed.notify_one();
+            core.wake_window_checks();
+        }
+    });
+}
+
+fn uninstall_desktop_events() {
+    let (_, hooks) = DESKTOP_HOOKS.with(|slot| slot.take());
+    for hook in hooks {
+        unsafe { let _ = UnhookWinEvent(hook); }
+    }
+}
+
+fn install_desktop_events(core: &Arc<AppCore>) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+        EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT,
+    };
+    uninstall_desktop_events();
+    let mut hooks = Vec::new();
+    for (start, end) in [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+    ] {
+        let hook = unsafe {
+            SetWinEventHook(start, end, None, Some(desktop_event), 0, 0, WINEVENT_OUTOFCONTEXT)
+        };
+        if !hook.is_invalid() {
+            hooks.push(hook);
+        }
+    }
+    core.desktop_hooks_ready.store(hooks.len() == 3, Ordering::Relaxed);
+    DESKTOP_HOOKS.with(|slot| slot.replace((Arc::downgrade(core), hooks)));
+}
+
 unsafe extern "system" fn sidebar_subclass_proc(
     hwnd: HWND,
     msg: u32,
@@ -4291,6 +4575,23 @@ unsafe extern "system" fn sidebar_subclass_proc(
         let core = &*core_ptr;
 
         match msg {
+            windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY => {
+                uninstall_desktop_events();
+                core.app_usage.unregister();
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_TIMECHANGE => {
+                core.post_to_web(json!({ "type": "clockChanged" }));
+                core.alarm_wake.notify_one();
+                core.update_wake.notify_one();
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST => {
+                use windows::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND};
+                if matches!(wparam.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
+                    core.alarm_wake.notify_one();
+                    core.update_wake.notify_one();
+                }
+                core.app_usage.power(wparam.0, lparam.0);
+            }
             WM_STYLECHANGING => {
                 if wparam.0 == (GWL_EXSTYLE.0 as usize) && lparam.0 != 0 {
                     let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
@@ -4333,7 +4634,7 @@ unsafe extern "system" fn sidebar_subclass_proc(
                     let screen_max = calculate_max_columns_for_screen(m.work_width_dip());
                     if core.is_resting_on_desktop_layer() {
                         let (l, t, w, h) = core.panel_bounds_dip();
-                        let bpx = core.panel_bounds_px();
+                        let bpx = AppCore::panel_bounds_px((l, t, w, h));
                         core.state.lock().resting_bounds_px = Some(bpx);
                         move_to_docked_desktop_bottom(hwnd, l, t, w, h);
                     }
@@ -4367,6 +4668,7 @@ unsafe extern "system" fn sidebar_subclass_proc(
                 });
             }
             WM_ACTIVATE => {
+                core.wake_window_checks();
                 let active_state = wparam.0 & 0xFFFF;
                 if active_state == 0 {
                     Arc::increment_strong_count(core_ptr);
@@ -4413,6 +4715,51 @@ fn sync_referenced_photos(nd: &NativeDataService, cfg_opt: Option<&Value>) {
         nd.set_referenced_photo_files(Some(list));
     } else {
         nd.set_referenced_photo_files(None);
+    }
+}
+
+async fn wait_for_deadline(due: Option<i64>, wake: &tokio::sync::Notify) {
+    if let Some(ms) = due {
+        let delay = ms.saturating_sub(Utc::now().timestamp_millis()).max(0);
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(delay as u64)) => {}
+            _ = wake.notified() => {}
+        }
+    } else {
+        wake.notified().await;
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use tokio::sync::Notify;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn idle_waits_and_keeps_early_notifications() {
+        let wake = Notify::new();
+        assert!(timeout(Duration::from_millis(30), wait_for_deadline(None, &wake)).await.is_err());
+        wake.notify_one();
+        timeout(Duration::from_secs(1), wait_for_deadline(None, &wake)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rescheduling_interrupts_future_deadline() {
+        let wake = Notify::new();
+        let later = Utc::now().timestamp_millis() + 60_000;
+        let change = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            wake.notify_one();
+        };
+        let (outcome, _) = tokio::join!(
+            timeout(Duration::from_secs(1), wait_for_deadline(Some(later), &wake)), change
+        );
+        outcome.unwrap();
+        let due = Utc::now().timestamp_millis() + 40;
+        timeout(Duration::from_secs(1), wait_for_deadline(Some(due), &wake)).await.unwrap();
+        assert!(Utc::now().timestamp_millis() >= due);
+        timeout(Duration::from_secs(1), wait_for_deadline(Some(due - 1), &wake)).await.unwrap();
     }
 }
 

@@ -516,6 +516,7 @@ export function mount(el, ctx) {
 
   return {
     onCalendarIcsResult,
+    clockRate: () => "day",
     tickClock,
     onResize: () => render(),
     unmount() {

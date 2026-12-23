@@ -758,7 +758,7 @@ pub fn reassert_desktop_bottom(hwnd: HWND) {
     }
 }
 
-fn get_class_name(hwnd: HWND) -> String {
+pub(crate) fn get_class_name(hwnd: HWND) -> String {
     unsafe {
         let mut buf = [0u16; 128];
         let len = GetClassNameW(hwnd, &mut buf);
@@ -782,7 +782,7 @@ fn is_desktop_icons_host(hwnd: HWND, cls: &str) -> bool {
     false
 }
 
-fn is_non_app_shell_class(cls: &str) -> bool {
+pub(crate) fn is_non_app_shell_class(cls: &str) -> bool {
     matches!(
         cls,
         "Progman"
@@ -798,7 +798,7 @@ fn is_non_app_shell_class(cls: &str) -> bool {
     )
 }
 
-fn query_process_exe_path(pid: u32) -> Result<Option<String>, bool> {
+pub(crate) fn query_process_exe_path(pid: u32) -> Result<Option<String>, bool> {
     if pid == 0 {
         return Ok(None);
     }

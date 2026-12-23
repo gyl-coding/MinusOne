@@ -36,6 +36,9 @@ node_modules/
 *private*.key
 *private*.pem
 !packaging/*.lic.example
+packaging/store-identity.local.json
+packaging/*.local.json
+!packaging/*.example.json
 
 # ---------- 运行时用户数据（含激活记录、便签、天气缓存、日志） ----------
 Data/
