@@ -26,8 +26,10 @@ body[data-theme="dark"]{
   --text-3:     rgba(255,255,255,.40);
   --panel-bg:   #15161a;
   --panel-bd:   rgba(255,255,255,.10);
-  --widget-bg:  #1e1f25;
-  --widget-bd:  rgba(255,255,255,.07);
+  --widget-solid: #1e1f25;
+  --widget-solid-bd: rgba(255,255,255,.07);
+  --widget-bg:  var(--widget-solid);
+  --widget-bd:  var(--widget-solid-bd);
   --hover-bg:   rgba(255,255,255,.14);
   --shadow:     0 30px 80px rgba(0,0,0,.48), 0 2px 8px rgba(0,0,0,.24);
   --tool-bg:    rgba(0,0,0,.30);
@@ -55,8 +57,10 @@ body[data-theme="light"]{
   --text-3:     rgba(20,20,24,.38);
   --panel-bg:   #f2f3f7;
   --panel-bd:   rgba(0,0,0,.06);
-  --widget-bg:  #ffffff;
-  --widget-bd:  rgba(0,0,0,.05);
+  --widget-solid: #ffffff;
+  --widget-solid-bd: rgba(0,0,0,.05);
+  --widget-bg:  var(--widget-solid);
+  --widget-bd:  var(--widget-solid-bd);
   --hover-bg:   rgba(0,0,0,.06);
   --shadow:     0 30px 70px rgba(20,20,40,.26), 0 2px 8px rgba(20,20,40,.10);
   --tool-bg:    rgba(255,255,255,.55);
@@ -135,8 +139,8 @@ body[data-widget-transparent="1"][data-over-app="1"][data-theme="light"]{
 /* 卡片内嵌壁纸模糊层（::before，仅直接位于桌面壁纸上方 data-over-app != "1" 时启用）：
    由 app.js 在加载壁纸时一次性通过离屏 Canvas 预烘焙出毛玻璃位图（--wallpaper-blur-dark / --wallpaper-blur-light），
    日常每秒时钟/系统监控重绘与上下滚动时零实时 Gaussian Blur 着色器开销（0% 空闲 GPU）。 */
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget::before,
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .ntf-card::before{
+body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-widget-glass="1"] .panel .widget::before,
+body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"] .panel .ntf-card::before{
   content: "";
   position: absolute;
   inset: 0;
@@ -151,13 +155,13 @@ body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][d
     calc(var(--wall-y, 0px) - var(--wy, 0px) + var(--scroll-y, 0px));
   opacity: var(--wall-blur-op, .46);
 }
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .widget::before,
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .ntf-card::before{
+body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-widget-glass="1"][data-theme="light"] .panel .widget::before,
+body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-theme="light"] .panel .ntf-card::before{
   background-image: var(--wallpaper-blur-light, var(--wallpaper, none));
   opacity: var(--wall-blur-op, .22);
 }
 /* 虚拟桌面切换时，窗口快照不一定带有系统模糊层。将桌面卡片与壁纸合成在同一帧。 */
-body[data-desktop-resting="1"][data-desktop-texture="1"][data-desktop-blur="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget::before{
+body[data-desktop-resting="1"][data-desktop-texture="1"][data-desktop-blur="1"][data-widget-transparent="1"][data-widget-glass="1"] .panel .widget::before{
   content:"";
   position:absolute;
   inset:0;
@@ -171,8 +175,8 @@ body[data-desktop-resting="1"][data-desktop-texture="1"][data-desktop-blur="1"][
   opacity:var(--desktop-blur-mix);
 }
 /* 离屏 Canvas 异常降级兜底：仅当未预烘焙成功时回退 CSS filter */
-body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget::before,
-body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .ntf-card::before{
+body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-widget-glass="1"] .panel .widget::before,
+body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"] .panel .ntf-card::before{
   --bleed: 48px;
   inset: calc(-1 * var(--bleed));
   background-position:
@@ -180,29 +184,31 @@ body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-trans
     calc(var(--wall-y, 0px) - var(--wy, 0px) + var(--scroll-y, 0px) + var(--bleed));
   filter: blur(26px) saturate(1.75) brightness(.92);
 }
-body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .widget::before,
-body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .ntf-card::before{
+body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-widget-glass="1"][data-theme="light"] .panel .widget::before,
+body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-theme="light"] .panel .ntf-card::before{
   filter: blur(28px) saturate(1.35) brightness(1.36);
 }
-/* 非透明底板模式：底板是实色，加重玻璃着色保证对比度 */
-body[data-transparent="0"][data-widget-transparent="1"]{ --glass-bg: rgba(18,18,23,.72); }
-body[data-transparent="0"][data-widget-transparent="1"][data-theme="light"]{ --glass-bg: rgba(255,255,255,.84); }
+/* 关闭小组件玻璃效果时，通知和操作按钮仍使用各自的原有样式。 */
+body[data-widget-glass="0"] :is(.widget,.stk-lip){
+  --widget-bg: var(--widget-solid);
+  --widget-bd: var(--widget-solid-bd);
+}
 
 /* 卡片本体：用内嵌 0.75px 发丝高光环替代外描边，彻底消除圆角四角抗锯齿断层与双环边框感 */
-body[data-widget-transparent="1"] .widget,
+body[data-widget-transparent="1"][data-widget-glass="1"] .widget,
 body[data-widget-transparent="1"] .ntf-card{
   background-image: var(--glass-sheen);
   border: 0;
   box-shadow: inset 0 0 0 .75px var(--widget-bd), 0 8px 22px rgba(0,0,0,.18);
 }
-body[data-widget-transparent="1"][data-theme="light"] .widget,
+body[data-widget-transparent="1"][data-widget-glass="1"][data-theme="light"] .widget,
 body[data-widget-transparent="1"][data-theme="light"] .ntf-card{
   box-shadow: inset 0 0 0 .75px var(--widget-bd), 0 8px 22px rgba(15,20,35,.08);
 }
-body[data-widget-transparent="1"] .widget:hover{
+body[data-widget-transparent="1"][data-widget-glass="1"] .widget:hover{
   box-shadow: inset 0 0 0 1.25px rgba(255,255,255,.32), 0 14px 32px rgba(0,0,0,.34), 0 0 0 1px rgba(10,132,255,.22);
 }
-body[data-widget-transparent="1"][data-theme="light"] .widget:hover{
+body[data-widget-transparent="1"][data-widget-glass="1"][data-theme="light"] .widget:hover{
   box-shadow: inset 0 0 0 1px rgba(0,0,0,.14), 0 14px 30px rgba(15,20,35,.16), 0 4px 10px rgba(15,20,35,.08);
 }
 
@@ -254,10 +260,9 @@ body[data-desktop-resting="0"]{
   display: flex;
   flex-direction: column;
   border-radius: var(--r-panel);
-  background: var(--panel-bg);
-  background-clip: padding-box;
-  border: 1px solid var(--panel-bd);
-  box-shadow: inset 0 .5px 0 rgba(255,255,255,.14);
+  /* 保留边框占位，所有模式下窗口底板均透明。 */
+  background: transparent;
+  border: 1px solid transparent;
   overflow: hidden;
   transition: background .28s ease, border-color .28s ease, box-shadow .28s ease;
 }
@@ -273,26 +278,6 @@ body[data-desktop-resting="0"]{
 }
 .panel.slide-anim.slide-hidden{
   transition: transform .20s cubic-bezier(.4,0,1,1), background .28s ease, border-color .28s ease, box-shadow .28s ease;
-}
-
-/* 编辑态 / 设置弹层：浮出底板（严禁给 100%×100% 的 .panel 加外投影，
-   否则外投影会溢出到 4 个 28px 圆角外侧的直角三角区，形成直角外框） */
-.panel.plate{
-  box-shadow: inset 0 .5px 0 rgba(255,255,255,.18);
-}
-
-/* 透明背景：窗口不画任何底板与边框，卡片直接浮在桌面上 */
-body[data-transparent="1"] .panel{
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-
-/* 透明背景 + 编辑 / 设置：底板才浮出来 */
-body[data-transparent="1"] .panel.plate{
-  background: var(--panel-bg);
-  border-color: var(--panel-bd);
-  box-shadow: inset 0 .5px 0 rgba(255,255,255,.18);
 }
 
 .panel-body{
@@ -3745,6 +3730,7 @@ body[data-license="pro"] .seg-pro-sup{
   font-weight: 650;
 }
 
+.ctl-row.is-disabled{ opacity: .45; pointer-events: none; }
 .sw-row{
   display: flex;
   align-items: center;
@@ -4345,13 +4331,13 @@ body.notify-overlay-body .ntf-host{
   transform: scale(.96);
 }
 
-body[data-widget-transparent="1"] .panel:not(.plate) :is(.ba-btn:not(.primary), .ntf-clear-all-btn, .ntf-grp-name, .ntf-grp-btn){
+body[data-widget-transparent="1"] .panel :is(.ba-btn:not(.primary), .ntf-clear-all-btn, .ntf-grp-name, .ntf-grp-btn){
   background-color: var(--widget-bg);
   background-image: var(--glass-sheen);
   border-color: transparent;
   box-shadow: inset 0 0 0 .75px var(--widget-bd), 0 4px 12px rgba(0,0,0,.12);
 }
-body[data-widget-transparent="1"] .panel:not(.plate) :is(.ba-btn:not(.primary), .ntf-clear-all-btn, .ntf-grp-btn):hover{
+body[data-widget-transparent="1"] .panel :is(.ba-btn:not(.primary), .ntf-clear-all-btn, .ntf-grp-btn):hover{
   box-shadow: inset 0 0 0 1px var(--widget-bd), 0 5px 14px rgba(0,0,0,.18);
 }
 
@@ -4854,10 +4840,10 @@ body[data-resize-mode="drag"] .panel.editing .widget:not(.is-stack-hidden) .w-re
 body[data-theme="light"] .stk-lip{
   box-shadow: inset 0 0 0 .75px var(--widget-bd), 0 4px 10px rgba(15,20,35,.09);
 }
-body[data-widget-transparent="1"] .stk-lip{
+body[data-widget-transparent="1"][data-widget-glass="1"] .stk-lip{
   background-image: var(--glass-sheen);
 }
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .stk-lip::before{
+body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-widget-glass="1"] .panel .stk-lip::before{
   content: "";
   position: absolute;
   inset: 0;
@@ -4872,7 +4858,7 @@ body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][d
     calc(var(--wall-y, 0px) - var(--lip-wy, 0px) + var(--scroll-y, 0px));
   opacity: var(--wall-blur-op, .46);
 }
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .stk-lip::before{
+body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-widget-glass="1"][data-theme="light"] .panel .stk-lip::before{
   background-image: var(--wallpaper-blur-light, var(--wallpaper, none));
   opacity: var(--wall-blur-op, .22);
 }
@@ -6083,12 +6069,14 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 #pluginSettings .plugin-card button.sw-row{ min-height:34px; margin:0; padding:7px 0; }
 #pluginSettings .plugin-card button + button{ border-top:1px solid var(--widget-bd); }
 
-/* 在透光卡片内提高说明文字的对比度，设置面板与窗口底板沿用原主题。 */
-body[data-widget-transparent="1"][data-theme="light"] :is(.widget,.ntf-card,.ba-btn){
+/* 在透光卡片内提高说明文字的对比度。 */
+body[data-widget-transparent="1"][data-widget-glass="1"][data-theme="light"] .widget,
+body[data-widget-transparent="1"][data-theme="light"] :is(.ntf-card,.ba-btn){
   --text-2:rgba(20,20,24,calc(.58 + .25 * var(--glass-strength, 1)));
   --text-3:rgba(20,20,24,calc(.38 + .33 * var(--glass-strength, 1)));
 }
-body[data-widget-transparent="1"][data-theme="dark"] :is(.widget,.ntf-card,.ba-btn){
+body[data-widget-transparent="1"][data-widget-glass="1"][data-theme="dark"] .widget,
+body[data-widget-transparent="1"][data-theme="dark"] :is(.ntf-card,.ba-btn){
   --text-2:rgba(255,255,255,calc(.60 + .28 * var(--glass-strength, 1)));
   --text-3:rgba(255,255,255,calc(.40 + .38 * var(--glass-strength, 1)));
 }

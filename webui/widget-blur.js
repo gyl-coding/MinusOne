@@ -1,11 +1,16 @@
 // 两个设置页共用滑块，松手时立即保存最终值。
 export function bindWidgetBlur(state, postHost, schedule) {
   const slider = document.getElementById("rngWidgetBlur");
+  const transparency = document.getElementById("rngWidgetTrans");
   const label = document.getElementById("lblWidgetBlur");
   let timer, pending;
   function sync() {
     // 拖动时忽略较早的设置回传，避免滑块跳回旧值。
     const level = pending ?? Math.max(0, Math.min(100, Math.round(Number(state.settings.widgetBackgroundBlur) || 0)));
+    for (const control of [slider, transparency]) {
+      control.disabled = !state.settings.transparentBackground;
+      control.closest(".st-card, .ctl-row")?.classList.toggle("is-disabled", control.disabled);
+    }
     slider.value = String(level);
     label.textContent = level + "%";
     slider.style.setProperty("--pct", level + "%");
@@ -52,8 +57,7 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
     }
     scrollRange = null;
     const rects = [];
-    if (level && document.body.dataset.transparent === "1" &&
-        document.body.dataset.widgetTransparent === "1" && !panel.classList.contains("plate")) {
+    if (level && document.body.dataset.widgetTransparent === "1") {
       // 桌面卡片由自身绘制模糊壁纸，侧滑以及无壁纸时继续走原生背景画刷。
       const cachedDesktop = document.body.dataset.desktopResting === "1" &&
         document.body.dataset.desktopTexture === "1";
@@ -62,7 +66,7 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
       let min = -Infinity, max = Infinity;
       let movable = performance.now() >= animateUntil;
       for (const el of grid.querySelectorAll(surfaces)) {
-        if (cachedDesktop && el.classList.contains("widget")) continue;
+        if ((cachedDesktop || document.body.dataset.widgetGlass === "0") && el.classList.contains("widget")) continue;
         // 自动隐藏和清除通知时，透明度动画施加在按钮的父容器上。
         if (el.matches("button") && getComputedStyle(el.parentElement).opacity === "0") continue;
         const b = el.getBoundingClientRect();
@@ -139,7 +143,7 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
   });
   const attrs = { attributes: true, attributeFilter: ["style", "class"] };
   observer.observe(panel, { attributes: true, attributeFilter: ["style", "class", "data-dock-float"] });
-  observer.observe(document.body, { attributes: true, attributeFilter: ["data-bottom-bar", "data-edit-trigger", "data-license", "data-widget-transparent", "data-transparent", "data-desktop-resting", "data-desktop-texture"] });
+  observer.observe(document.body, { attributes: true, attributeFilter: ["data-bottom-bar", "data-edit-trigger", "data-license", "data-widget-transparent", "data-widget-glass", "data-desktop-resting", "data-desktop-texture"] });
   observer.observe(grid, { ...attrs, childList: true, subtree: true });
   return {
     setLevel(value) {

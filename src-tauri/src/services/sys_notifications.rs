@@ -790,6 +790,27 @@ pub fn activate_or_launch_app(app_id: &str, app_name: &str) {
                 return;
             }
             #[cfg(feature = "im-reminders")]
+            match super::im_reminders::notification_plugin(&app_id_owned, &app_name_owned) {
+                Some("plugin.qq") => {
+                    if !super::im_reminders::qq::activate() {
+                        crate::log::warn("未能通过 QQ 托盘唤起主窗口");
+                    }
+                    return;
+                }
+                Some("plugin.telegram" | "plugin.wecom" | "plugin.feishu") => {
+                    // 闪烁提醒只有插件 ID，系统通知则沿用 Windows 提供的应用标识。
+                    let id = match app_id_owned.as_str() {
+                        "plugin.telegram" => "Telegram.TelegramDesktop",
+                        other => other,
+                    };
+                    if !shell_execute_open(&format!("shell:AppsFolder\\{id}")) {
+                        crate::log::warn("无法从 Windows 应用列表打开通知来源");
+                    }
+                    return;
+                }
+                _ => {}
+            }
+            #[cfg(feature = "im-reminders")]
             if let Some((exe, protocol)) = super::im_reminders::activation(&app_id_owned, &app_name_owned) {
                 // 没有关联进程的系统通知只能按应用打开，避免按窗口标题选中其他账号。
                 if exe == "Weixin" {

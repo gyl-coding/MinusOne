@@ -18,6 +18,18 @@ mod wechat;
 #[cfg(feature = "im-reminders")]
 #[path = "../../../plugins/DingTalkPlugin/settings.rs"]
 mod dingtalk;
+#[cfg(feature = "im-reminders")]
+#[path = "../../../plugins/TelegramPlugin/settings.rs"]
+mod telegram;
+#[cfg(feature = "im-reminders")]
+#[path = "../../../plugins/QQPlugin/settings.rs"]
+mod qq;
+#[cfg(feature = "im-reminders")]
+#[path = "../../../plugins/WeComPlugin/settings.rs"]
+mod wecom;
+#[cfg(feature = "im-reminders")]
+#[path = "../../../plugins/FeishuPlugin/settings.rs"]
+mod feishu;
 
 const HANDLERS: &[&dyn PluginSettings] = &[
     &clock::ClockSettings,
@@ -26,6 +38,14 @@ const HANDLERS: &[&dyn PluginSettings] = &[
     &wechat::WeChatSettings,
     #[cfg(feature = "im-reminders")]
     &dingtalk::DingTalkSettings,
+    #[cfg(feature = "im-reminders")]
+    &telegram::TelegramSettings,
+    #[cfg(feature = "im-reminders")]
+    &qq::QQSettings,
+    #[cfg(feature = "im-reminders")]
+    &wecom::WeComSettings,
+    #[cfg(feature = "im-reminders")]
+    &feishu::FeishuSettings,
 ];
 
 fn handler(id: &str) -> Option<&'static dyn PluginSettings> {

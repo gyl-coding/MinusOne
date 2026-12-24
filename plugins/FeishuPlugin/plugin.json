@@ -1,0 +1,19 @@
+{
+  "id": "plugin.feishu",
+  "name": "飞书",
+  "description": "通过通知栏显示飞书新消息",
+  "version": "1.0.0",
+  "author": "gyl",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "settingsOnly": true,
+  "settings": [
+    {
+      "type": "switch",
+      "key": "enabled",
+      "label": "消息接管（仅 Windows 系统通知）",
+      "default": false,
+      "confirmOnEnable": "请先在飞书中启用 Windows 系统通知。仅显示新消息提醒，点击时通过系统打开飞书。"
+    }
+  ]
+}

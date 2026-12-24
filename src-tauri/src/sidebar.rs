@@ -3536,12 +3536,9 @@ impl AppCore {
                         self.sync_edge_trigger_visibility();
                     }
                     "transparentBackground" => {
-                        {
-                            let mut st = self.state.lock();
-                            st.settings.transparent_background = val;
-                            self.storage.save_json("settings.json", &st.settings);
-                        }
-                        self.apply_backdrop();
+                        let mut st = self.state.lock();
+                        st.settings.transparent_background = val;
+                        self.storage.save_json("settings.json", &st.settings);
                     }
                     "autoHideOnMouseLeave" => {
                         if !val {
@@ -4694,7 +4691,7 @@ impl AppCore {
                 m.scale_x * 100.0
             ),
             format!(
-                "- 面板配置：{cols} 列 · 主题 {theme} · 底板透明 {trans_bg} · 组件透明 {widget_trans}%"
+                "- 面板配置：{cols} 列 · 主题 {theme} · 小组件透明背景 {trans_bg} · 组件透明 {widget_trans}%"
             ),
             format!("- 日志文件：{log_summary}"),
         ]

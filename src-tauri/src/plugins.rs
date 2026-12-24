@@ -431,8 +431,9 @@ mod tests {
         let mut groups = HashMap::new();
         scan_directory(&root, "", false, &mut widgets, &mut groups);
         assert_eq!(widgets.len(), 27);
-        assert_eq!(groups.len(), if cfg!(feature = "im-reminders") { 2 } else { 0 });
-        for id in ["plugin.wechat", "plugin.dingtalk"] {
+        let ids = ["plugin.wechat", "plugin.dingtalk", "plugin.telegram", "plugin.qq", "plugin.wecom", "plugin.feishu"];
+        assert_eq!(groups.len(), if cfg!(feature = "im-reminders") { ids.len() } else { 0 });
+        for id in ids {
             assert!(!widgets.contains_key(id));
             if cfg!(feature = "im-reminders") {
                 let fields = &groups[id].settings;
@@ -478,7 +479,7 @@ mod tests {
             .join("plugins");
         let mut manifests = Vec::new();
         collect_manifests(&plugins_dir, &mut manifests);
-        assert_eq!(manifests.len(), 29, "预期 27 个小组件和 2 个纯设置插件");
+        assert_eq!(manifests.len(), 33, "预期 27 个小组件和 6 个纯设置插件");
 
         for mf in manifests {
             let text = fs::read_to_string(&mf).expect("read plugin.json");

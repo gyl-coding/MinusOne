@@ -4293,11 +4293,6 @@ function renderLibrary() {
 /* ============================================================
    Edit Mode, Left Resize Grip, Settings Sheet & Sync
    ============================================================ */
-/* 编辑态 / 设置弹层时才让窗口浮出底板（透明背景模式下尤其重要） */
-function syncPlate() {
-  panel.classList.toggle("plate", state.editing || state.settingsOpen || state.licenseOpen);
-}
-
 // 关闭内嵌弹层和打开独立设置合并为一条消息，避免中间状态触发侧栏下沉。
 let openingStandalone = false;
 function openStandaloneSettings() {
@@ -4327,7 +4322,6 @@ function setEditing(on) {
   if (!on) expandedStackId = null;
   panel.classList.toggle("editing", on);
   document.getElementById("btnEdit")?.classList.toggle("on", on);
-  syncPlate();
   layout();
   if (on) {
     setSettingsOpen(false);
@@ -4366,7 +4360,6 @@ function setSettingsOpen(on) {
     if (state.licenseOpen) setLicenseOpen(false);
     resetSettingsAccordionOnOpen();
   }
-  syncPlate();
   pushUiState();
 }
 
@@ -4381,7 +4374,6 @@ function setLicenseOpen(on) {
     if (state.settingsOpen) setSettingsOpen(false);
     syncLicenseCards();
   }
-  syncPlate();
   pushUiState();
 }
 
@@ -5079,7 +5071,7 @@ function syncAppearanceAndControls() {
   }
 
   document.body.dataset.theme = state.effectiveTheme;
-  document.body.dataset.transparent = state.settings.transparentBackground ? "1" : "0";
+  document.body.dataset.widgetGlass = state.settings.transparentBackground ? "1" : "0";
   const wtPct = resolveWidgetTransparencyPct();
   state.settings.widgetTransparency = wtPct;
   state.settings.widgetTransparent = wtPct > 0;

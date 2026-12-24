@@ -1,10 +1,11 @@
-//! 仅提供设置的通知插件，两个客户端共用侧栏窗口接收系统外壳消息。
+//! 消息提醒插件共用侧栏窗口接收系统外壳消息。
 use crate::storage::StorageService;
 use crate::plugins::WidgetPluginManager;
 use std::{path::Path, time::{Duration, Instant}};
 use windows::{core::w, Win32::{Foundation::HWND, UI::WindowsAndMessaging::*}};
 mod wechat;
 pub mod dingtalk;
+pub mod qq;
 pub use wechat::{activate_instance, instance_id};
 pub(crate) use wechat::open_protocol as open_wechat_protocol;
 
@@ -14,16 +15,36 @@ pub struct Plugin {
     executables: &'static [&'static str],
 }
 
-pub const PLUGINS: [Plugin; 2] = [
+pub const PLUGINS: [Plugin; 6] = [
     Plugin { id: "plugin.wechat", name: "微信", executables: &["wechat", "weixin"] },
     Plugin { id: "plugin.dingtalk", name: "钉钉", executables: &["dingtalk"] },
+    Plugin { id: "plugin.telegram", name: "Telegram", executables: &["telegram"] },
+    Plugin { id: "plugin.qq", name: "QQ", executables: &["qq"] },
+    // 企业微信、飞书只接收系统通知，点击时沿用系统提供的应用标识。
+    Plugin { id: "plugin.wecom", name: "企业微信", executables: &[] },
+    Plugin { id: "plugin.feishu", name: "飞书", executables: &[] },
 ];
 
 fn identify(id: &str, name: &str) -> Option<usize> {
-    PLUGINS.iter().position(|p| name == p.name || p.executables.iter().any(|exe|
-        name.eq_ignore_ascii_case(exe) ||
-        id.split(['.', '!', '\\', '/', '_']).any(|part| part.eq_ignore_ascii_case(exe))
-    ))
+    // QQ 和 Telegram 不按任意片段匹配，避免误收 QQ 音乐、浏览器站点等通知。
+    if let Some(i) = PLUGINS.iter().position(|p| p.id == id) { return Some(i); }
+    PLUGINS.iter().position(|p| match p.id {
+        "plugin.qq" => name.eq_ignore_ascii_case("QQ") || ["QQ", "Tencent.QQ"].iter().any(|s| id.eq_ignore_ascii_case(s)),
+        "plugin.telegram" => ["Telegram", "Telegram Desktop"].iter().any(|s| name.eq_ignore_ascii_case(s))
+            || ["Telegram", "Telegram.TelegramDesktop"].iter().any(|s| id.eq_ignore_ascii_case(s)),
+        "plugin.wecom" => name == "企业微信" || name.eq_ignore_ascii_case("WeCom")
+            || ["WXWork", "WeWork", "WeCom", "Tencent.WXWork"].iter().any(|s| id.eq_ignore_ascii_case(s)),
+        "plugin.feishu" => name == "飞书" || ["Feishu", "Lark"].iter()
+            .any(|s| id.eq_ignore_ascii_case(s) || name.eq_ignore_ascii_case(s)),
+        _ => name == p.name || p.executables.iter().any(|exe|
+            name.eq_ignore_ascii_case(exe) ||
+            id.split(['.', '!', '\\', '/', '_']).any(|part| part.eq_ignore_ascii_case(exe))
+        ),
+    })
+}
+
+pub fn notification_plugin(id: &str, name: &str) -> Option<&'static str> {
+    Some(PLUGINS[identify(id, name)?].id)
 }
 
 // 闪烁提醒没有 Windows 应用 ID，使用插件 ID 传递点击目标。仅允许固定协议。
@@ -155,6 +176,39 @@ mod tests {
         assert_eq!(activation("plugin.wechat", ""), Some(("Weixin", "weixin://")));
         assert_eq!(activation("plugin.dingtalk", ""), Some(("DingTalk", "dingtalk://")));
         assert_eq!(activation("unrelated", "其他"), None);
+    }
+
+    #[test]
+    fn new_clients_are_independent_and_match_exact_sources() {
+        let cases = [
+            ("plugin.telegram", "Telegram.TelegramDesktop", "Telegram Desktop", "Telegram.exe"),
+            ("plugin.qq", "QQ", "QQ", "QQ.exe"),
+            ("plugin.wecom", "WXWork", "企业微信", "WXWork.exe"),
+            ("plugin.feishu", "Lark", "飞书", "Feishu.exe"),
+        ];
+        for (id, source, name, exe) in cases {
+            let mut r = Reminders::default();
+            let i = identify(id, "").unwrap();
+            assert!(r.source(source, name).is_none());
+            r.clients[i].enabled = true;
+            assert_eq!(r.source(source, ""), Some(i));
+            assert_eq!(r.source("", name), Some(i));
+            for (other, app, label, _) in cases {
+                if other != id { assert!(r.source(app, label).is_none()); }
+            }
+            if matches!(id, "plugin.qq" | "plugin.telegram") {
+                let (index, time) = r.schedule(Path::new(exe), 123).unwrap();
+                assert_eq!(index, i);
+                assert_eq!(r.toast(i), Some(123));
+                assert!(!r.finish(i, 123, time));
+            } else {
+                assert!(r.schedule(Path::new(exe), 123).is_none());
+            }
+        }
+        for (app, label) in [("Tencent.QQ.Music", "QQ音乐"), ("QQBrowser", "QQ浏览器"),
+                              ("org.telegram.web", "Telegram Web"), ("LarkDrive", "飞书云盘")] {
+            assert!(identify(app, label).is_none());
+        }
     }
 
     #[test]
