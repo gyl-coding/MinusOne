@@ -227,6 +227,27 @@ fn default_language() -> String {
     crate::i18n::DEFAULT_LANGUAGE.to_string()
 }
 
+/// 两种材质分别记住透明度，切换到纯色时保留毛玻璃的模糊程度。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetBackground {
+    pub glass: bool,
+    pub solid_transparency: u8,
+    pub glass_transparency: u8,
+    pub blur: u8,
+}
+
+impl WidgetBackground {
+    pub fn normalized(self) -> Self {
+        Self {
+            solid_transparency: self.solid_transparency.min(100),
+            glass_transparency: self.glass_transparency.min(100),
+            blur: self.blur.min(100),
+            ..self
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -280,6 +301,10 @@ pub struct AppSettings {
     pub widget_transparency: i32,
     #[serde(default)]
     pub widget_background_blur: i32,
+    #[serde(default)]
+    pub desktop_background: Option<WidgetBackground>,
+    #[serde(default)]
+    pub sidebar_background: Option<WidgetBackground>,
     #[serde(default = "default_weather_loc")]
     pub weather_location_id: String,
     #[serde(default = "default_weather_city")]
@@ -436,6 +461,8 @@ impl AppSettings {
             widget_transparent: true,
             widget_transparency: 10,
             widget_background_blur: 0,
+            desktop_background: None,
+            sidebar_background: None,
             weather_location_id: default_weather_loc(),
             weather_city_name: default_weather_city(),
             weather_parent_city: default_weather_city(),
@@ -853,6 +880,21 @@ pub struct CalendarIcsEvent {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn widget_backgrounds_are_independent_of_layout_and_survive_reload() {
+        let mut old = serde_json::to_value(AppSettings::create_default()).unwrap();
+        old.as_object_mut().unwrap().remove("desktopBackground");
+        old.as_object_mut().unwrap().remove("sidebarBackground");
+        let mut settings: AppSettings = serde_json::from_value(old).unwrap();
+        assert!(settings.desktop_background.is_none() && settings.sidebar_background.is_none());
+        let solid = WidgetBackground { glass: false, solid_transparency: 10, glass_transparency: 60, blur: 45 };
+        settings.desktop_background = Some(solid);
+        settings.sidebar_background = Some(WidgetBackground { glass: true, blur: 105, ..solid }.normalized());
+        let restored: AppSettings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert_eq!(restored.desktop_background, Some(solid));
+        assert_eq!(restored.sidebar_background, Some(WidgetBackground { glass: true, blur: 100, ..solid }));
+    }
 
     #[test]
     fn auto_update_defaults_on_and_respects_opt_out() {

@@ -1,34 +1,76 @@
-// 两个设置页共用滑块，松手时立即保存最终值。
-export function bindWidgetBlur(state, postHost, schedule) {
-  const slider = document.getElementById("rngWidgetBlur");
-  const transparency = document.getElementById("rngWidgetTrans");
-  const label = document.getElementById("lblWidgetBlur");
-  let timer, pending;
+// 两个设置入口共用。旧配置在首次编辑之前沿用原来的效果。
+export function bindWidgetBackground(state, postHost, apply) {
+  const trans = document.getElementById("rngWidgetTrans");
+  const blur = document.getElementById("rngWidgetBlur");
+  const scenes = document.querySelectorAll("[data-bg-scene]");
+  const materials = document.querySelectorAll("[data-bg-material]");
+  const current = () => document.body.dataset.desktopResting === "0" ? "sidebar" : "desktop";
+  const pending = new Map();
+  let selected;
+
+  function read(scene) {
+    const s = state.settings;
+    return pending.get(scene)?.value ?? s[scene + "Background"] ?? {
+      glass: s.transparentBackground !== false,
+      solidTransparency: s.transparentBackground === false ? 0 : 10,
+      glassTransparency: s.widgetTransparency ?? 10,
+      blur: s.widgetBackgroundBlur ?? 0
+    };
+  }
+
+  function select(button, on) {
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", String(on));
+  }
+
+  function range(input, label, value) {
+    input.value = String(value);
+    input.style.setProperty("--pct", input.value + "%");
+    document.getElementById(label).textContent = input.value + "%";
+  }
+
   function sync() {
-    // 拖动时忽略较早的设置回传，避免滑块跳回旧值。
-    const level = pending ?? Math.max(0, Math.min(100, Math.round(Number(state.settings.widgetBackgroundBlur) || 0)));
-    for (const control of [slider, transparency]) {
-      control.disabled = !state.settings.transparentBackground;
-      control.closest(".st-card, .ctl-row")?.classList.toggle("is-disabled", control.disabled);
-    }
-    slider.value = String(level);
-    label.textContent = level + "%";
-    slider.style.setProperty("--pct", level + "%");
-    schedule?.(level);
+    const scene = selected ?? current();
+    const profile = read(scene);
+    scenes.forEach(btn => select(btn, btn.dataset.bgScene === scene));
+    materials.forEach(btn => select(btn, (btn.dataset.bgMaterial === "glass") === profile.glass));
+    range(trans, "lblWidgetTransVal", profile.glass ? profile.glassTransparency : profile.solidTransparency);
+    range(blur, "lblWidgetBlur", profile.blur);
+    blur.disabled = !profile.glass;
+    blur.closest(".st-card, .ctl-row").style.display = profile.glass ? "" : "none";
+    // 编辑另一个模式时不能改变当前面板的材质。
+    apply?.(read(current()));
   }
-  function save() {
-    clearTimeout(timer);
-    const value = pending ?? slider.valueAsNumber;
-    pending = undefined;
-    postHost({ type: "setWidgetBackgroundBlur", value });
+
+  function save(scene) {
+    const item = pending.get(scene);
+    if (!item) return;
+    clearTimeout(item.timer);
+    pending.delete(scene);
+    state.settings[scene + "Background"] = item.value;
+    postHost({ type: "setWidgetBackground", sidebar: scene === "sidebar", value: item.value });
   }
-  slider.addEventListener("input", () => {
-    pending = state.settings.widgetBackgroundBlur = slider.valueAsNumber;
+
+  function update(field, value, immediate = false) {
+    const scene = selected ?? current();
+    const next = { ...read(scene), [field]: value };
+    clearTimeout(pending.get(scene)?.timer);
+    pending.set(scene, { value: next, timer: setTimeout(() => save(scene), 80) });
     sync();
-    clearTimeout(timer);
-    timer = setTimeout(save, 60);
-  });
-  slider.addEventListener("change", save);
+    if (immediate) save(scene);
+  }
+
+  scenes.forEach(btn => btn.addEventListener("click", () => {
+    save(selected ?? current());
+    selected = btn.dataset.bgScene;
+    sync();
+  }));
+  materials.forEach(btn => btn.addEventListener("click", () =>
+    update("glass", btn.dataset.bgMaterial === "glass", true)));
+  trans.addEventListener("input", () =>
+    update(read(selected ?? current()).glass ? "glassTransparency" : "solidTransparency", trans.valueAsNumber));
+  blur.addEventListener("input", () => update("blur", blur.valueAsNumber));
+  for (const input of [trans, blur]) input.addEventListener("change", () => save(selected ?? current()));
   return sync;
 }
 
@@ -57,7 +99,7 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
     }
     scrollRange = null;
     const rects = [];
-    if (level && document.body.dataset.widgetTransparent === "1") {
+    if (level && document.body.dataset.widgetGlass === "1") {
       // 桌面卡片由自身绘制模糊壁纸，侧滑以及无壁纸时继续走原生背景画刷。
       const cachedDesktop = document.body.dataset.desktopResting === "1" &&
         document.body.dataset.desktopTexture === "1";
@@ -66,7 +108,7 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
       let min = -Infinity, max = Infinity;
       let movable = performance.now() >= animateUntil;
       for (const el of grid.querySelectorAll(surfaces)) {
-        if ((cachedDesktop || document.body.dataset.widgetGlass === "0") && el.classList.contains("widget")) continue;
+        if (cachedDesktop && el.classList.contains("widget")) continue;
         // 自动隐藏和清除通知时，透明度动画施加在按钮的父容器上。
         if (el.matches("button") && getComputedStyle(el.parentElement).opacity === "0") continue;
         const b = el.getBoundingClientRect();

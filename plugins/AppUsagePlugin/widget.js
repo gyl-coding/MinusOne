@@ -240,7 +240,7 @@ export function mount(el, ctx) {
       const name = displayName(key, lang);
       const percent = total ? s / total * 100 : 0;
       const time = duration(s);
-      return { name, percent, time, tip: `${name}${status} · ${time} · ${percent.toFixed(1).replace(".", decimal)}%` };
+      return { name: name + status, percent, time, share: percent.toFixed(1).replace(".", decimal) + "%" };
     };
     // 排名和尺寸不变时复用节点，保留滚动位置、键盘焦点和悬停状态。
     if (view && last === structure) {
@@ -248,10 +248,11 @@ export function mount(el, ctx) {
       write(view.used, slim ? t.use + " " + used : used);
       write(view.screen, large ? screen : t.screen + " " + screen);
       if (bg !== view.bg) { view.ring.style.background = bg; view.bg = bg; }
-      view.rows.forEach(({ el, clock, bar }, i) => {
+      view.rows.forEach(({ label, clock, share, bar }, i) => {
         const info = rowInfo(...rows[i]);
+        write(label, info.name);
         write(clock, info.time);
-        if (el.dataset.m1Tip !== info.tip) el.dataset.m1Tip = info.tip;
+        write(share, info.share);
         if (bar) {
           const width = info.percent.toFixed(3) + "%";
           if (bar.dataset.width !== width) { bar.style.width = width; bar.dataset.width = width; }
@@ -268,9 +269,9 @@ export function mount(el, ctx) {
     const label = `<div class="au-label">${t.today}</div><strong>${used}</strong>`;
     const lit = `<div class="au-lit">${t.screen} ${screen}</div>`;
     const list = slim ? "" : rows.map(([key, s], i) => {
-      const { name, percent, time, tip } = rowInfo(key, s);
-      return `<div class="au-row" style="--ink:${colors[Math.min(i, colors.length - 1)]}" data-m1-tip="${escapeText(tip)}">
-        <i></i><span>${escapeText(name)}</span>${large ? `<b><i style="width:${percent}%"></i></b>` : ""}<time>${time}</time>
+      const { name, percent, time, share } = rowInfo(key, s);
+      return `<div class="au-row" style="--ink:${colors[Math.min(i, colors.length - 1)]}">
+        <i></i><span>${escapeText(name)}</span>${large ? `<b><i style="width:${percent}%"></i></b>` : ""}<small>${share}</small><time>${time}</time>
       </div>`;
     }).join("");
     const ranking = `<div class="au-list">${list || `<div class="au-empty">${t.empty}</div>`}</div>`;
@@ -290,7 +291,8 @@ export function mount(el, ctx) {
       list: box, ring: root.querySelector(".au-ring"), bg,
       used: root.querySelector("strong"), screen: root.querySelector(large ? ".au-screen strong" : ".au-lit"),
       rows: Array.from(root.querySelectorAll(".au-row"), el => ({
-        el, clock: el.querySelector("time"), bar: el.querySelector("b i")
+        label: el.querySelector("span"), share: el.querySelector("small"),
+        clock: el.querySelector("time"), bar: el.querySelector("b i")
       })),
       chart: root.querySelector(".au-hours")
     };

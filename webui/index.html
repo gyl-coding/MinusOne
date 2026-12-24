@@ -120,16 +120,17 @@
                 <button data-theme-mode="System">跟随系统</button>
               </div>
             </div>
-            <div class="sw-row" data-bool="transparentBackground">
-              <div>
-                <div class="sw-title">小组件透明背景</div>
-                <div class="sw-sub">开启后按设定的透明度和模糊程度显示小组件，窗口背景始终透明</div>
-              </div>
-              <div class="sw" id="swTransparent"></div>
+            <div class="ctl-row">
+              <div class="ctl-label"><span>小组件背景</span></div>
+              <div class="seg"><button type="button" data-bg-scene="desktop">桌面模式</button><button type="button" data-bg-scene="sidebar">侧滑模式</button></div>
             </div>
-            <div class="ctl-row ctl-after-sw" id="rowWidgetTrans">
+            <div class="ctl-row">
+              <div class="ctl-label"><span>背景材质</span></div>
+              <div class="seg"><button type="button" data-bg-material="solid">纯色</button><button type="button" data-bg-material="glass">毛玻璃</button></div>
+            </div>
+            <div class="ctl-row" id="rowWidgetTrans">
               <div class="ctl-label">
-                <span>小组件透明度</span>
+                <label for="rngWidgetTrans">小组件透明度</label>
                 <b id="lblWidgetTransVal">10%</b>
               </div>
               <div class="rng-wrap">

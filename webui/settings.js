@@ -1,6 +1,6 @@
 import { bindLayoutReset } from "./layout-reset.js";
 import { syncNotifyPosition } from "./notify-position.js";
-import { bindWidgetBlur } from "./widget-blur.js";
+import { bindWidgetBackground } from "./widget-blur.js";
 import { createPluginSettings } from "./plugin-settings.js";
 import {
   installDomTranslator,
@@ -251,7 +251,7 @@ function syncSysNotifySub() {
 }
 
 const pluginSettings = createPluginSettings(postHost);
-const syncWidgetBlur = bindWidgetBlur(state, postHost);
+const syncWidgetBackground = bindWidgetBackground(state, postHost);
 
 function syncAll() {
   const s = state.settings;
@@ -278,17 +278,7 @@ function syncAll() {
   document.querySelectorAll("#segTheme button").forEach(b => {
     b.classList.toggle("on", b.dataset.themeMode.toLowerCase() === String(s.theme || "System").toLowerCase());
   });
-  setSwitch("swTransparent", "lblTransparent", !!s.transparentBackground);
-
-  const wt = Math.max(0, Math.min(100, Math.round(Number(s.widgetTransparency ?? 10))));
-  syncWidgetBlur();
-  const rngWt = document.getElementById("rngWidgetTrans");
-  const lblWt = document.getElementById("lblWidgetTransVal");
-  if (lblWt) lblWt.textContent = `${wt}%`;
-  if (rngWt) {
-    if (Number(rngWt.value) !== wt) rngWt.value = String(wt);
-    setRangeFill(rngWt, wt);
-  }
+  syncWidgetBackground();
 
   const barMode = (isPro && String(s.bottomBarMode || "always") === "autoHide") ? "autoHide" : "always";
   document.querySelectorAll("#segBottomBar button").forEach(b => {
@@ -441,20 +431,6 @@ document.getElementById("segTheme")?.addEventListener("click", e => {
   state.settings.theme = btn.dataset.themeMode;
   postHost({ type: "setTheme", mode: state.settings.theme });
   syncAll();
-});
-
-let wtTimer = null;
-document.getElementById("rngWidgetTrans")?.addEventListener("input", e => {
-  const val = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value) || 0)));
-  state.settings.widgetTransparency = val;
-  state.settings.widgetTransparent = val > 0;
-  document.getElementById("lblWidgetTransVal").textContent = `${val}%`;
-  setRangeFill(e.currentTarget, val);
-  if (wtTimer) clearTimeout(wtTimer);
-  wtTimer = setTimeout(() => {
-    wtTimer = null;
-    postHost({ type: "setWidgetTransparency", value: val });
-  }, 50);
 });
 
 document.getElementById("segBottomBar")?.addEventListener("click", e => {

@@ -4416,6 +4416,17 @@ impl AppCore {
                     "events": events
                 }));
             }
+            "setWidgetBackground" => {
+                let Some(sidebar) = msg["sidebar"].as_bool() else { return };
+                let Ok(value) = serde_json::from_value::<crate::models::WidgetBackground>(msg["value"].clone()) else { return };
+                {
+                    let mut st = self.state.lock();
+                    let target = if sidebar { &mut st.settings.sidebar_background } else { &mut st.settings.desktop_background };
+                    *target = Some(value.normalized());
+                    self.storage.save_json("settings.json", &st.settings);
+                }
+                self.broadcast_settings_patched();
+            }
             "setWidgetBackgroundBlur" => {
                 if let Some(value) = msg["value"].as_i64() {
                     {
@@ -4641,13 +4652,26 @@ impl AppCore {
             "未激活（免费版）".to_string()
         };
 
-        let (cols, theme, trans_bg, widget_trans) = {
+        let (cols, theme, desktop_bg, sidebar_bg) = {
             let st = self.state.lock();
+            let describe = |profile: Option<crate::models::WidgetBackground>| {
+                let bg = profile.unwrap_or(crate::models::WidgetBackground {
+                    glass: st.settings.transparent_background,
+                    solid_transparency: 0,
+                    glass_transparency: st.settings.widget_transparency.clamp(0, 100) as u8,
+                    blur: st.settings.widget_background_blur.clamp(0, 100) as u8,
+                });
+                if bg.glass {
+                    format!("毛玻璃 透明度 {}% 模糊 {}%", bg.glass_transparency, bg.blur)
+                } else {
+                    format!("纯色 透明度 {}%", bg.solid_transparency)
+                }
+            };
             (
                 st.settings.columns,
                 st.settings.theme.as_pascal_str(),
-                if st.settings.transparent_background { "开" } else { "关" },
-                st.settings.widget_transparency,
+                describe(st.settings.desktop_background),
+                describe(st.settings.sidebar_background),
             )
         };
 
@@ -4691,7 +4715,7 @@ impl AppCore {
                 m.scale_x * 100.0
             ),
             format!(
-                "- 面板配置：{cols} 列 · 主题 {theme} · 小组件透明背景 {trans_bg} · 组件透明 {widget_trans}%"
+                "- 面板配置：{cols} 列 · 主题 {theme} · 桌面 {desktop_bg} · 侧滑 {sidebar_bg}"
             ),
             format!("- 日志文件：{log_summary}"),
         ]

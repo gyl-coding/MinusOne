@@ -1,7 +1,7 @@
 import { bindLayoutReset } from "./layout-reset.js";
 import { syncNotifyPosition } from "./notify-position.js";
 import { glassBackground } from "./glass.js";
-import { bindWidgetBlur, trackBlurRegions } from "./widget-blur.js";
+import { bindWidgetBackground, trackBlurRegions } from "./widget-blur.js";
 import { createPluginSettings } from "./plugin-settings.js";
 import {
   getLanguage,
@@ -1396,7 +1396,7 @@ panelBody?.addEventListener("scroll", () => {
   updateExpandedNotificationStickyAndFade();
   if (bottomBarPeekShown) syncDockAvoidOffset();
   // 仅桌面壁纸层使用该偏移，浮在应用上方时避免让整个组件树重新计算样式。
-  if (document.body.dataset.overApp !== "1" && (state.settings.widgetTransparency || 0) > 0) {
+  if (document.body.dataset.overApp !== "1" && (document.body.dataset.widgetGlass === "1" || state.settings.widgetTransparency > 0)) {
     panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
   }
 
@@ -3717,6 +3717,7 @@ function hasIndependentLayout() {
   return !!state.license?.isPro && !!state.settings.independentSidebar;
 }
 function syncActiveLayout(reset = false) {
+  syncWidgetBackground();
   const next = hasIndependentLayout() && document.body.dataset.desktopResting === "0";
   if (reset) {
     cancelSnapAnimation();
@@ -4342,7 +4343,7 @@ function setEditing(on) {
       if (panelBody.scrollTop > maxScroll) {
         panelBody.scrollTop = maxScroll;
       }
-      if ((state.settings.widgetTransparency || 0) > 0) {
+      if (document.body.dataset.widgetGlass === "1" || state.settings.widgetTransparency > 0) {
         panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
       }
       programmaticScrollGuardUntil = performance.now() + 450;
@@ -4892,32 +4893,12 @@ function resolveWidgetTransparencyPct() {
   return state.settings.widgetTransparent ? 10 : 0;
 }
 
-function applyWidgetTransparency(rawPct) {
-  const pct = Math.max(0, Math.min(100, Math.round(Number(rawPct) || 0)));
-  const body = document.body;
-  const lbl = document.getElementById("lblWidgetTransVal");
-  const rng = document.getElementById("rngWidgetTrans");
-
-  if (lbl) lbl.textContent = pct === 0 ? "关" : `${pct}%`;
-  if (rng) {
-    if (Number(rng.value) !== pct) rng.value = String(pct);
-    rng.style.setProperty("--pct", `${pct}%`);
-  }
-
-  if (pct <= 0) {
-    body.dataset.widgetTransparent = "0";
-    body.style.removeProperty("--glass-bg");
-    body.style.removeProperty("--glass-strength");
-    body.style.removeProperty("--glass-sheen");
-    body.style.removeProperty("--wall-blur-op");
-    return;
-  }
-
-  body.dataset.widgetTransparent = "1";
-  if (panelBody) panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
+// 通知与操作栏保留原有着色，卡片单独使用当前模式的材质参数。
+function setGlassProperties(pct, prefix) {
+  const style = document.body.style;
   const t = pct / 100;
   const isLight = state.effectiveTheme === "light";
-  body.style.setProperty("--glass-strength", String(t));
+  style.setProperty(prefix + "glass-strength", String(t));
   const glassBg = glassBackground(t, isLight);
   const sheenScale = t * (isLight ? 0.48 : 0.24);
   const glassSheen = isLight
@@ -4926,9 +4907,9 @@ function applyWidgetTransparency(rawPct) {
   // 预模糊壁纸绘在卡片底色上方，限制叠加强度，避免底色被再次冲淡。
   const blurOp = +(t * (isLight ? 0.08 : 0.04)).toFixed(3);
 
-  body.style.setProperty("--glass-bg", glassBg);
-  body.style.setProperty("--glass-sheen", glassSheen);
-  body.style.setProperty("--wall-blur-op", String(blurOp));
+  style.setProperty(prefix + "glass-bg", glassBg);
+  style.setProperty(prefix + "glass-sheen", glassSheen);
+  style.setProperty(prefix + "wall-blur-op", String(blurOp));
 }
 
 function syncColumnSlider() {
@@ -5055,9 +5036,20 @@ document.getElementById("btnAuthor").addEventListener("click", () => {
 const pluginSettings = createPluginSettings(postHost, state);
 
 const widgetBlurRegions = trackBlurRegions(panel, panelBody, gridWrap, postHost);
-const syncWidgetBlur = bindWidgetBlur(state, postHost, widgetBlurRegions.setLevel);
+const syncWidgetBackground = bindWidgetBackground(state, postHost, profile => {
+  const body = document.body;
+  const glass = profile.glass && profile.glassTransparency > 0;
+  body.dataset.widgetGlass = glass ? "1" : "0";
+  if (glass) {
+    setGlassProperties(profile.glassTransparency, "--card-");
+    panelBody.style.setProperty("--scroll-y", panelBody.scrollTop + "px");
+  } else {
+    const opacity = profile.glass ? 100 : 100 - profile.solidTransparency;
+    body.style.setProperty("--solid-opacity", opacity + "%");
+  }
+  widgetBlurRegions.setLevel(glass ? profile.blur : 0);
+});
 function syncAppearanceAndControls() {
-  syncWidgetBlur();
   const prevLang = getLanguage();
   const nextLang = setLanguage(state.settings.language || "zh-CN");
   pluginSettings.render();
@@ -5071,18 +5063,16 @@ function syncAppearanceAndControls() {
   }
 
   document.body.dataset.theme = state.effectiveTheme;
-  document.body.dataset.widgetGlass = state.settings.transparentBackground ? "1" : "0";
-  const wtPct = resolveWidgetTransparencyPct();
-  state.settings.widgetTransparency = wtPct;
-  state.settings.widgetTransparent = wtPct > 0;
-  applyWidgetTransparency(wtPct);
+  const legacyPct = resolveWidgetTransparencyPct();
+  document.body.dataset.widgetTransparent = legacyPct > 0 ? "1" : "0";
+  setGlassProperties(legacyPct, "--");
+  syncWidgetBackground();
 
   document.querySelectorAll("#segTheme button").forEach(b =>
     b.classList.toggle("on", b.dataset.themeMode.toLowerCase() === String(state.settings.theme).toLowerCase()));
 
   document.getElementById("swDesktopAlways")?.classList.toggle("on", !!state.settings.desktopAlwaysVisible);
   document.getElementById("swRightFloat")?.classList.toggle("on", !!state.settings.rightEdgeFloatEnabled);
-  document.getElementById("swTransparent")?.classList.toggle("on", !!state.settings.transparentBackground);
   document.getElementById("swAutoHide")?.classList.toggle("on", !!state.settings.autoHideOnMouseLeave);
   document.getElementById("swGameMode")?.classList.toggle("on", !!state.settings.gameModeEnabled);
   document.getElementById("swStartup")?.classList.toggle("on", !!state.startupEnabled);
@@ -5511,25 +5501,6 @@ document.getElementById("metricsMarks")?.addEventListener("click", e => {
   const sp = e.target.closest("span[data-sec]");
   if (!sp) return;
   trySelectMetricsRefresh(Number(sp.dataset.sec));
-});
-
-let wtPostTimer = null;
-document.getElementById("rngWidgetTrans")?.addEventListener("input", e => {
-  const val = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value) || 0)));
-  state.settings.widgetTransparency = val;
-  state.settings.widgetTransparent = val > 0;
-  applyWidgetTransparency(val);
-  if (wtPostTimer) clearTimeout(wtPostTimer);
-  wtPostTimer = setTimeout(() => {
-    wtPostTimer = null;
-    postHost({ type: "setWidgetTransparency", value: val });
-  }, 60);
-});
-
-document.getElementById("rngWidgetTrans")?.addEventListener("change", e => {
-  if (wtPostTimer) { clearTimeout(wtPostTimer); wtPostTimer = null; }
-  const val = Math.max(0, Math.min(100, Math.round(Number(e.currentTarget.value) || 0)));
-  postHost({ type: "setWidgetTransparency", value: val });
 });
 
 document.querySelectorAll(".sw-row[data-bool]").forEach(row => {

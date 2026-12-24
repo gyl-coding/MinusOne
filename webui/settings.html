@@ -216,24 +216,28 @@
             </div>
           </div>
 
-          <div class="st-card st-clickable" data-bool="transparentBackground">
-            <div class="st-card-info">
-              <div class="st-card-title">小组件透明背景</div>
-              <div class="st-card-sub">开启后按设定的透明度和模糊程度显示小组件，窗口背景始终透明</div>
-            </div>
-            <div class="st-card-ctl">
-              <span class="st-sw-txt" id="lblTransparent">开</span>
-              <div class="st-sw" id="swTransparent"></div>
-            </div>
-          </div>
         </div>
 
         <div class="st-group">
           <div class="st-group-title">小组件背景</div>
           <div class="st-card">
             <div class="st-card-info">
-              <div class="st-card-title">小组件透明度</div>
-              <div class="st-card-sub">0% 为不透明，调高后仍保留底色以便阅读</div>
+              <div class="st-card-title">设置模式</div>
+              <div class="st-card-sub">窗口始终透明，两个模式分别保存</div>
+            </div>
+            <div class="st-card-ctl"><div class="st-seg"><button type="button" data-bg-scene="desktop">桌面模式</button><button type="button" data-bg-scene="sidebar">侧滑模式</button></div></div>
+          </div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">背景材质</div>
+              <div class="st-card-sub">纯色随主题切换白色或深灰色</div>
+            </div>
+            <div class="st-card-ctl"><div class="st-seg"><button type="button" data-bg-material="solid">纯色</button><button type="button" data-bg-material="glass">毛玻璃</button></div></div>
+          </div>
+          <div class="st-card">
+            <div class="st-card-info">
+              <label class="st-card-title" for="rngWidgetTrans">小组件透明度</label>
+              <div class="st-card-sub">0% 为不透明，毛玻璃会保留底色以便阅读</div>
             </div>
             <div class="st-card-ctl st-rng-ctl">
               <b class="st-val" id="lblWidgetTransVal">10%</b>
