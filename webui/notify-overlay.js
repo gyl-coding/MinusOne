@@ -4,6 +4,7 @@ import {
   normalizeNotificationCategory,
   NTF_CATEGORY_ICONS,
   renderCollapsedGroupCardHtml,
+  updateLyricLine,
   renderExpandedItemCardHtml
 } from "./ntf-template.js";
 
@@ -152,21 +153,15 @@ function applyThemeAndGlass(theme, wtPct, overApp) {
   if (pct <= 0) {
     document.body.dataset.widgetTransparent = "0";
     document.body.style.removeProperty("--glass-bg");
-    document.body.style.removeProperty("--glass-sheen");
     return;
   }
   document.body.dataset.widgetTransparent = "1";
   const t = pct / 100;
   const bgAlpha = +(overApp ? Math.max(0.78, 1 - t * 0.22) : Math.max(0.30, 1 - t)).toFixed(3);
-  const sheenScale = Math.sin(t * Math.PI) * 0.88 + t * 0.12;
   const glassBg = isLight
     ? `rgba(255, 255, 255, ${bgAlpha})`
     : `rgba(30, 31, 37, ${bgAlpha})`;
-  const glassSheen = isLight
-    ? `linear-gradient(135deg, rgba(255,255,255,${+(0.58 * sheenScale).toFixed(3)}) 0%, rgba(255,255,255,${+(0.20 * sheenScale).toFixed(3)}) 30%, rgba(255,255,255,${+(0.08 * sheenScale).toFixed(3)}) 55%, rgba(255,255,255,${+(0.28 * sheenScale).toFixed(3)}) 100%)`
-    : `linear-gradient(135deg, rgba(255,255,255,${+(0.20 * sheenScale).toFixed(3)}) 0%, rgba(255,255,255,${+(0.05 * sheenScale).toFixed(3)}) 24%, rgba(255,255,255,0) 46%, rgba(255,255,255,0) 62%, rgba(255,255,255,${+(0.07 * sheenScale).toFixed(3)}) 86%, rgba(255,255,255,${+(0.14 * sheenScale).toFixed(3)}) 100%)`;
   document.body.style.setProperty("--glass-bg", glassBg);
-  document.body.style.setProperty("--glass-sheen", glassSheen);
 }
 
 function reportMeasuredHeight() {
@@ -221,6 +216,9 @@ function syncOverlayState(msg) {
     const normCat = normalizeNotificationCategory(rawGrp.category);
     const cat = NTF_CATEGORY_ICONS[normCat] ? normCat : "default";
     const grp = {
+      seconds: rawGrp.seconds,
+      paused: rawGrp.paused,
+      details: rawGrp.details,
       key: rawGrp.key || normCat,
       category: cat,
       label: rawGrp.label || "通知提醒",
@@ -255,6 +253,12 @@ function syncOverlayState(msg) {
       <div class="ntf-summary-box"><div class="ntf-box-inner ntf-summary-inner">${renderCollapsedGroupCardHtml(grp, showDetails)}</div></div>
       <div class="ntf-expand-box"><div class="ntf-box-inner"><div class="ntf-expand-inner">${expandHtml}</div></div></div>`;
 
+    // 弹窗不显示浏览器悬停提示，保留卡片和关闭按钮的读屏说明。
+    el.querySelectorAll("[title]").forEach(node => {
+      if (!node.hasAttribute("aria-label")) node.setAttribute("aria-description", node.title);
+      node.removeAttribute("title");
+    });
+
     el.addEventListener("pointerenter", () => {
       postHost({ type: "overlayGroupHover", key: grp.key, hovered: true });
     });
@@ -275,6 +279,10 @@ function syncOverlayState(msg) {
       }
 
       const clickedClose = !!e.target.closest("[data-ntf-x]");
+      if (grp.key === "liveLyrics") {
+        postHost({ type: "lyricsAction", close: clickedClose });
+        return;
+      }
       if (clickedClose) {
         dismissGroupWithAnim(el, grp, false);
         return;
@@ -336,6 +344,24 @@ function dismissGroupWithAnim(el, grp, openApp) {
 
 window.__M1_NOTIFY_DISPATCH__ = msg => {
   if (!msg || !msg.type) return;
+  if (msg.type === "leaveLyrics") {
+    const el = viewportEl?.querySelector('[data-group-key="liveLyrics"]');
+    el?.classList.remove("is-entering");
+    el?.classList.add("is-closing");
+    return;
+  }
+  if (msg.type === "syncLyrics" && msg.group) {
+    const group = lastSyncMsg?.groups?.find(g => g.key === "liveLyrics");
+    const slot = viewportEl?.querySelector('[data-group-key="liveLyrics"] .ntf-summary-inner');
+    if (group && slot) {
+      const updated = updateLyricLine(slot, group, msg.group, msg.group.details);
+      lastSyncMsg.showDetails = group.details;
+      if (updated) return;
+      slot.innerHTML = renderCollapsedGroupCardHtml(group, group.details);
+      slot.querySelector("[title]")?.removeAttribute("title");
+    }
+    return;
+  }
   if (msg.type === "syncOverlayNotifications") {
     if (msg.language) setLanguage(msg.language);
     syncOverlayState(msg);

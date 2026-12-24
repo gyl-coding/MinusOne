@@ -46,9 +46,10 @@ pub struct CapturedSystemNotification {
     pub title: String,
     pub body: String,
     pub created_unix_ms: i64,
+    pub is_new: bool,
 }
 
-type CaptureCallback = Arc<dyn Fn(Vec<CapturedSystemNotification>) + Send + Sync + 'static>;
+type CaptureCallback = Arc<dyn Fn(CapturedSystemNotification) -> bool + Send + Sync + 'static>;
 type AccessCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 pub struct SystemNotificationTakeoverService {
@@ -100,10 +101,10 @@ impl SystemNotificationTakeoverService {
 
                 let mut seen_set: HashSet<u32> = HashSet::new();
                 let mut was_enabled = false;
+                let mut enabled_since = 0;
                 let mut requested_once = false;
-                let mut subscription: Option<NotificationSubscription> = None;
+                let mut _subscription: Option<NotificationSubscription> = None;
                 let mut tried = false;
-                let mut last_capture = None;
 
                 let report_status = |status: &str, force: bool| {
                     let changed = {
@@ -127,7 +128,7 @@ impl SystemNotificationTakeoverService {
 
                 loop {
                     if !enabled.load(Ordering::SeqCst) {
-                        subscription = None;
+                        _subscription = None;
                         tried = false;
                         was_enabled = false;
                         requested_once = false;
@@ -140,11 +141,14 @@ impl SystemNotificationTakeoverService {
                     }
 
                     let just_enabled = !was_enabled;
+                    if just_enabled {
+                        enabled_since = chrono::Utc::now().timestamp_millis();
+                    }
                     let observed = *wake.0.lock();
                     was_enabled = true;
 
                     let Ok(listener) = UserNotificationListener::Current() else {
-                        subscription = None;
+                        _subscription = None;
                         tried = false;
                         report_status("unavailable", just_enabled);
                         wait_interruptible(&wake, observed, Duration::from_secs(5));
@@ -171,18 +175,18 @@ impl SystemNotificationTakeoverService {
                             report_status("allowed", just_enabled);
                             if !tried {
                                 tried = true;
-                                subscription = NotificationSubscription::on_ui_thread(&app, wake.clone());
+                                _subscription = NotificationSubscription::on_ui_thread(&app, wake.clone());
                             }
                         }
                         UserNotificationListenerAccessStatus::Denied => {
-                            subscription = None;
+                            _subscription = None;
                             tried = false;
                             report_status("denied", just_enabled);
                             wait_interruptible(&wake, observed, Duration::from_millis(2500));
                             continue;
                         }
                         _ => {
-                            subscription = None;
+                            _subscription = None;
                             tried = false;
                             report_status("unspecified", just_enabled);
                             wait_interruptible(&wake, observed, Duration::from_millis(2500));
@@ -203,11 +207,11 @@ impl SystemNotificationTakeoverService {
                                     continue;
                                 }
 
-                                if let Some(item) = extract_notification(&un, &icon_cache) {
+                                if let Some(item) = extract_notification(&un, &icon_cache, enabled_since) {
                                     captured.push(item);
                                 }
                             }
-                            // 静默收录保留 Windows 原通知。按当前快照去重，避免旧通知被循环收录。
+                            // 按当前快照去重，避免旧通知被循环收录。
                             if current.len() == count as usize {
                                 seen_set = current;
                             } else {
@@ -216,14 +220,24 @@ impl SystemNotificationTakeoverService {
                             }
                             if !captured.is_empty() {
                                 captured.sort_by_key(|c| c.created_unix_ms);
-                                last_capture = Some(std::time::Instant::now());
-                                on_captured(captured);
+                                for item in captured {
+                                    if !enabled.load(Ordering::SeqCst) {
+                                        break;
+                                    }
+                                    let id = item.notif_id;
+                                    // 仅撤下已由窗口接收的新消息，保留历史记录和投递失败的通知。
+                                    if on_captured(item) {
+                                        if listener.RemoveNotification(id).is_err() {
+                                            crate::log::warn("撤下 Windows 通知失败，原生横幅可能仍然显示");
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    let delay = notification_delay(subscription.is_some(), last_capture.map(|t| t.elapsed()));
-                    wait_interruptible(&wake, observed, delay);
+                    // 事件优先唤醒，未收到事件时也每 500 毫秒补查一次。
+                    wait_interruptible(&wake, observed, Duration::from_millis(500));
                 }
 
                 #[allow(unreachable_code)]
@@ -278,25 +292,6 @@ impl SystemNotificationTakeoverService {
 
 struct NotificationSubscription(UserNotificationListener, EventRegistrationToken);
 
-// 订阅不可用时，连续消息保持快速接收，安静后降低枚举频率。
-fn notification_delay(subscribed: bool, age: Option<Duration>) -> Duration {
-    if subscribed {
-        Duration::from_secs(5)
-    } else if age.is_some_and(|t| t < Duration::from_secs(10)) {
-        Duration::from_millis(500)
-    } else {
-        Duration::from_secs(2)
-    }
-}
-
-#[test]
-fn notification_idle_and_burst() {
-    assert_eq!(notification_delay(true, None), Duration::from_secs(5));
-    assert_eq!(notification_delay(false, None), Duration::from_secs(2));
-    assert_eq!(notification_delay(false, Some(Duration::ZERO)), Duration::from_millis(500));
-    assert_eq!(notification_delay(false, Some(Duration::from_secs(10))), Duration::from_secs(2));
-}
-
 impl NotificationSubscription {
     fn on_ui_thread(app: &tauri::AppHandle, wake: Arc<(Mutex<u64>, Condvar)>) -> Option<Self> {
         // 只把事件注册交给窗口线程，通知枚举和图标处理仍在工作线程。
@@ -321,7 +316,7 @@ impl NotificationSubscription {
         match listener.NotificationChanged(&handler) {
             Ok(token) => Some(Self(listener.clone(), token)),
             Err(err) => {
-                crate::log::warn(format!("通知事件注册失败，使用自适应轮询：{:08X}", err.code().0));
+                crate::log::warn(format!("通知事件注册失败，使用 500 毫秒轮询：{:08X}", err.code().0));
                 None
             }
         }
@@ -342,9 +337,22 @@ fn wait_interruptible(wake: &(Mutex<u64>, Condvar), observed: u64, dur: Duration
     }
 }
 
+fn should_popup(created: Option<i64>, enabled_since: i64) -> bool {
+    created.is_some_and(|ms| ms >= enabled_since)
+}
+
+#[test]
+fn only_new_notifications_popup() {
+    assert!(!should_popup(None, 100));
+    assert!(!should_popup(Some(99), 100));
+    assert!(should_popup(Some(100), 100));
+    assert!(should_popup(Some(101), 100));
+}
+
 fn extract_notification(
     un: &UserNotification,
     icon_cache: &Arc<Mutex<HashMap<String, String>>>,
+    enabled_since: i64,
 ) -> Option<CapturedSystemNotification> {
     let id = un.Id().unwrap_or(0);
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -352,8 +360,7 @@ fn extract_notification(
         .CreationTime()
         .ok()
         .map(|dt| (dt.UniversalTime - EPOCH_DIFF_100NS) / 10_000)
-        .filter(|&ms| ms > 946_684_800_000) // > 2000-01-01
-        .unwrap_or(now_ms);
+        .filter(|&ms| ms > 946_684_800_000); // > 2000-01-01
 
     let app_info = un.AppInfo().ok();
     let raw_app_id = app_info
@@ -447,7 +454,9 @@ fn extract_notification(
         app_icon,
         title,
         body,
-        created_unix_ms,
+        // 启用前已有或时间未知的通知只补入列表，防止重启时弹出历史消息。
+        is_new: should_popup(created_unix_ms, enabled_since),
+        created_unix_ms: created_unix_ms.unwrap_or(now_ms),
     })
 }
 
@@ -787,11 +796,12 @@ pub fn activate_or_launch_app(app_id: &str, app_name: &str) {
         });
 }
 
-pub fn open_windows_notification_settings() {
+pub fn open_windows_notification_settings(banners: bool) {
     let _ = std::thread::Builder::new()
         .name("m1-ntf-settings".to_string())
-        .spawn(|| {
-            let _ = shell_execute_open("ms-settings:privacy-notifications");
+        .spawn(move || {
+            let uri = if banners { "ms-settings:notifications" } else { "ms-settings:privacy-notifications" };
+            let _ = shell_execute_open(uri);
         });
 }
 

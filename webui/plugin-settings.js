@@ -22,10 +22,19 @@ export function createPluginSettings(postHost, panelState = null) {
       const group = element("div", panelState ? "ctl-row" : "st-group");
       const { name } = getPluginLocalizedMeta(plugin.id, plugin.name);
       group.append(element("div", panelState ? "ctl-label" : "st-group-title", name));
-      for (const field of plugin.settings) {
+      const valueOf = field => {
         const current = panelState ? panelState.pluginConfigs[plugin.id]?.[field.key] : field.value;
-        const on = typeof current === "boolean" ? current : field.default;
+        return typeof current === "boolean" ? current : !!field.default;
+      };
+      const lyricsOff = plugin.id === "plugin.music"
+        && !plugin.settings.some(f => f.key === "notifyLyrics" && valueOf(f));
+      for (const field of plugin.settings) {
+        // 只改变子开关的显示和可用状态，保留用户设置。
+        const disabled = lyricsOff && ["hideLyricsOnPause", "hideDesktopLyrics", "hideSidebarLyrics"].includes(field.key);
+        const on = !disabled && valueOf(field);
         const row = element("button", panelState ? "sw-row" : "st-card st-clickable");
+        row.disabled = disabled;
+        row.classList.toggle("is-disabled", disabled);
         row.type = "button";
         row.setAttribute("role", "switch");
         row.setAttribute("aria-checked", String(on));

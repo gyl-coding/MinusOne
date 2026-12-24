@@ -692,3 +692,5 @@ body[data-license="pro"] .st-pro-tag{ display: none; }
 
 #pluginSettings button.st-card{ width: 100%; color: inherit; font: inherit; text-align: left; }
 #pluginSettings button + button{ margin-top: 6px; }
+
+.st-card-sub .ntf-perm-link { color: var(--accent, #007aff); text-decoration: underline; }

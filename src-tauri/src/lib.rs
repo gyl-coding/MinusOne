@@ -219,7 +219,7 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
             .title("MinusOneNotify")
             .data_directory(webview_data_dir)
             .additional_browser_args(WEBVIEW_BROWSER_ARGS)
-            .inner_size(width_dip, 96.0)
+            .inner_size(models::calculate_panel_width(notification::OVERLAY_COLUMNS), 96.0)
             .position((wake_x_px as f64) / m.scale_x, (wake_y_px as f64) / m.scale_y)
             .decorations(false)
             .transparent(true)

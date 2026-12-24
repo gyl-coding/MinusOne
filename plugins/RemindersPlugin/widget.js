@@ -12,6 +12,16 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+const weekdays = [..."一二三四五六日"];
+const pad = n => String(n).padStart(2, "0");
+const localDate = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+function repeatLabel(days) {
+  if (!days?.length) return "";
+  if (days.length === 7) return "每天";
+  if (days.join() === "1,2,3,4,5") return "工作日";
+  return "周" + days.map(day => weekdays[day-1]).join("、");
+}
+
 export function mount(el, ctx) {
   el.classList.add("w-remind");
 
@@ -41,14 +51,117 @@ export function mount(el, ctx) {
     <div class="rm-list"></div>
     <div class="rm-add-bar">
       <input type="text" class="rm-in-txt" placeholder="新增提醒事项..." maxlength="60" />
-      <input type="time" class="rm-in-time" title="可选：到点自动弹出全局通知" />
+      <button type="button" class="rm-tool rm-time" aria-label="选择时间" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+      </button>
+      <button type="button" class="rm-tool rm-repeat" aria-label="选择重复星期" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 2 4 4-4 4M20 6H8a5 5 0 0 0-5 5m5 11-4-4 4-4M4 18h12a5 5 0 0 0 5-5"/></svg>
+      </button>
       <button type="button" class="rm-add-btn" title="添加">+</button>
-    </div>`;
+    </div>
+    <div class="rm-picker" role="dialog" hidden data-no-stack-wheel="1"></div>`;
 
   const countEl = root.querySelector(".rm-count");
   const listEl = root.querySelector(".rm-list");
   const inTxt = root.querySelector(".rm-in-txt");
-  const inTime = root.querySelector(".rm-in-time");
+  const timeBtn = root.querySelector(".rm-time");
+  const repeatBtn = root.querySelector(".rm-repeat");
+  const picker = root.querySelector(".rm-picker");
+  let due = "", repeatDays = [], opener = null;
+
+  function updateTools() {
+    timeBtn.classList.toggle("active", !!due);
+    repeatBtn.classList.toggle("active", !!repeatDays.length);
+    timeBtn.querySelector("span")?.remove();
+    if (due) {
+      const label = document.createElement("span");
+      label.textContent = due;
+      timeBtn.prepend(label);
+    }
+    timeBtn.setAttribute("aria-label", due || "选择时间");
+    repeatBtn.setAttribute("aria-label", repeatLabel(repeatDays) || "选择重复星期");
+  }
+
+  function outside(e) {
+    if (!picker.contains(e.target)) closePicker();
+  }
+  function closePicker(focus = false) {
+    document.removeEventListener("pointerdown", outside, true);
+    picker.hidden = true;
+    opener?.setAttribute("aria-expanded", "false");
+    if (focus) opener?.focus({ preventScroll: true });
+    opener = null;
+  }
+  function openPicker(button) {
+    if (ctx.isEditing?.()) return;
+    closePicker();
+    opener = button;
+    opener.setAttribute("aria-expanded", "true");
+    const clock = button === timeBtn;
+    picker.setAttribute("aria-label", clock ? "选择时间" : "每周重复");
+    const now = new Date(Date.now() + 60000);
+    const values = due ? due.split(":") : [pad(now.getHours()), pad(now.getMinutes())];
+    const spin = i => {
+      const name = i ? "分钟" : "小时";
+      const arrow = step => `<button type="button" aria-label="${step > 0 ? "增加" : "减少"}${name}" data-step="${step}"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${step > 0 ? "M2 8l4-4 4 4" : "M2 4l4 4 4-4"}"/></svg></button>`;
+      return `<div class="rm-spin">${arrow(1)}<input aria-label="${name}" inputmode="numeric" maxlength="2" value="${values[i]}"/>${arrow(-1)}</div>`;
+    };
+    picker.innerHTML = (clock
+      ? `<div class="rm-clock">${spin(0)}:${spin(1)}</div>`
+      : `<div class="rm-days">${weekdays.map((day,i) => `<button type="button" data-day="${i+1}" aria-label="周${day}" aria-pressed="${repeatDays.includes(i+1)}">${day}</button>`).join("")}</div>`) +
+      '<div class="rm-pick-actions"><button type="button" class="rm-clear">清除</button><button type="button" class="rm-confirm">确定</button></div>';
+    picker.hidden = false;
+    document.addEventListener("pointerdown", outside, true);
+    const fields = [...picker.querySelectorAll("input")];
+    fields.forEach((field, i) => {
+      const limit = i ? 60 : 24;
+      function adjust(step) {
+        const value = Math.min(limit-1, Number(field.value) || 0);
+        field.value = pad((value + step + limit) % limit);
+      }
+      field.onfocus = () => field.select();
+      field.oninput = () => { field.value = field.value.replace(/\D/g, ""); };
+      field.onblur = () => adjust(0);
+      field.onkeydown = e => {
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          adjust(e.key === "ArrowUp" ? 1 : -1);
+        }
+      };
+      field.parentElement.querySelectorAll("button").forEach(btn => {
+        btn.onclick = () => adjust(Number(btn.dataset.step));
+      });
+    });
+    picker.querySelectorAll("[data-day]").forEach(btn => {
+      btn.onclick = () => btn.setAttribute("aria-pressed", String(btn.getAttribute("aria-pressed") !== "true"));
+    });
+    function finish(clear) {
+      if (clock) {
+        fields.forEach(f => f.blur());
+        due = clear ? "" : fields.map(f => f.value).join(":");
+        if (clear) repeatDays = [];
+      } else {
+        repeatDays = clear ? [] : [...picker.querySelectorAll('[data-day][aria-pressed="true"]')].map(b => Number(b.dataset.day));
+      }
+      updateTools();
+      closePicker(true);
+      if (repeatDays.length && !due) openPicker(timeBtn);
+    }
+    picker.querySelector(".rm-clear").onclick = () => finish(true);
+    picker.querySelector(".rm-confirm").onclick = () => finish(false);
+    (fields[0] || picker.querySelector("button")).focus({ preventScroll: true });
+  }
+  picker.onkeydown = e => {
+    e.stopPropagation();
+    if (e.key === "Escape") closePicker(true);
+    if (e.key === "Enter" && e.target.matches("input")) {
+      e.preventDefault();
+      picker.querySelector(".rm-confirm").click();
+    }
+  };
+  picker.onclick = e => e.stopPropagation();
+  timeBtn.onclick = e => { e.stopPropagation(); openPicker(timeBtn); };
+  repeatBtn.onclick = e => { e.stopPropagation(); openPicker(repeatBtn); };
 
   function persist() {
     ctx.savePluginConfig(cfg);
@@ -74,7 +187,7 @@ export function mount(el, ctx) {
     }
 
     listEl.innerHTML = displayItems.map(({ item, idx }) => {
-      const dueTxt = item.due || item.time || "";
+      const dueTxt = [repeatLabel(item.repeatDays), item.due || item.time].filter(Boolean).join(" ");
       return `
         <div class="rm-item${item.done ? " done" : ""}" data-idx="${idx}" title="${esc(item.text)}${dueTxt ? ` (${esc(dueTxt)})` : ""}">
           <div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
@@ -88,16 +201,22 @@ export function mount(el, ctx) {
   function addItem() {
     const text = inTxt.value.trim();
     if (!text) return;
-    const due = inTime.value.trim();
+    if (repeatDays.length && !due) return openPicker(timeBtn);
+    const start = new Date();
+    // 今天已过的重复时刻从下一次开始，避免刚保存就补发。
+    if (due < pad(start.getHours()) + ":" + pad(start.getMinutes())) start.setDate(start.getDate()+1);
     cfg.items.unshift({
       id: "r_" + Date.now(),
       text,
       due,
+      ...(repeatDays.length ? { repeatDays, repeatFrom: localDate(start) } : {}),
       done: false,
       notified: false
     });
     inTxt.value = "";
-    inTime.value = "";
+    due = "";
+    repeatDays = [];
+    updateTools();
     persist();
     render();
   }
@@ -109,7 +228,6 @@ export function mount(el, ctx) {
   });
 
   inTxt.addEventListener("click", e => e.stopPropagation());
-  inTime.addEventListener("click", e => e.stopPropagation());
 
   inTxt.addEventListener("keydown", e => {
     e.stopPropagation();
@@ -133,6 +251,10 @@ export function mount(el, ctx) {
     const item = cfg.items[Number(row.dataset.idx)];
     if (!item) return;
     item.done = !item.done;
+    if (item.repeatDays?.length) {
+      if (item.done) item.doneDate = localDate(new Date());
+      else delete item.doneDate;
+    }
     persist();
     render();
   });
@@ -142,6 +264,7 @@ export function mount(el, ctx) {
 
   return {
     onResize() {
+      closePicker();
       render();
     },
     onConfigUpdated(newCfg) {
@@ -151,6 +274,7 @@ export function mount(el, ctx) {
       }
     },
     unmount() {
+      closePicker();
       root.remove();
     }
   };

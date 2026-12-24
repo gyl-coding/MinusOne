@@ -226,16 +226,22 @@ function syncLicenseUI() {
   translateDom(document.body);
 }
 
+document.getElementById("lnkWindowsBanners")?.addEventListener("click", e => {
+  e.preventDefault();
+  e.stopPropagation();
+  postHost({ type: "openWindowsBannerSettings" });
+});
+
 function syncSysNotifySub() {
   const sub = document.getElementById("lblTakeoverSysNtfSub");
   const permBtn = document.getElementById("btnSysNtfPerm");
   const st = String(state.sysNotifyAccessStatus || "");
-  const denied = state.settings.takeoverSystemNotifications && st === "Denied";
+  const denied = state.settings.takeoverSystemNotifications && st.toLowerCase() === "denied";
   if (permBtn) permBtn.classList.toggle("is-hidden", !denied);
   if (sub) {
     sub.textContent = denied
       ? "Windows 已关闭「用户通知访问权限」，请点击右侧按钮在系统设置中开启"
-      : "保留 Windows 横幅，按应用分组收录到通知栏，不再重复弹窗";
+      : "按应用分组收录，新消息由 MinusOne 提醒并从 Windows 通知中心移除，原生横幅可能短暂显示";
   }
 }
 
@@ -717,7 +723,7 @@ window.__M1_SETTINGS_DISPATCH__ = msg => {
         syncAll();
       }
       break;
-    case "sysNotifyAccessStatus":
+    case "systemNotifyAccessStatus":
       if (msg.status) {
         state.sysNotifyAccessStatus = msg.status;
         syncSysNotifySub();

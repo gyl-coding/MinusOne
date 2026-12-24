@@ -1534,6 +1534,13 @@ export function mount(el, ctx) {
   updateFromMedia(ctx.getTelemetry()?.media);
 
   return {
+    onConfigUpdated(config) {
+      // 播放历史和歌词偏移也会保存整个配置，保留设置页刚修改的开关。
+      cfg.notifyLyrics = config.notifyLyrics === true;
+      cfg.hideLyricsOnPause = config.hideLyricsOnPause !== false;
+      cfg.hideDesktopLyrics = config.hideDesktopLyrics === true;
+      cfg.hideSidebarLyrics = config.hideSidebarLyrics === true;
+    },
     updateTelemetry(t) {
       updateFromMedia(t?.media);
       if (!isPlaying) {

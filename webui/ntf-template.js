@@ -39,6 +39,7 @@ export const NTF_CATEGORY_LABELS = {
 };
 
 export const NTF_CATEGORY_ICONS = {
+  music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17V6l11-3v11M9 10l11-3"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="17" cy="15" rx="3" ry="2.5"/></svg>',
   shortcuts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>',
   focus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></svg>',
   reminder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
@@ -81,6 +82,44 @@ export function formatNtfTimeHm(ts) {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+// 换句时保留已有封面、标题和关闭按钮，避免重新解码封面造成闪烁。
+export function updateLyricLine(slot, group, patch, showDetail) {
+  const line = slot?.querySelector(".ntf-lyric");
+  const previous = group.items[0];
+  Object.assign(group, patch);
+  if (!line || !showDetail || !group.details) return false;
+  if (previous.title !== group.items[0].title) {
+    const title = slot.querySelector(".ntf-title");
+    if (!title) return false;
+    title.textContent = group.items[0].title;
+  }
+  if ("appIcon" in patch) {
+    const badge = slot.querySelector(".ntf-badge");
+    if (group.appIcon?.startsWith("data:image/")) {
+      const img = badge.querySelector("img") || new Image();
+      img.className = "ntf-app-ico";
+      img.draggable = false;
+      img.alt = "";
+      img.src = group.appIcon;
+      if (!img.parentNode) badge.replaceChildren(img);
+      badge.dataset.hasAppIco = "1";
+    } else {
+      delete badge.dataset.hasAppIco;
+      badge.innerHTML = NTF_CATEGORY_ICONS.music;
+    }
+  }
+  if (previous.body !== group.items[0].body) {
+    const next = line.cloneNode(false);
+    next.textContent = group.items[0].body;
+    next.style.animationDuration = (Number(group.seconds) || 6) + "s";
+    next.classList.toggle("is-paused", group.paused);
+    line.replaceWith(next);
+  } else {
+    line.classList.toggle("is-paused", group.paused);
+  }
+  return true;
+}
+
 export function renderCollapsedGroupCardHtml(grp, showDetail = true) {
   const items = Array.isArray(grp.items) ? grp.items : [];
   const count = items.length;
@@ -91,7 +130,9 @@ export function renderCollapsedGroupCardHtml(grp, showDetail = true) {
     ? formatNtfTimeHm(latest.createdAt)
     : (grp.autoCloseMs === null ? t("常驻") : "");
   const iconSvg = NTF_CATEGORY_ICONS[grp.category] || NTF_CATEGORY_ICONS.default;
-  const hasAppIcon = typeof grp.appIcon === "string" && grp.appIcon.startsWith("data:image/");
+  const live = grp.key === "liveLyrics";
+  if (live) showDetail = grp.details !== false && showDetail;
+  const hasAppIcon = (!live || showDetail) && typeof grp.appIcon === "string" && grp.appIcon.startsWith("data:image/");
   const badgeInner = hasAppIcon
     ? `<img class="ntf-app-ico" src="${escapeNtfHtml(grp.appIcon)}" alt="" draggable="false" />`
     : iconSvg;
@@ -99,14 +140,14 @@ export function renderCollapsedGroupCardHtml(grp, showDetail = true) {
 
   // 统一通知五要素模板（分类 / 标题 / 正文 / 图标 / 关联进程目标），单条与折叠多条保持完全一致排版
   const catTxt = t(String(grp.label || "通知提醒").trim());
-  const titleTxt = t(String(latest.title || "").trim());
+  const titleTxt = live ? latest.title : t(String(latest.title || "").trim());
   let headHtml = "";
-  let bodyText = t(String(latest.body || "").trim());
+  let bodyText = live ? latest.body : t(String(latest.body || "").trim());
 
   if (!showDetail) {
     headHtml = `<span class="ntf-cat-txt">${escapeNtfHtml(catTxt)}</span>`;
     bodyText = count > 1 ? t("收到一条新通知") + ` (${count})` : t("收到一条新通知");
-  } else if (catTxt && titleTxt && catTxt !== titleTxt) {
+  } else if (catTxt && titleTxt && (live || catTxt !== titleTxt)) {
     headHtml = `<span class="ntf-cat-txt">${escapeNtfHtml(catTxt)}</span><span class="ntf-head-sep">›</span><span class="ntf-title">${escapeNtfHtml(titleTxt)}</span>`;
   } else {
     headHtml = `<span class="ntf-cat-txt">${escapeNtfHtml(catTxt || titleTxt)}</span>`;
@@ -123,7 +164,10 @@ export function renderCollapsedGroupCardHtml(grp, showDetail = true) {
   const cardTitleAttr = isApp
     ? ` title="${escapeNtfHtml(cardTitleText)}"`
     : "";
-  return `<div class="ntf-card" data-item-id="${itemIdAttr}" data-is-app="${isApp ? "1" : "0"}"${cardTitleAttr}>
+  const bodyHtml = live && showDetail
+    ? `<span class="ntf-lyric${grp.paused ? " is-paused" : ""}" style="animation-duration:${Number(grp.seconds) || 7}s">${escapeNtfHtml(bodyText)}</span>`
+    : escapeNtfHtml(bodyText);
+  return `<div class="ntf-card" data-item-id="${itemIdAttr}" data-is-app="${isApp ? "1" : "0"}"${cardTitleAttr}${live ? ' data-no-i18n="1"' : ""}>
     <div class="ntf-badge" data-cat="${escapeNtfHtml(grp.category || "default")}"${hasAppIcon ? ' data-has-app-ico="1"' : ""}>${badgeInner}${badgeCntHtml}</div>
     <div class="ntf-main">
       <div class="ntf-top">
@@ -135,7 +179,7 @@ export function renderCollapsedGroupCardHtml(grp, showDetail = true) {
           </button>
         </div>
       </div>
-      <div class="ntf-body">${escapeNtfHtml(bodyText)}</div>
+      <div class="ntf-body">${bodyHtml}</div>
     </div>
   </div>`;
 }

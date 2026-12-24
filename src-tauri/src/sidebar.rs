@@ -38,8 +38,9 @@ use crate::win32::{
     reassert_desktop_bottom, set_click_through,
     show_notify_overlay_topmost,
 };
-use chrono::{Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use parking_lot::Mutex;
+mod lyrics;
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::fs::{self, File};
@@ -137,6 +138,7 @@ pub struct AppCore {
     telemetry_interval_notify: tokio::sync::Notify,
     panel_active: tokio::sync::watch::Sender<bool>,
     media_active: tokio::sync::watch::Sender<bool>,
+    lyrics: Mutex<lyrics::Lyrics>,
     banner_wake: tokio::sync::Notify,
     alarm_wake: tokio::sync::Notify,
     update_wake: tokio::sync::Notify,
@@ -320,6 +322,7 @@ impl AppCore {
             telemetry_interval_notify: tokio::sync::Notify::new(),
             panel_active: tokio::sync::watch::channel(false).0,
             media_active: tokio::sync::watch::channel(false).0,
+            lyrics: Mutex::new(lyrics::Lyrics::default()),
             banner_wake: tokio::sync::Notify::new(),
             alarm_wake: tokio::sync::Notify::new(),
             update_wake: tokio::sync::Notify::new(),
@@ -375,6 +378,7 @@ impl AppCore {
                     st.is_occluded_paused
                 };
                 c_med_push.sync_audio_spectrum_active();
+                c_med_push.update_lyrics(&media);
                 if !is_occ {
                     let media_val = c_med_push.prepare_media_payload(media, false);
                     c_med_push.post_to_web(json!({
@@ -604,8 +608,9 @@ impl AppCore {
                 }
                 // 恢复可见时立刻读一次，避免展示遮挡前的曲目或进度。
                 if !std::mem::take(&mut refresh) {
+                    let delay = c_med.lyrics.lock().refresh_delay();
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(950)) => {}
+                        _ = tokio::time::sleep(delay) => {}
                         _ = active.changed() => continue,
                     }
                 } else {
@@ -615,7 +620,7 @@ impl AppCore {
                     let st = c_med.state.lock();
                     (st.is_open, st.is_occluded_paused)
                 };
-                if !open || occ {
+                if (!open || occ) && !c_med.lyrics.lock().enabled {
                     continue;
                 }
                 let nd = c_med.native_data.clone();
@@ -628,6 +633,8 @@ impl AppCore {
                     st.last_media_playing = is_playing_now;
                 }
                 c_med.sync_audio_spectrum_active();
+                c_med.update_lyrics(&media);
+                if !open || occ { continue; }
 
                 let sig = format!(
                     "{}|{}|{}|{}|{}|{:.0}|{}|{}",
@@ -708,11 +715,7 @@ impl AppCore {
             let c_sys_acc = self.clone();
             self.sys_notify.start(
                 self.app.clone(),
-                Arc::new(move |items: Vec<CapturedSystemNotification>| {
-                    for item in items {
-                        c_sys_cap.emit_system_app_notification(item);
-                    }
-                }),
+                Arc::new(move |item| c_sys_cap.emit_system_app_notification(item)),
                 Arc::new(move |status: String| {
                     c_sys_acc.post_to_web(json!({
                         "type": "systemNotifyAccessStatus",
@@ -824,17 +827,26 @@ impl AppCore {
         );
     }
 
-    pub fn emit_system_app_notification(self: &Arc<Self>, item: CapturedSystemNotification) {
-        {
+    fn emit_system_app_notification(self: &Arc<Self>, item: CapturedSystemNotification) -> bool {
+        let game_mode = {
             let st = self.state.lock();
             if !st.settings.notifications_enabled || !st.settings.takeover_system_notifications {
-                return;
+                return false;
             }
+            st.settings.game_mode_enabled
+        };
+        let group_key = format!("sysapp:{}", item.app_id.trim().to_ascii_lowercase());
+        if item.is_new && !(game_mode && is_fullscreen_game_running()) {
+            return self.emit_rich_notification(
+                &item.title, &item.body, "sysapp", Some(&item.app_name), Some(&group_key),
+                Some(item.app_id), item.app_icon, item.created_unix_ms, false,
+            );
         }
-        // Windows 已负责横幅。即使侧栏隐藏，也只向侧栏列表投递，避免再次唤起浮窗。
+
+        // 历史消息和游戏免打扰期间的消息只进入侧栏。
         self.push_sidebar_notification(json!({
             "type": "pushNotification",
-            "groupKey": format!("sysapp:{}", item.app_id.trim().to_ascii_lowercase()),
+            "groupKey": group_key,
             "category": "sysapp",
             "categoryLabel": item.app_name,
             "appId": item.app_id,
@@ -844,6 +856,7 @@ impl AppCore {
             "createdAt": item.created_unix_ms,
             "silent": true
         }));
+        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -858,15 +871,15 @@ impl AppCore {
         app_icon: Option<String>,
         created_at_ms: i64,
         bypass_enable_check: bool,
-    ) {
+    ) -> bool {
         let (is_open, is_floating, is_sliding_out, desktop_always, settings) = {
             let st = self.state.lock();
             if !bypass_enable_check {
                 if !st.settings.notifications_enabled {
-                    return;
+                    return false;
                 }
                 if st.settings.game_mode_enabled && is_fullscreen_game_running() {
-                    return;
+                    return false;
                 }
             }
             (
@@ -912,8 +925,9 @@ impl AppCore {
             ) {
                 self.sync_notify_overlay(Some(&group_key));
                 self.banner_wake.notify_one();
+                return true;
             }
-            return;
+            return false;
         }
 
         let max_dur = if is_pro { 31 } else { 5 };
@@ -959,6 +973,7 @@ impl AppCore {
         });
 
         self.push_sidebar_notification(payload);
+        true
     }
 
     fn push_sidebar_notification(&self, payload: Value) {
@@ -1011,8 +1026,12 @@ impl AppCore {
         }
     }
 
+    fn has_overlay(&self) -> bool {
+        self.notify.has_active_banners() || self.lyrics.lock().overlay
+    }
+
     fn sync_notify_overlay(&self, animate_key: Option<&str>) {
-        if !self.notify.has_active_banners() {
+        if !self.has_overlay() {
             self.post_to_notify_overlay(json!({
                 "type": "syncOverlayNotifications",
                 "groups": []
@@ -1036,17 +1055,26 @@ impl AppCore {
         }
 
         let over_app = self.is_sidebar_area_occluded() || is_foreground_in_fullscreen_mode();
-        let payload = self.notify.build_sync_payload(
+        let mut payload = self.notify.build_sync_payload(
             &settings,
             is_pro,
             self.theme.effective_theme(),
             over_app,
             animate_key,
         );
+        let mut est_h = self.notify.estimated_height_dip(&settings, is_pro);
+        {
+            let l = self.lyrics.lock();
+            if l.overlay {
+                if let (Some(group), Some(groups)) = (l.snapshot(), payload["groups"].as_array_mut()) {
+                    groups.push(group);
+                    est_h += if est_h > 0.0 { 68.0 } else { 58.0 };
+                }
+            }
+        }
         self.post_to_notify_overlay(payload);
 
-        let (panel_left, panel_top, panel_w, panel_h) = self.panel_bounds_dip();
-        let est_h = self.notify.estimated_height_dip(&settings, is_pro);
+        let (panel_left, panel_top, panel_w, panel_h) = Self::bounds_for_columns(crate::notification::OVERLAY_COLUMNS);
         let content_h = if measured_h > 10.0 { measured_h } else { est_h };
         let win_h = (content_h + 28.0).clamp(80.0, panel_h);
         let bottom_right = settings
@@ -1191,6 +1219,7 @@ impl AppCore {
         let should_forward_settings = !matches!(
             msg_type,
             "telemetry"
+                | "syncLyrics"
                 | "appUsage"
                 | "audioSpectrum"
                 | "slideIn"
@@ -1233,6 +1262,10 @@ impl AppCore {
 
     pub fn panel_bounds_dip(&self) -> (f64, f64, f64, f64) {
         let columns = self.state.lock().settings.columns;
+        Self::bounds_for_columns(columns)
+    }
+
+    fn bounds_for_columns(columns: i32) -> (f64, f64, f64, f64) {
         let m = primary_screen_metrics();
         let (band_top, band_bottom) = m.panel_vertical_band_dip();
         let band_h = (band_bottom - band_top).max(480.0);
@@ -1429,9 +1462,10 @@ impl AppCore {
             });
             // 前端汇总实际进入视口的音乐卡片，滚出视口或堆叠隐藏时暂停采集。
             let media = visible && st.music_visible;
+            let monitor = media || self.lyrics.lock().enabled;
             self.media_active.send_if_modified(|active| {
-                let changed = *active != media;
-                *active = media;
+                let changed = *active != monitor;
+                *active = monitor;
                 changed
             });
             media && st.spectrum_visible && st.last_media_playing
@@ -2826,6 +2860,10 @@ impl AppCore {
             "sysNotifyAccessStatus": self.sys_notify.last_status()
         }));
 
+        self.reload_lyrics();
+        let group = self.lyrics.lock().snapshot();
+        if group.is_some() { self.post_to_web(json!({"type":"syncLyrics","group":group})); }
+
         // Trigger non-blocking weather & bluetooth refresh in background
         let c_w = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -2996,9 +3034,7 @@ impl AppCore {
             let Some(obj) = item.as_object_mut() else {
                 continue;
             };
-            let done = obj.get("done").and_then(Value::as_bool).unwrap_or(false);
-            let notified = obj.get("notified").and_then(Value::as_bool).unwrap_or(false);
-            if done || notified {
+            if !prepare_reminder(obj, now_local.date_naive(), &mut next, &mut changed) {
                 continue;
             }
             let due_str = obj
@@ -3390,6 +3426,7 @@ impl AppCore {
                                 && st.settings.takeover_system_notifications
                         };
                         self.sys_notify.set_enabled(enable_sys);
+                        self.reload_lyrics();
                     }
                     "takeoverSystemNotifications" => {
                         let enable_sys = {
@@ -3447,6 +3484,7 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     self.broadcast_settings_patched();
+                    self.sync_notify_overlay(None);
                 }
             }
             "setNotificationDuration" => {
@@ -3564,7 +3602,10 @@ impl AppCore {
                 }
             }
             "openSystemNotificationSettings" => {
-                open_windows_notification_settings();
+                open_windows_notification_settings(false);
+            }
+            "openWindowsBannerSettings" => {
+                open_windows_notification_settings(true);
             }
             "setAutoHideDelayMs" => {
                 if let Some(ms) = msg.get("ms").and_then(Value::as_i64) {
@@ -3704,12 +3745,13 @@ impl AppCore {
                     preview,
                 );
             }
+            "lyricsAction" => self.lyric_action(msg["close"].as_bool().unwrap_or(false)),
             "notifyOverlayReady" => {
                 {
                     let mut st = self.state.lock();
                     st.notify_overlay_ready = true;
                 }
-                if self.notify.has_active_banners() {
+                if self.has_overlay() {
                     self.sync_notify_overlay(None);
                 }
             }
@@ -3739,7 +3781,7 @@ impl AppCore {
             }
             "overlayMeasuredHeight" => {
                 let h = msg.get("heightDip").and_then(Value::as_f64).unwrap_or(0.0);
-                if h > 10.0 && self.notify.has_active_banners() {
+                if h > 10.0 && self.has_overlay() {
                     let (nh, bottom_right) = {
                         let mut st = self.state.lock();
                         st.notify_measured_h_dip = h;
@@ -3751,7 +3793,7 @@ impl AppCore {
                         )
                     };
                     if nh != 0 {
-                        let (panel_left, panel_top, panel_w, panel_h) = self.panel_bounds_dip();
+                        let (panel_left, panel_top, panel_w, panel_h) = Self::bounds_for_columns(crate::notification::OVERLAY_COLUMNS);
                         let win_h = (h + 28.0).clamp(80.0, panel_h);
                         let win_top = if bottom_right {
                             (panel_top + panel_h - win_h).max(panel_top)
@@ -3840,6 +3882,7 @@ impl AppCore {
                     self.post_to_web(json!({"type": "pluginSettingError", "pluginId": pid}));
                     return;
                 }
+                if pid == "plugin.music" { self.reload_lyrics(); }
                 self.post_to_web(json!({
                     "type": "pluginSwitchChanged", "pluginId": pid, "key": key, "value": value
                 }));
@@ -3851,7 +3894,20 @@ impl AppCore {
                 ) {
                     let settings_guard = self.plugins.has_settings(pid)
                         .then(|| self.plugin_settings_io.lock());
-                    if pid == "plugin.reminders" {
+                    if pid == "plugin.music" && settings_guard.is_some() {
+                        // 播放历史可能和开关并发写入，开关以设置页持久化的值为准。
+                        let saved = self.storage.load_scoped_config(true, pid).unwrap_or_default();
+                        let mut merged = cfg.clone();
+                        if let Some(obj) = merged.as_object_mut() {
+                            for key in ["notifyLyrics", "hideLyricsOnPause", "hideDesktopLyrics", "hideSidebarLyrics"] {
+                                obj.remove(key);
+                                if let Some(value) = saved.get(key) { obj.insert(key.into(), value.clone()); }
+                            }
+                            if self.storage.save_scoped_config(true, pid, &merged) {
+                                self.configure_lyrics(&merged);
+                            }
+                        }
+                    } else if pid == "plugin.reminders" {
                         let _guard = self.reminder_io.lock();
                         if self.storage.save_scoped_config(true, pid, cfg) {
                             self.alarm_wake.notify_one();
@@ -3927,6 +3983,7 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                         st.settings.notifications_enabled
                     };
+                    self.reload_lyrics();
                     let ctrl = self.system_control.clone();
                     let sw = tauri::async_runtime::spawn_blocking(move || ctrl.get_state(false))
                         .await
@@ -4036,6 +4093,7 @@ impl AppCore {
                     .unwrap_or("")
                     .to_string();
                 let force = msg.get("force").and_then(Value::as_bool).unwrap_or(false);
+                if !force && self.lyrics.lock().waiting_for(&title, &artist) { return; }
                 let req = crate::services::native_data::LyricsLookupReq {
                     title: title.clone(),
                     artist: artist.clone(),
@@ -4045,20 +4103,7 @@ impl AppCore {
                     track_id,
                     force,
                 };
-                if let Some((lines, src_dur)) = self
-                    .native_data
-                    .get_lyrics(&self.storage, req)
-                    .await
-                {
-                    self.post_to_web(json!({
-                        "type": "lyricsResult",
-                        "title": title,
-                        "artist": artist,
-                        "durationSec": dur,
-                        "sourceDurationSec": src_dur,
-                        "lines": lines
-                    }));
-                }
+                self.lookup_lyrics(req).await;
             }
             "pickQuickLink" => {
                 let lang = self.current_language();
@@ -4354,6 +4399,7 @@ impl AppCore {
                     })
                     .await
                     {
+                        self.update_lyrics(&media);
                         let media_val = self.prepare_media_payload(media, false);
                         self.post_to_web(json!({
                             "type": "telemetry",
@@ -4724,22 +4770,30 @@ unsafe extern "system" fn sidebar_subclass_proc(
                     }
                 }
             }
-            WM_DWMCOMPOSITIONCHANGED | WM_DISPLAYCHANGE => {
+            WM_DWMCOMPOSITIONCHANGED => {
                 apply_win11_backdrop(hwnd, core.theme.effective_theme());
-                if msg == WM_DISPLAYCHANGE {
-                    let m = primary_screen_metrics();
-                    let screen_max = calculate_max_columns_for_screen(m.work_width_dip());
-                    if core.is_resting_on_desktop_layer() {
-                        let (l, t, w, h) = core.panel_bounds_dip();
-                        let bpx = AppCore::panel_bounds_px((l, t, w, h));
-                        core.state.lock().resting_bounds_px = Some(bpx);
-                        move_to_docked_desktop_bottom(hwnd, l, t, w, h);
+            }
+            WM_DISPLAYCHANGE => {
+                let m = primary_screen_metrics();
+                let screen_max = calculate_max_columns_for_screen(m.work_width_dip());
+                // 切换全屏应用时可能收到重复的显示消息。只更新实际变化的几何位置，
+                // 保持桌面归属、层级和合成背景，避免在桌面切换动画中重新挂接窗口。
+                if core.is_resting_on_desktop_layer() {
+                    let bounds = AppCore::panel_bounds_px(core.panel_bounds_dip());
+                    let changed = {
+                        let mut st = core.state.lock();
+                        st.is_open && !st.is_elevating && st.resting_bounds_px.replace(bounds) != Some(bounds)
+                    };
+                    if changed {
+                        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE};
+                        let (x, y, w, h) = bounds;
+                        let _ = SetWindowPos(hwnd, HWND::default(), x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                     }
-                    core.post_to_web(json!({
-                        "type": "screenMetrics",
-                        "maxScreenColumns": screen_max
-                    }));
                 }
+                core.post_to_web(json!({
+                    "type": "screenMetrics",
+                    "maxScreenColumns": screen_max
+                }));
             }
             WM_SETTINGCHANGE => {
                 if let Some(new_eff) = core.theme.refresh_from_system() {
@@ -4827,11 +4881,75 @@ async fn wait_for_deadline(due: Option<i64>, wake: &tokio::sync::Notify) {
     }
 }
 
+// 周一为 1，周日为 7。无论本次是否已完成，都要为下一次重复安排唤醒。
+fn prepare_reminder(
+    obj: &mut serde_json::Map<String, Value>,
+    today: chrono::NaiveDate,
+    next: &mut Option<i64>,
+    changed: &mut bool,
+) -> bool {
+    let done = obj.get("done").and_then(Value::as_bool).unwrap_or(false);
+    let notified = obj.get("notified").and_then(Value::as_bool).unwrap_or(false);
+    let Some(days) = obj.get("repeatDays").and_then(Value::as_array).filter(|v| !v.is_empty()) else {
+        return !done && !notified;
+    };
+    let selected = |date: chrono::NaiveDate| {
+        let weekday = u64::from(date.weekday().number_from_monday());
+        days.iter().any(|d| d.as_u64() == Some(weekday))
+    };
+    for offset in 1..=7 {
+        let date = today + chrono::Days::new(offset);
+        if selected(date) {
+            if let Some(midnight) = date.and_hms_opt(0, 0, 0)
+                .and_then(|dt| Local.from_local_datetime(&dt).earliest())
+            {
+                let deadline = midnight.timestamp_millis();
+                *next = Some(next.map_or(deadline, |old| old.min(deadline)));
+                break;
+            }
+        }
+    }
+    let stamp = today.to_string();
+    if !selected(today) || obj.get("repeatFrom").and_then(Value::as_str).is_some_and(|s| s > stamp.as_str()) {
+        return false;
+    }
+    if done && obj.get("doneDate").and_then(Value::as_str) != Some(&stamp) {
+        obj.insert("done".into(), Value::Bool(false));
+        obj.remove("doneDate");
+        *changed = true;
+    }
+    !obj.get("done").and_then(Value::as_bool).unwrap_or(false)
+        && obj.get("notifiedDate").and_then(Value::as_str) != Some(&stamp)
+}
+
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
     use tokio::sync::Notify;
     use tokio::time::timeout;
+
+    #[test]
+    fn weekly_reminder_resets_only_on_selected_days() {
+        let mut item = json!({"done":true,"doneDate":"2026-12-21","notified":true,
+            "notifiedDate":"2026-12-21","repeatDays":[1,3]});
+        let obj = item.as_object_mut().unwrap();
+        let monday = chrono::NaiveDate::from_ymd_opt(2026,12,21).unwrap();
+        let mut next = None;
+        let mut changed = false;
+        for n in 0..=2 {
+            assert_eq!(prepare_reminder(obj, monday + chrono::Days::new(n), &mut next, &mut changed), n == 2);
+            assert!(next.is_some());
+            assert_eq!(changed, n == 2);
+        }
+        let wed = monday + chrono::Days::new(2);
+        obj.insert("repeatFrom".into(), json!("2026-12-24"));
+        assert!(!prepare_reminder(obj, wed, &mut next, &mut changed));
+        obj.remove("repeatFrom");
+        obj.insert("notifiedDate".into(), json!("2026-12-23"));
+        assert!(!prepare_reminder(obj, wed, &mut next, &mut changed));
+        obj.remove("repeatDays");
+        assert!(!prepare_reminder(obj, wed, &mut next, &mut changed));
+    }
 
     #[tokio::test]
     async fn idle_waits_and_keeps_early_notifications() {

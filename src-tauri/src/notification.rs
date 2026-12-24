@@ -4,6 +4,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+pub const OVERLAY_COLUMNS: i32 = 2;
 const MAX_RETAINED_GROUPS: usize = 64;
 const MAX_ITEMS_PER_GROUP: usize = 64;
 
@@ -329,7 +330,7 @@ impl NotificationService {
             "type": "syncOverlayNotifications",
             "theme": theme.as_lower_str(),
             "language": settings.language,
-            "columns": settings.columns,
+            "columns": OVERLAY_COLUMNS,
             "overApp": over_app,
             "bottomRight": settings.notification_position.eq_ignore_ascii_case("BottomRight"),
             "maxVisible": max_visible,

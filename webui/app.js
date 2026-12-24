@@ -19,6 +19,7 @@ import {
   escapeNtfHtml,
   formatNtfTimeHm,
   renderCollapsedGroupCardHtml as renderSharedCollapsedCardHtml,
+  updateLyricLine,
   renderExpandedItemCardHtml as renderSharedExpandedItemCardHtml
 } from "./ntf-template.js";
 
@@ -400,6 +401,7 @@ function handleHostMessage(msg) {
 
     case "desktopResting":
       document.body.dataset.desktopResting = msg.resting ? "1" : "0";
+      syncPanelLyrics();
       break;
 
     case "prepareElevateSlideIn": {
@@ -418,6 +420,7 @@ function handleHostMessage(msg) {
         document.body.dataset.overApp = msg.overApp ? "1" : "0";
       }
       document.body.dataset.desktopResting = "0";
+      syncPanelLyrics();
       document.body.classList.remove("paused");
       panel.classList.remove("slide-anim");
       panel.classList.add("slide-hidden");
@@ -485,11 +488,14 @@ function handleHostMessage(msg) {
       state.visible = true;
       document.body.classList.remove("paused");
       document.body.dataset.desktopResting = "1";
+      syncPanelLyrics();
       panel.classList.remove("slide-anim", "slide-hidden");
       syncObservedWidgets();
       break;
 
     case "slideIn":
+      document.body.dataset.desktopResting = "0";
+      syncPanelLyrics();
       runSlideIn();
       break;
 
@@ -624,7 +630,8 @@ function handleHostMessage(msg) {
       break;
 
     case "screenMetrics":
-      if (typeof msg.maxScreenColumns === "number" && msg.maxScreenColumns >= MIN_COLS) {
+      if (typeof msg.maxScreenColumns === "number" && msg.maxScreenColumns >= MIN_COLS &&
+          msg.maxScreenColumns !== state.maxScreenColumns) {
         state.maxScreenColumns = msg.maxScreenColumns;
         syncAppearanceAndControls();
       }
@@ -718,6 +725,7 @@ function handleHostMessage(msg) {
         : msg.config;
       if (id && config) {
         state.pluginConfigs[id] = config;
+        if (id === "plugin.music") syncPanelLyrics();
         pluginSettings.receive(msg);
         eachCtrl(ctrl => {
           if (ctrl.typeId === id) ctrl.onConfigUpdated?.(config);
@@ -730,6 +738,10 @@ function handleHostMessage(msg) {
       eachCtrl(ctrl => ctrl.onFocusDeadlineFired?.(msg));
       break;
 
+    case "syncLyrics":
+      panelLyrics = msg.group ? { ...panelLyrics, ...msg.group } : null;
+      syncPanelLyrics(msg.group);
+      break;
     case "pushNotification":
       enqueueInWindowNotification(msg);
       break;
@@ -1747,7 +1759,7 @@ function ensureNotificationTicker() {
 function trimExcessNotificationGroups(maxGroups = MAX_RETAINED_NTF_GROUPS) {
   // 仅保留安全上限防无限堆积；设置中的 2~5 组仅控制可见高度，绝不丢弃已有分组消息
   const ceiling = Math.max(MAX_RETAINED_NTF_GROUPS, Number(maxGroups) || MAX_RETAINED_NTF_GROUPS);
-  const active = ntfGroups.filter(g => !g.closing);
+  const active = ntfGroups.filter(g => !g.closing && g.key !== "liveLyrics");
   while (active.length > ceiling) {
     const oldest = active.pop();
     if (oldest) dismissNotificationGroup(oldest.key);
@@ -1993,6 +2005,7 @@ function handleClearAllNotifications() {
   } else {
     // 无展开分组：清理所有收起的分组，从下到上挨个从左到右滑动消失
     const targets = [...active];
+    if (targets.some(g => g.key === "liveLyrics")) postHost({ type: "lyricsAction", close: true });
     for (const g of targets) g.closing = true;
     if (ntfClearBarEl) ntfClearBarEl.classList.add("is-fading");
 
@@ -2096,6 +2109,10 @@ function bindNotificationGroupEvents(grp) {
     }
 
     const closeBtn = e.target.closest("button[data-ntf-x]");
+    if (grp.key === "liveLyrics") {
+      postHost({ type: "lyricsAction", close: !!closeBtn });
+      return;
+    }
     if (closeBtn) {
       if (!grp.expanded && grp.items.length > 1) {
         dismissNotificationGroup(grp.key);
@@ -2129,6 +2146,34 @@ function bindNotificationGroupEvents(grp) {
       dismissSingleNotificationItem(grp.key, card.dataset.itemId);
     }
   });
+}
+
+// 面板隐藏时继续接收歌词增量和封面，切换模式无需等待换句，也不关闭独立横幅。
+let panelLyrics = null;
+function syncPanelLyrics(patch) {
+  const live = ntfGroups.find(g => g.key === "liveLyrics" && !g.closing);
+  const config = state.pluginConfigs["plugin.music"];
+  const hidden = document.body.dataset.desktopResting === "1"
+    ? config?.hideDesktopLyrics : config?.hideSidebarLyrics;
+  if (hidden) {
+    if (!live) return;
+    live.el.remove();
+    ntfGroups.splice(ntfGroups.indexOf(live), 1);
+    syncNotificationClearBar();
+    refreshNotificationLayout();
+  } else if (!panelLyrics) {
+    if (live) {
+      live.el.classList.remove("is-entering");
+      dismissNotificationGroup(live.key);
+    }
+  } else if (!live) {
+    enqueueInWindowNotification({
+      ...panelLyrics.items[0], groupKey: "liveLyrics", category: "music",
+      categoryLabel: "播放", silent: true, liveGroup: panelLyrics
+    });
+  } else if (patch && !updateLyricLine(live.summaryInner, live, patch, state.settings.notificationShowDetails !== false)) {
+    renderNotificationGroupDom(live);
+  }
 }
 
 function enqueueInWindowNotification(msg) {
@@ -2183,7 +2228,7 @@ function enqueueInWindowNotification(msg) {
     renderNotificationGroupDom(grp);
   } else {
     const el = document.createElement("div");
-    const enterCls = isAbsorbed ? "is-absorbed" : "is-entering";
+    const enterCls = isAbsorbed && !msg.liveGroup ? "is-absorbed" : "is-entering";
     el.className = `ntf-group ${enterCls}`;
     el.dataset.groupKey = groupKey;
     grp = {
@@ -2202,6 +2247,7 @@ function enqueueInWindowNotification(msg) {
       summaryInner: null,
       expandInner: null
     };
+    if (msg.liveGroup) Object.assign(grp, msg.liveGroup);
     ntfGroups.unshift(grp);
     renderNotificationGroupDom(grp);
     bindNotificationGroupEvents(grp);
@@ -2733,6 +2779,7 @@ function ensureStackDeckPair(stackId) {
     hudEl.className = "stk-hud";
     hudEl.dataset.stackId = stackId;
     gridWrap.appendChild(deckEl);
+    shadowViewport.observe(deckEl);
     gridWrap.appendChild(hudEl);
     pair = { deckEl, hudEl };
     stackDecks.set(stackId, pair);
@@ -2943,6 +2990,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
 
   for (const [sid, pair] of [...stackDecks.entries()]) {
     if (!activeDeckIds.has(sid)) {
+      shadowViewport.unobserve(pair.deckEl);
       pair.deckEl.remove();
       pair.hudEl.remove();
       stackDecks.delete(sid);
@@ -3433,6 +3481,14 @@ function syncWidgetVisibility(ctrl) {
 function syncObservedWidgets() {
   observedWidgets.forEach(syncWidgetVisibility);
 }
+// 卡片滑出顶部后，裁掉仍伸入窗口的底部阴影和叠放边缘。
+const shadowViewport = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const above = entry.rootBounds && entry.boundingClientRect.bottom <= entry.rootBounds.top;
+    entry.target.toggleAttribute("data-above-panel", !!above);
+  }
+}, { root: panelBody, threshold: [0, 0.001] });
+
 const widgetViewport = new IntersectionObserver(entries => {
   for (const entry of entries) {
     const ctrl = observedWidgets.get(entry.target);
@@ -3482,6 +3538,7 @@ function visibleInterval(ctrl, fn, period) {
 async function mountPluginWidget(inst, pluginDesc) {
   const el = document.createElement("article");
   el.className = "widget";
+  shadowViewport.observe(el);
   el.dataset.size = inst.size;
   el.dataset.id = inst.id;
   if (pluginDesc.isProOnly) {
@@ -3651,6 +3708,7 @@ async function mountPluginWidget(inst, pluginDesc) {
 async function rebuildAllWidgets() {
   eachCtrl(ctrl => {
     try { ctrl.unmount?.(); } catch {}
+    shadowViewport.unobserve(ctrl.el);
     ctrl.el.remove();
   });
   mounted.clear();
@@ -3691,6 +3749,7 @@ function removeWidgetInstance(id) {
   const ctrl = mounted.get(id);
   if (ctrl) {
     try { ctrl.unmount?.(); } catch {}
+    shadowViewport.unobserve(ctrl.el);
     ctrl.el.remove();
     mounted.delete(id);
   }
@@ -4709,6 +4768,12 @@ function syncWidgetStackingControls() {
   document.getElementById("swWidgetStacking")?.classList.toggle("on", on);
 }
 
+document.getElementById("lnkWindowsBanners")?.addEventListener("click", e => {
+  e.preventDefault();
+  e.stopPropagation();
+  postHost({ type: "openWindowsBannerSettings" });
+});
+
 function syncTakeoverSysNtfSub() {
   const sub = document.getElementById("lblTakeoverSysNtfSub");
   if (!sub) return;
@@ -4721,7 +4786,7 @@ function syncTakeoverSysNtfSub() {
       postHost({ type: "openSystemNotificationSettings" });
     });
   } else {
-    sub.textContent = "保留 Windows 横幅，按应用分组收录到通知栏，不再重复弹窗";
+    sub.textContent = "按应用分组收录，新消息由 MinusOne 提醒并从 Windows 通知中心移除，原生横幅可能短暂显示";
   }
 }
 
