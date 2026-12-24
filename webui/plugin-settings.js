@@ -12,11 +12,41 @@ export function createPluginSettings(postHost, panelState = null) {
     return node;
   };
 
+  function confirmSwitch(name, field, row, save) {
+    const dialog = element("dialog", "plugin-confirm");
+    const title = element("h3", "", name + " · " + t(field.label));
+    title.id = "plugin-confirm-title";
+    const description = element("p", "", t(field.confirmOnEnable));
+    description.id = "plugin-confirm-text";
+    dialog.setAttribute("aria-labelledby", title.id);
+    dialog.setAttribute("aria-describedby", description.id);
+    const actions = element("div", "plugin-confirm-actions");
+    const cancel = element("button", "", t("取消"));
+    const accept = element("button", "plugin-confirm-accept", t("开启"));
+    actions.append(cancel, accept);
+    dialog.append(title, description, actions);
+    document.body.append(dialog);
+    cancel.onclick = () => dialog.close();
+    accept.onclick = () => dialog.close("enable");
+    dialog.addEventListener("click", event => {
+      if (event.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (!row.isConnected) return;
+      row.focus({ preventScroll: true });
+      if (dialog.returnValue === "enable") save();
+    }, { once: true });
+    dialog.showModal();
+  }
+
   function render() {
     const active = document.activeElement;
     const focusIndex = [...host.querySelectorAll("button")].indexOf(active);
     host.replaceChildren();
-    const plugins = panelState ? panelState.plugins : groups;
+    const plugins = panelState ? panelState.pluginSettingsGroups : groups;
     for (const plugin of plugins || []) {
       if (!plugin.settings?.length) continue;
       const group = element("section", "plugin-card");
@@ -28,11 +58,9 @@ export function createPluginSettings(postHost, panelState = null) {
         const current = panelState ? panelState.pluginConfigs[plugin.id]?.[field.key] : field.value;
         return typeof current === "boolean" ? current : !!field.default;
       };
-      const lyricsOff = plugin.id === "plugin.music"
-        && !plugin.settings.some(f => f.key === "notifyLyrics" && valueOf(f));
       for (const field of plugin.settings) {
         // 只改变子开关的显示和可用状态，保留用户设置。
-        const disabled = lyricsOff && ["hideLyricsOnPause", "hideDesktopLyrics", "hideSidebarLyrics"].includes(field.key);
+        const disabled = !!field.requires && !plugin.settings.some(f => f.key === field.requires && valueOf(f));
         const on = !disabled && valueOf(field);
         const row = element("button", panelState ? "sw-row" : "st-card st-clickable");
         row.disabled = disabled;
@@ -45,9 +73,13 @@ export function createPluginSettings(postHost, panelState = null) {
         const toggle = element("span", panelState ? "sw" : "st-sw");
         toggle.classList.toggle("on", on);
         row.append(toggle);
-        row.addEventListener("click", () => {
+        const save = () => {
           status.textContent = "";
           postHost({ type: "setPluginSwitch", pluginId: plugin.id, key: field.key, value: !on });
+        };
+        row.addEventListener("click", () => {
+          if (!on && field.confirmOnEnable) confirmSwitch(name, field, row, save);
+          else save();
         });
         group.append(row);
       }

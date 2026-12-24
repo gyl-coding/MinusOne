@@ -95,7 +95,8 @@ try {
     Write-Step "编译商店版 MinusOne.exe 与原生 msix-packer (release / win-x64)"
     Push-Location $tauriDir
     try {
-        & cargo build --release --bin MinusOne --bin msix-packer
+        # 商店包不编译微信、钉钉消息接管插件。
+        & cargo build --release --no-default-features --bin MinusOne --bin msix-packer
         if ($LASTEXITCODE -ne 0) { throw "Cargo 编译失败（退出码 $LASTEXITCODE）" }
     } finally {
         Pop-Location
@@ -119,6 +120,7 @@ try {
         $json = Join-Path $dir "plugin.json"
         if (-not (Test-Path $json)) { return }
         $manifestObj = Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($manifestObj.settingsOnly) { return }
         $webEntry = if ($manifestObj.webEntry) { $manifestObj.webEntry } else { "widget.js" }
         $entryFile = Join-Path $dir $webEntry
         if (-not (Test-Path $entryFile)) { return }

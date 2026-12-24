@@ -344,6 +344,7 @@ function handleHostMessage(msg) {
       state.startupEnabled = !!msg.startupEnabled;
       state.plugins = msg.plugins || [];
       state.pluginConfigs = Object.assign({}, msg.pluginConfigs || {});
+      state.pluginSettingsGroups = msg.pluginSettingsGroups || [];
       state.widgetConfigs = Object.assign({}, msg.widgetConfigs || {});
       if (Array.isArray(state.settings[widgetKey()])) {
         state.settings[widgetKey()].forEach(w => {
@@ -627,6 +628,7 @@ function handleHostMessage(msg) {
     case "pluginsUpdated": {
       const prevSig = (state.plugins || []).map(p => `${p.id}@${p.version}`).join("|");
       state.plugins = msg.plugins || [];
+      state.pluginSettingsGroups = msg.pluginSettingsGroups || [];
       pluginSettings.render();
       const nextSig = state.plugins.map(p => `${p.id}@${p.version}`).join("|");
       if (state.editing && prevSig !== nextSig) {

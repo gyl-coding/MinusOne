@@ -14,3 +14,5 @@ pub mod theme;
 pub mod update;
 pub mod weather;
 pub mod app_usage;
+#[cfg(feature = "im-reminders")]
+pub mod im_reminders;

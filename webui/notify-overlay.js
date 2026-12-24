@@ -5,8 +5,7 @@ import {
   normalizeNotificationCategory,
   NTF_CATEGORY_ICONS,
   renderCollapsedGroupCardHtml,
-  updateLyricLine,
-  renderExpandedItemCardHtml
+  updateLyricLine
 } from "./ntf-template.js";
 
 const UNIT = 148;
@@ -28,7 +27,6 @@ let snapTimer = null;
 let snapRaf = 0;
 let lastMeasuredH = 0;
 let lastSyncMsg = null;
-const expandedKeys = new Set();
 const closingKeys = new Set();
 
 function updateThumb() {
@@ -187,7 +185,6 @@ function syncOverlayState(msg) {
   const groups = Array.isArray(msg.groups) ? msg.groups : [];
   if (!groups.length) {
     closingKeys.clear();
-    expandedKeys.clear();
     lastMeasuredH = 0;
     if (wrapEl) {
       wrapEl.remove();
@@ -198,11 +195,9 @@ function syncOverlayState(msg) {
     return;
   }
 
-  const liveKeys = new Set(groups.map(g => g.key));
-  for (const k of [...expandedKeys]) {
-    if (!liveKeys.has(k)) expandedKeys.delete(k);
+  for (const key of closingKeys) {
+    if (!groups.some(g => g.key === key)) closingKeys.delete(key);
   }
-
   const vp = ensureViewport();
   if (!vp) return;
 
@@ -212,7 +207,6 @@ function syncOverlayState(msg) {
   const prevScrollTop = vp.scrollTop || 0;
 
   vp.innerHTML = "";
-  let anyExpanded = false;
   for (const rawGrp of groups) {
     const normCat = normalizeNotificationCategory(rawGrp.category);
     const cat = NTF_CATEGORY_ICONS[normCat] ? normCat : "default";
@@ -228,31 +222,13 @@ function syncOverlayState(msg) {
       items: Array.isArray(rawGrp.items) ? rawGrp.items : [],
       autoCloseMs: rawGrp.autoCloseMs === null ? null : Number(rawGrp.autoCloseMs || 5000)
     };
-    const isExpanded = grp.items.length > 1 && expandedKeys.has(grp.key);
-    if (isExpanded) anyExpanded = true;
-
     const el = document.createElement("div");
     el.className = "ntf-group"
-      + (animateKey && grp.key === animateKey ? " is-entering" : "")
-      + (isExpanded ? " is-expanded" : "");
+      + (animateKey && grp.key === animateKey ? " is-entering" : "");
     el.dataset.groupKey = escapeNtfHtml(grp.key);
 
-    let expandHtml = "";
-    if (grp.items.length > 1) {
-      const grpHeading = t(`${grp.label}（${grp.items.length}）`);
-      const barHtml = `<div class="ntf-grp-bar">
-        <span class="ntf-grp-name">${escapeNtfHtml(grpHeading)}</span>
-        <div class="ntf-grp-acts">
-          <button type="button" class="ntf-grp-btn" data-grp-act="collapse">${escapeNtfHtml(t("收起"))}</button>
-        </div>
-      </div>`;
-      const cardsHtml = grp.items.map(it => renderExpandedItemCardHtml(grp, it, showDetails)).join("");
-      expandHtml = `${barHtml}<div class="ntf-expand-list">${cardsHtml}</div>`;
-    }
-
     el.innerHTML = `
-      <div class="ntf-summary-box"><div class="ntf-box-inner ntf-summary-inner">${renderCollapsedGroupCardHtml(grp, showDetails)}</div></div>
-      <div class="ntf-expand-box"><div class="ntf-box-inner"><div class="ntf-expand-inner">${expandHtml}</div></div></div>`;
+      <div class="ntf-summary-box"><div class="ntf-box-inner ntf-summary-inner">${renderCollapsedGroupCardHtml(grp, showDetails)}</div></div>`;
 
     // 弹窗不显示浏览器悬停提示，保留卡片和关闭按钮的读屏说明。
     el.querySelectorAll("[title]").forEach(node => {
@@ -270,37 +246,18 @@ function syncOverlayState(msg) {
       e.stopPropagation();
       if (closingKeys.has(grp.key)) return;
 
-      const grpAct = e.target.closest("button[data-grp-act]");
-      if (grpAct) {
-        if (grpAct.dataset.grpAct === "collapse") {
-          expandedKeys.delete(grp.key);
-          syncOverlayState(Object.assign({}, lastSyncMsg, { animateKey: null }));
-        }
-        return;
-      }
-
       const clickedClose = !!e.target.closest("[data-ntf-x]");
       if (grp.key === "liveLyrics") {
         postHost({ type: "lyricsAction", close: clickedClose });
         return;
       }
-      if (clickedClose) {
-        dismissGroupWithAnim(el, grp, false);
+      // 桌面横幅直接打开应用，不等待退场动画或展开分组。
+      if (!clickedClose && grp.appId) {
+        closingKeys.add(grp.key);
+        postHost({ type: "openNotificationApp", groupKey: grp.key, appId: grp.appId, appName: grp.label, fromOverlay: true });
         return;
       }
-
-      if (!isExpanded && grp.items.length > 1) {
-        if (grp.appId && e.target.closest(".ntf-badge")) {
-          dismissGroupWithAnim(el, grp, true);
-          return;
-        }
-        expandedKeys.clear();
-        expandedKeys.add(grp.key);
-        syncOverlayState(Object.assign({}, lastSyncMsg, { animateKey: null }));
-        return;
-      }
-
-      dismissGroupWithAnim(el, grp, !!grp.appId);
+      dismissGroupWithAnim(el, grp);
     });
 
     vp.appendChild(el);
@@ -309,7 +266,7 @@ function syncOverlayState(msg) {
     }
   }
 
-  if (!anyExpanded && groups.length > maxVisible) {
+  if (groups.length > maxVisible) {
     const groupEls = Array.from(vp.querySelectorAll(".ntf-group"));
     let exactVisibleH = Math.max(0, maxVisible - 1) * 10;
     for (let i = 0; i < maxVisible; i++) {
@@ -333,13 +290,12 @@ function syncOverlayState(msg) {
   reportMeasuredHeight();
 }
 
-function dismissGroupWithAnim(el, grp, openApp) {
+function dismissGroupWithAnim(el, grp) {
   closingKeys.add(grp.key);
-  expandedKeys.delete(grp.key);
   el.classList.add("is-slide-out-right");
   setTimeout(() => {
     closingKeys.delete(grp.key);
-    postHost({ type: "overlayDismissGroup", key: grp.key, openApp: !!openApp });
+    postHost({ type: "overlayDismissGroup", key: grp.key });
   }, 250);
 }
 

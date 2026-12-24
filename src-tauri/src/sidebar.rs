@@ -27,6 +27,8 @@ use crate::services::{
     weather::WeatherService,
 };
 use crate::storage::StorageService;
+#[cfg(feature = "im-reminders")]
+use crate::services::im_reminders;
 use crate::win32::{
     activate_window, apply_win11_backdrop, apply_window_dark_titlebar, get_cursor_pos_px,
     get_wallpaper_path,
@@ -41,6 +43,7 @@ use crate::win32::{
 use chrono::{Datelike, Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use parking_lot::Mutex;
 mod lyrics;
+pub(crate) mod plugin_settings;
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use std::fs::{self, File};
@@ -143,6 +146,10 @@ pub struct AppCore {
     alarm_wake: tokio::sync::Notify,
     update_wake: tokio::sync::Notify,
     plugin_settings_io: Mutex<()>,
+    #[cfg(feature = "im-reminders")]
+    im: Mutex<im_reminders::Reminders>,
+    #[cfg(feature = "im-reminders")]
+    ding_active: tokio::sync::watch::Sender<bool>,
     reminder_io: Mutex<()>,
     desktop_changed: tokio::sync::Notify,
     desktop_hooks_ready: AtomicBool,
@@ -340,6 +347,10 @@ impl AppCore {
             alarm_wake: tokio::sync::Notify::new(),
             update_wake: tokio::sync::Notify::new(),
             plugin_settings_io: Mutex::new(()),
+            #[cfg(feature = "im-reminders")]
+            im: Mutex::default(),
+            #[cfg(feature = "im-reminders")]
+            ding_active: tokio::sync::watch::channel(false).0,
             reminder_io: Mutex::new(()),
             desktop_changed: tokio::sync::Notify::new(),
             desktop_hooks_ready: AtomicBool::new(false),
@@ -454,6 +465,8 @@ impl AppCore {
         hide_from_alt_tab(hwnd, false);
         apply_win11_backdrop(hwnd, self.theme.effective_theme());
         self.clipboard.attach_to_window(hwnd);
+        #[cfg(feature = "im-reminders")]
+        self.watch_ding_cards();
 
         // Install Win32 subclass hook for WM_WINDOWPOSCHANGING, WM_CLIPBOARDUPDATE, WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_ACTIVATE
         unsafe {
@@ -742,6 +755,7 @@ impl AppCore {
         {
             let c_sys_cap = self.clone();
             let c_sys_acc = self.clone();
+            let filter_core = self.clone();
             self.sys_notify.start(
                 self.app.clone(),
                 Arc::new(move |item| c_sys_cap.emit_system_app_notification(item)),
@@ -751,12 +765,9 @@ impl AppCore {
                         "status": status
                     }));
                 }),
+                Arc::new(move |id, name| filter_core.notification_filter(id, name)),
             );
-            let enable_sys = {
-                let st = self.state.lock();
-                st.settings.notifications_enabled && st.settings.takeover_system_notifications
-            };
-            self.sys_notify.set_enabled(enable_sys);
+            self.refresh_notification_sources();
         }
 
         // 2.6) Real-time WASAPI loopback audio spectrum (0% CPU when hidden, occluded, or paused)
@@ -856,7 +867,82 @@ impl AppCore {
         );
     }
 
+    fn refresh_notification_sources(&self) {
+        let st = self.state.lock();
+        let enabled = st.settings.notifications_enabled;
+        let all = st.settings.takeover_system_notifications;
+        #[cfg(feature = "im-reminders")]
+        let hwnd = HWND(st.hwnd as _);
+        drop(st);
+        #[cfg(feature = "im-reminders")]
+        let all = {
+            let mut im = self.im.lock();
+            im.configure(&self.storage, &self.plugins, hwnd, enabled);
+            self.ding_active.send_replace(im.source("DingTalk", "").is_some());
+            all || im.active()
+        };
+        self.sys_notify.set_enabled(enabled && all);
+    }
+
+    #[cfg(feature = "im-reminders")]
+    fn watch_ding_cards(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let mut active = self.ding_active.subscribe();
+        tauri::async_runtime::spawn(async move {
+            while active.wait_for(|on| *on).await.is_ok() {
+                let mut watcher = im_reminders::dingtalk::Watcher::default();
+                while *active.borrow() {
+                    if let Some((target, pid)) = watcher.appeared() {
+                        let Some(app) = weak.upgrade() else { return };
+                        tauri::async_runtime::spawn(app.handle_im_flash(target, pid));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
+            }
+        });
+    }
+
+    #[cfg(feature = "im-reminders")]
+    async fn handle_im_flash(self: Arc<Self>, target: isize, pid: u32) {
+        let Some(path) = crate::services::sys_notifications::query_process_exe_path(pid) else { return };
+        let Some((i, time)) = self.im.lock().schedule(&path, pid) else { return };
+        // 短暂等待同源系统通知，避免与任务栏闪烁重复提醒。
+        tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+        if self.im.lock().finish(i, pid, time) {
+            let p = &im_reminders::PLUGINS[i];
+            let icon = crate::services::native_data::extract_file_icon_png_data_url(&path);
+            let id = if p.id == "plugin.wechat" { im_reminders::instance_id(target, pid) } else { p.id.to_owned() };
+            self.emit_rich_notification(p.name, "有新消息", p.id, Some(p.name),
+                Some(&id), Some(id.clone()), icon, Utc::now().timestamp_millis(), false);
+        }
+    }
+
+    fn notification_filter(&self, _id: &str, _name: &str) -> Option<bool> {
+        let st = self.state.lock();
+        if !st.settings.notifications_enabled { return None; }
+        #[cfg(feature = "im-reminders")]
+        if self.im.lock().source(_id, _name).is_some() { return Some(false); }
+        st.settings.takeover_system_notifications.then_some(true)
+    }
+
     fn emit_system_app_notification(self: &Arc<Self>, item: CapturedSystemNotification) -> bool {
+        #[cfg(feature = "im-reminders")]
+        {
+            let mut im = self.im.lock();
+            if let Some(i) = im.source(&item.app_id, &item.app_name) {
+                if !item.is_new { return false; }
+                let p = &im_reminders::PLUGINS[i];
+                let source_pid = im.toast(i);
+                drop(im);
+                let instance = source_pid.filter(|_| p.id == "plugin.wechat")
+                    .map(|pid| im_reminders::instance_id(0, pid));
+                return self.emit_rich_notification(
+                    p.name, "有新消息", p.id, Some(p.name), Some(instance.as_deref().unwrap_or(p.id)),
+                    Some(instance.clone().unwrap_or(item.app_id)), item.app_icon,
+                    item.created_unix_ms, false,
+                );
+            }
+        }
         let game_mode = {
             let st = self.state.lock();
             if !st.settings.notifications_enabled || !st.settings.takeover_system_notifications {
@@ -1218,14 +1304,14 @@ impl AppCore {
         if self.app.get_webview_window("settings_window").is_none() {
             return;
         }
-        let groups: Vec<_> = self.plugins.get_discovered_plugins().into_iter()
-            .filter(|p| !p.settings.is_empty())
-            .map(|p| {
+        let groups: Vec<_> = self.plugins.settings_groups().into_iter().map(|p| {
                 let cfg = self.storage.load_scoped_config(true, &p.id).unwrap_or_default();
                 let fields: Vec<_> = p.settings.iter().map(|field| json!({
                     "key": field.key,
                     "label": field.label,
-                    "value": cfg[&field.key].as_bool().unwrap_or(field.default)
+                    "requires": field.requires,
+                    "confirmOnEnable": field.confirm_on_enable,
+                    "value": field.value(&cfg)
                 })).collect();
                 json!({"id": p.id, "name": p.name, "settings": fields})
             }).collect();
@@ -2869,6 +2955,7 @@ impl AppCore {
             "startupEnabled": startup_enabled,
             "plugins": plugins,
             "pluginConfigs": plugin_configs,
+            "pluginSettingsGroups": self.plugins.settings_groups(),
             "widgetConfigs": widget_configs,
             "switches": switches,
             "media": initial_media_val,
@@ -3488,25 +3575,21 @@ impl AppCore {
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     "notificationsEnabled" => {
-                        let enable_sys = {
+                        {
                             let mut st = self.state.lock();
                             st.settings.notifications_enabled = val;
                             self.storage.save_json("settings.json", &st.settings);
-                            st.settings.notifications_enabled
-                                && st.settings.takeover_system_notifications
-                        };
-                        self.sys_notify.set_enabled(enable_sys);
+                        }
+                        self.refresh_notification_sources();
                         self.reload_lyrics();
                     }
                     "takeoverSystemNotifications" => {
-                        let enable_sys = {
+                        {
                             let mut st = self.state.lock();
                             st.settings.takeover_system_notifications = val;
                             self.storage.save_json("settings.json", &st.settings);
-                            st.settings.notifications_enabled
-                                && st.settings.takeover_system_notifications
-                        };
-                        self.sys_notify.set_enabled(enable_sys);
+                        }
+                        self.refresh_notification_sources();
                     }
                     "widgetStackingEnabled" => {
                         if !self.license.current().is_pro {
@@ -3656,14 +3739,18 @@ impl AppCore {
                 let app_id = msg.get("appId").and_then(Value::as_str).unwrap_or("");
                 let app_name = msg.get("appName").and_then(Value::as_str).unwrap_or("");
                 let group_key = msg.get("groupKey").and_then(Value::as_str).unwrap_or("");
+                let from_overlay = msg["fromOverlay"].as_bool().unwrap_or(false);
+                // 点击时立即交给系统，不依赖横幅在退场后仍存在。
+                activate_or_launch_app(app_id, app_name);
                 if !group_key.is_empty() && self.notify.remove_group(group_key).is_some() {
                     self.sync_notify_overlay(None);
                 }
                 if !app_id.trim().is_empty() {
                     self.sys_notify.clear_app_notifications(app_id);
                 }
-                activate_or_launch_app(app_id, app_name);
-                if self.state.lock().is_floating_overlay {
+                if from_overlay {
+                    self.post_to_web(json!({"type": "clearNotificationGroup", "key": group_key}));
+                } else if self.state.lock().is_floating_overlay {
                     self.slide_out();
                 }
             }
@@ -3829,19 +3916,8 @@ impl AppCore {
             }
             "overlayDismissGroup" => {
                 if let Some(key) = msg.get("key").and_then(Value::as_str) {
-                    let open_app = msg.get("openApp").and_then(Value::as_bool).unwrap_or(false);
-                    if let Some((opt_app_id, label)) = self.notify.remove_group(key) {
+                    if self.notify.remove_group(key).is_some() {
                         self.sync_notify_overlay(None);
-                        if open_app {
-                            if let Some(app_id) = opt_app_id {
-                                self.sys_notify.clear_app_notifications(&app_id);
-                                activate_or_launch_app(&app_id, &label);
-                                self.post_to_web(json!({
-                                    "type": "clearNotificationGroup",
-                                    "key": key
-                                }));
-                            }
-                        }
                     }
                 }
             }
@@ -3933,7 +4009,7 @@ impl AppCore {
                     self.post_to_web(json!({"type": "pluginSettingError", "pluginId": pid}));
                     return;
                 }
-                if pid == "plugin.music" { self.reload_lyrics(); }
+                plugin_settings::changed(self, pid);
                 self.post_to_web(json!({
                     "type": "pluginSwitchChanged", "pluginId": pid, "key": key, "value": value
                 }));
@@ -3943,19 +4019,19 @@ impl AppCore {
                     msg.get("pluginId").and_then(Value::as_str),
                     msg.get("config"),
                 ) {
-                    let settings_guard = self.plugins.has_settings(pid)
-                        .then(|| self.plugin_settings_io.lock());
-                    if pid == "plugin.music" && settings_guard.is_some() {
-                        // 播放历史可能和开关并发写入，开关以设置页持久化的值为准。
+                    if self.plugins.settings_only(pid) { return; }
+                    let group = self.plugins.settings_groups().into_iter().find(|g| g.id == pid);
+                    let settings_guard = group.as_ref().map(|_| self.plugin_settings_io.lock());
+                    if let Some(group) = group.filter(|_| plugin_settings::preserve_switches(pid)) {
                         let saved = self.storage.load_scoped_config(true, pid).unwrap_or_default();
                         let mut merged = cfg.clone();
                         if let Some(obj) = merged.as_object_mut() {
-                            for key in ["notifyLyrics", "hideLyricsOnPause", "hideDesktopLyrics", "hideSidebarLyrics"] {
+                            for key in group.settings.iter().map(|f| f.key.as_str()) {
                                 obj.remove(key);
                                 if let Some(value) = saved.get(key) { obj.insert(key.into(), value.clone()); }
                             }
                             if self.storage.save_scoped_config(true, pid, &merged) {
-                                self.configure_lyrics(&merged);
+                                plugin_settings::changed(self, pid);
                             }
                         }
                     } else if pid == "plugin.reminders" {
@@ -4398,10 +4474,12 @@ impl AppCore {
             }
             "refreshPlugins" => {
                 let list = self.plugins.discover_all();
+                self.refresh_notification_sources();
                 self.send_plugin_settings();
                 self.post_to_web(json!({
                     "type": "pluginsUpdated",
-                    "plugins": list
+                    "plugins": list,
+                    "pluginSettingsGroups": self.plugins.settings_groups()
                 }));
             }
             "openPluginsFolder" => {
@@ -4799,8 +4877,19 @@ unsafe extern "system" fn sidebar_subclass_proc(
         let core_ptr = ref_data as *const AppCore;
         let core = &*core_ptr;
 
+        #[cfg(feature = "im-reminders")]
+        if msg >= 0xc000 && core.im.lock().flash(hwnd, msg, wparam.0) {
+            let target = lparam.0;
+            if let Some(pid) = im_reminders::flash_pid(target) {
+                Arc::increment_strong_count(core_ptr);
+                let app = Arc::from_raw(core_ptr);
+                tauri::async_runtime::spawn(app.handle_im_flash(target, pid));
+            }
+        }
         match msg {
             windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY => {
+                #[cfg(feature = "im-reminders")]
+                core.im.lock().stop(hwnd);
                 uninstall_desktop_events();
                 core.app_usage.unregister();
             }

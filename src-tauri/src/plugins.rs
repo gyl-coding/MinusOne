@@ -12,6 +12,8 @@ use std::time::UNIX_EPOCH;
 #[serde(rename_all = "camelCase")]
 struct PluginManifest {
     #[serde(default)]
+    settings_only: bool,
+    #[serde(default)]
     settings: serde_json::Value,
     #[serde(default)]
     id: String,
@@ -39,7 +41,15 @@ struct PluginManifest {
     created_at: Option<String>,
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct SettingsGroup {
+    pub id: String,
+    pub name: String,
+    pub settings: Vec<PluginSwitch>,
+}
+
 pub struct WidgetPluginManager {
+    settings_only: RwLock<Vec<SettingsGroup>>,
     builtin_dir: PathBuf,
     user_dir: PathBuf,
     dev_repo_plugins_dir: Option<PathBuf>,
@@ -62,6 +72,7 @@ impl WidgetPluginManager {
         let dev_repo_plugins_dir = find_dev_repo_plugins_dir(storage.exe_directory());
 
         let mgr = Self {
+            settings_only: RwLock::default(),
             builtin_dir,
             user_dir,
             dev_repo_plugins_dir,
@@ -93,6 +104,7 @@ impl WidgetPluginManager {
 
     pub fn discover_all(&self) -> Vec<WebPluginDescriptor> {
         let mut map: HashMap<String, WebPluginDescriptor> = HashMap::new();
+        let mut groups = HashMap::new();
 
         let builtin_root = self.active_builtin_root();
         scan_directory(
@@ -100,6 +112,7 @@ impl WidgetPluginManager {
             "http://m1asset.localhost/plugins/",
             false,
             &mut map,
+            &mut groups,
         );
 
         if !same_path(&self.user_dir, &self.builtin_dir) {
@@ -108,16 +121,21 @@ impl WidgetPluginManager {
                 "http://m1asset.localhost/userplugins/",
                 true,
                 &mut map,
+                &mut groups,
             );
         }
 
-        if map.is_empty() {
+        if map.is_empty() && groups.is_empty() {
             crate::log::warn(format!(
                 "未发现任何可用插件（目录：{}）",
                 builtin_root.display()
             ));
         }
 
+        map.retain(|id, _| !groups.contains_key(id));
+        let mut groups: Vec<_> = groups.into_values().collect();
+        groups.sort_by(|a, b| b.id.cmp(&a.id));
+        *self.settings_only.write() = groups;
         let mut list: Vec<WebPluginDescriptor> = map.into_values().collect();
         list.sort_by(|a, b| {
             a.created_unix_ms
@@ -128,12 +146,19 @@ impl WidgetPluginManager {
         list
     }
 
-    pub fn has_settings(&self, id: &str) -> bool {
-        self.discovered.read().iter().any(|p| p.id == id && !p.settings.is_empty())
+    pub fn settings_groups(&self) -> Vec<SettingsGroup> {
+        let mut groups = self.settings_only.read().clone();
+        groups.extend(self.discovered.read().iter().filter(|p| !p.settings.is_empty())
+            .map(|p| SettingsGroup { id: p.id.clone(), name: p.name.clone(), settings: p.settings.clone() }));
+        groups
+    }
+
+    pub fn settings_only(&self, id: &str) -> bool {
+        self.settings_only.read().iter().any(|p| p.id == id)
     }
 
     pub fn declares_switch(&self, id: &str, key: &str) -> bool {
-        self.discovered.read().iter()
+        self.settings_groups().iter()
             .any(|p| p.id == id && p.settings.iter().any(|field| field.key == key))
     }
 
@@ -145,7 +170,7 @@ impl WidgetPluginManager {
 // 忽略无效条目，避免可选设置影响插件发现。仅允许顶层布尔字段。
 fn parse_switches(settings: &serde_json::Value) -> Vec<PluginSwitch> {
     let mut seen = std::collections::HashSet::new();
-    settings.as_array().into_iter().flatten()
+    let mut fields: Vec<_> = settings.as_array().into_iter().flatten()
         .filter(|item| item["type"] == "switch")
         .filter_map(|item| serde_json::from_value::<PluginSwitch>(item.clone()).ok())
         .filter(|item| {
@@ -155,7 +180,12 @@ fn parse_switches(settings: &serde_json::Value) -> Vec<PluginSwitch> {
                 && !matches!(item.key.as_str(), "constructor" | "prototype")
                 && seen.insert(item.key.clone())
         })
-        .collect()
+        .collect();
+    // 仅允许依赖同组内的一级开关，避免循环或不存在的依赖。
+    let roots: std::collections::HashSet<_> = fields.iter().filter(|f| f.requires.is_none())
+        .map(|f| f.key.clone()).collect();
+    fields.retain(|f| f.requires.as_ref().is_none_or(|key| roots.contains(key)));
+    fields
 }
 
 fn known_plugin_dev_timestamp(id: &str) -> Option<i64> {
@@ -196,6 +226,7 @@ fn scan_directory(
     base_url: &str,
     is_user_plugin: bool,
     out: &mut HashMap<String, WebPluginDescriptor>,
+    groups: &mut HashMap<String, SettingsGroup>,
 ) {
     if !root_dir.exists() {
         return;
@@ -226,6 +257,17 @@ fn scan_directory(
             continue;
         }
 
+        if manifest.settings_only {
+            if !is_user_plugin && crate::sidebar::plugin_settings::settings_only(&manifest.id) {
+                let settings = parse_switches(&manifest.settings);
+                if !settings.is_empty() && !manifest.name.trim().is_empty() {
+                    groups.insert(manifest.id.to_ascii_lowercase(), SettingsGroup {
+                        id: manifest.id, name: manifest.name, settings,
+                    });
+                }
+            }
+            continue;
+        }
         let Some(plugin_dir) = manifest_file.parent() else {
             continue;
         };
@@ -383,6 +425,41 @@ mod tests {
     }
 
     #[test]
+    fn settings_only_manifests_never_become_widgets() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+        let mut widgets = HashMap::new();
+        let mut groups = HashMap::new();
+        scan_directory(&root, "", false, &mut widgets, &mut groups);
+        assert_eq!(widgets.len(), 27);
+        assert_eq!(groups.len(), if cfg!(feature = "im-reminders") { 2 } else { 0 });
+        for id in ["plugin.wechat", "plugin.dingtalk"] {
+            assert!(!widgets.contains_key(id));
+            if cfg!(feature = "im-reminders") {
+                let fields = &groups[id].settings;
+                assert_eq!(fields.len(), 1);
+                assert_eq!(fields[0].key, "enabled");
+                assert!(!fields[0].default);
+            }
+        }
+        let music = &widgets["plugin.music"].settings;
+        assert_eq!(music.len(), 4);
+        assert!(music[1..].iter().all(|f| f.requires.as_deref() == Some("notifyLyrics")));
+        assert_eq!(widgets["plugin.clock"].settings[0].key, "showSeconds");
+    }
+
+    #[test]
+    fn invalid_switch_dependencies_are_ignored() {
+        let fields = parse_switches(&serde_json::json!([
+            {"type":"switch","key":"main","label":"总开关","default":true},
+            {"type":"switch","key":"a","label":"循环甲","default":false,"requires":"b"},
+            {"type":"switch","key":"b","label":"循环乙","default":false,"requires":"a"},
+            {"type":"switch","key":"c","label":"缺少依赖","default":false,"requires":"missing"}
+        ]));
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].key, "main");
+    }
+
+    #[test]
     fn sanitize_homepage_url_allows_only_http_https() {
         assert_eq!(
             sanitize_homepage_url(" https://gyl-coding.github.io/gyl_coding/ "),
@@ -401,7 +478,7 @@ mod tests {
             .join("plugins");
         let mut manifests = Vec::new();
         collect_manifests(&plugins_dir, &mut manifests);
-        assert_eq!(manifests.len(), 27, "expected 27 built-in plugin manifests");
+        assert_eq!(manifests.len(), 29, "预期 27 个小组件和 2 个纯设置插件");
 
         for mf in manifests {
             let text = fs::read_to_string(&mf).expect("read plugin.json");

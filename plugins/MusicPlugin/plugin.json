@@ -12,8 +12,8 @@
   "webEntry": "widget.js",
   "settings": [
     { "type": "switch", "key": "notifyLyrics", "label": "开启通知歌词", "default": false },
-    { "type": "switch", "key": "hideLyricsOnPause", "label": "暂停自动隐藏", "default": true },
-    { "type": "switch", "key": "hideDesktopLyrics", "label": "桌面模式隐藏通知歌词", "default": false },
-    { "type": "switch", "key": "hideSidebarLyrics", "label": "侧滑模式隐藏通知歌词", "default": false }
+    { "type": "switch", "key": "hideLyricsOnPause", "label": "暂停自动隐藏", "default": true, "requires": "notifyLyrics" },
+    { "type": "switch", "key": "hideDesktopLyrics", "label": "桌面模式隐藏通知歌词", "default": false, "requires": "notifyLyrics" },
+    { "type": "switch", "key": "hideSidebarLyrics", "label": "侧滑模式隐藏通知歌词", "default": false, "requires": "notifyLyrics" }
   ]
 }

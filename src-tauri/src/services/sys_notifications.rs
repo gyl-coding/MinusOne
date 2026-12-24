@@ -30,9 +30,9 @@ use windows::Win32::UI::Shell::{
     SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DestroyIcon, EnumWindows, GetClassNameW, GetWindowTextLengthW,
+    DestroyIcon, EnumWindows, GetClassNameW, GetWindowTextLengthW, GetForegroundWindow,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
-    ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+    ShowWindowAsync, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
 };
 
 const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
@@ -83,7 +83,8 @@ impl SystemNotificationTakeoverService {
         cv.notify_all();
     }
 
-    pub fn start(&self, app: tauri::AppHandle, on_captured: CaptureCallback, on_access: AccessCallback) {
+    pub fn start(&self, app: tauri::AppHandle, on_captured: CaptureCallback, on_access: AccessCallback,
+        filter: Arc<dyn Fn(&str, &str) -> Option<bool> + Send + Sync>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -207,7 +208,7 @@ impl SystemNotificationTakeoverService {
                                     continue;
                                 }
 
-                                if let Some(item) = extract_notification(&un, &icon_cache, enabled_since) {
+                                if let Some(item) = extract_notification(&un, &icon_cache, enabled_since, &*filter) {
                                     captured.push(item);
                                 }
                             }
@@ -249,6 +250,8 @@ impl SystemNotificationTakeoverService {
 
     /// Best-effort cleanup of any remaining OS notifications for the given AUMID.
     pub fn clear_app_notifications(&self, app_id: &str) {
+        #[cfg(feature = "im-reminders")]
+        if app_id.starts_with("plugin.wechat:") || super::im_reminders::PLUGINS.iter().any(|p| p.id == app_id) { return; }
         let target = app_id.trim().to_ascii_lowercase();
         if target.is_empty() {
             return;
@@ -353,6 +356,7 @@ fn extract_notification(
     un: &UserNotification,
     icon_cache: &Arc<Mutex<HashMap<String, String>>>,
     enabled_since: i64,
+    filter: &dyn Fn(&str, &str) -> Option<bool>,
 ) -> Option<CapturedSystemNotification> {
     let id = un.Id().unwrap_or(0);
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -397,8 +401,10 @@ fn extract_notification(
         derive_app_name_from_id(&app_id)
     };
 
+    // None 跳过该应用，Some(false) 仅接收提醒，不读取通知文本。
+    let read_text = filter(&app_id, &app_name)?;
     let mut texts: Vec<String> = Vec::new();
-    if let Ok(notif) = un.Notification() {
+    if let Some(notif) = read_text.then(|| un.Notification().ok()).flatten() {
         if let Ok(visual) = notif.Visual() {
             if let Ok(binding_name) = KnownNotificationBindings::ToastGeneric() {
                 if let Ok(binding) = visual.GetBinding(&binding_name) {
@@ -778,6 +784,29 @@ pub fn activate_or_launch_app(app_id: &str, app_name: &str) {
     let _ = std::thread::Builder::new()
         .name("m1-open-app".to_string())
         .spawn(move || {
+            #[cfg(feature = "im-reminders")]
+            if app_id_owned.starts_with("plugin.wechat:") {
+                super::im_reminders::activate_instance(&app_id_owned);
+                return;
+            }
+            #[cfg(feature = "im-reminders")]
+            if let Some((exe, protocol)) = super::im_reminders::activation(&app_id_owned, &app_name_owned) {
+                // 没有关联进程的系统通知只能按应用打开，避免按窗口标题选中其他账号。
+                if exe == "Weixin" {
+                    if !super::im_reminders::open_wechat_protocol() {
+                        crate::log::warn("微信协议调用失败");
+                    }
+                    return;
+                }
+                // 钉钉关闭到托盘后主窗口隐藏，优先按主窗口类名恢复。
+                if exe == "DingTalk" && super::im_reminders::dingtalk::activate_main() {
+                    return;
+                }
+                if try_activate_existing_window(exe, &app_name_owned) || shell_execute_open(protocol) {
+                    return;
+                }
+                if super::im_reminders::PLUGINS.iter().any(|p| p.id == app_id_owned) { return; }
+            }
             if try_activate_existing_window(&app_id_owned, &app_name_owned) {
                 return;
             }
@@ -860,6 +889,41 @@ fn find_running_process_exe_path(app_id: &str, app_name: &str) -> Option<PathBuf
     ctx.matched_exe_path
 }
 
+/// 隐藏和最小化窗口可能需要几个消息循环才能恢复。只在后台唤起线程等待。
+pub(crate) fn focus_app_window(hwnd: HWND) -> bool {
+    focus_window(hwnd, true)
+}
+
+#[cfg(feature = "im-reminders")]
+pub(crate) fn focus_visible_window(hwnd: HWND) -> bool {
+    focus_window(hwnd, false)
+}
+
+fn focus_window(hwnd: HWND, allow_show: bool) -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 { return false; }
+        if !allow_show && !IsWindowVisible(hwnd).as_bool() { return false; }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        } else if allow_show && !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_SHOW);
+        }
+        for wait in [0, 20, 40, 80, 120] {
+            if wait > 0 { std::thread::sleep(Duration::from_millis(wait)); }
+            let mut current = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut current));
+            if current != pid { return false; }
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() { continue; }
+            if GetForegroundWindow() == hwnd { return true; }
+            let _ = SetForegroundWindow(hwnd);
+            if GetForegroundWindow() == hwnd { return true; }
+        }
+    }
+    false
+}
+
 fn try_activate_existing_window(app_id: &str, app_name: &str) -> bool {
     let before_bang = app_id.split('!').next().unwrap_or(app_id);
     let last_seg = before_bang
@@ -888,12 +952,7 @@ fn try_activate_existing_window(app_id: &str, app_name: &str) -> bool {
             LPARAM(&mut ctx as *mut WindowMatchCtx as isize),
         );
         if let Some(hwnd) = ctx.matched_hwnd {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            return true;
+            return focus_app_window(hwnd);
         }
     }
     false
@@ -961,7 +1020,7 @@ unsafe extern "system" fn enum_window_match_proc(hwnd: HWND, lparam: LPARAM) -> 
     BOOL(1)
 }
 
-pub(super) fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
+pub(crate) fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 512];

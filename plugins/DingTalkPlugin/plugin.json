@@ -1,0 +1,18 @@
+{
+  "id": "plugin.dingtalk",
+  "name": "钉钉",
+  "description": "通过通知栏显示钉钉新消息",
+  "version": "1.0.0",
+  "author": "gyl",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "settingsOnly": true,
+  "settings": [
+    {
+      "type": "switch",
+      "key": "enabled",
+      "label": "消息接管（通知栏弹出）",
+      "default": false
+    }
+  ]
+}

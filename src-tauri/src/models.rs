@@ -499,9 +499,19 @@ impl LicenseStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginSwitch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_on_enable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<String>,
     pub key: String,
     pub label: String,
     pub default: bool,
+}
+
+impl PluginSwitch {
+    pub fn value(&self, cfg: &serde_json::Value) -> bool {
+        cfg[&self.key].as_bool().unwrap_or(self.default)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

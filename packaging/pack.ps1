@@ -161,7 +161,7 @@ if (-not $SkipBuild) {
         $manifest = Get-Content $json -Raw -Encoding UTF8 | ConvertFrom-Json
         $webEntry = if ($manifest.webEntry) { $manifest.webEntry } else { "widget.js" }
         $entryFile = Join-Path $dir $webEntry
-        if (-not (Test-Path $entryFile)) {
+        if (-not $manifest.settingsOnly -and -not (Test-Path $entryFile)) {
             Write-Host "    跳过 $($_.Name)：缺少 $webEntry" -ForegroundColor DarkGray
             return
         }
@@ -170,6 +170,10 @@ if (-not $SkipBuild) {
         $target = Join-Path $pluginsRoot $slot
         New-Item -ItemType Directory -Force -Path $target | Out-Null
         $payload.Add((Copy-Item $json $target -Force -PassThru).FullName)
+        if ($manifest.settingsOnly) {
+            $built++
+            return
+        }
         $payload.Add((Copy-Item $entryFile $target -Force -PassThru).FullName)
 
         Get-ChildItem $dir -File | Where-Object { $_.Extension -in @(".css", ".svg", ".png", ".jpg", ".webp", ".js") -and $_.Name -ne $webEntry } | ForEach-Object {
