@@ -34,10 +34,10 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
   const tracked = ".widget, .board-actions, .ba-btn, .ntf-host, .ntf-clear-bar, .ntf-clear-all-btn, .ntf-groups-viewport, .ntf-group, .ntf-expand-box, .ntf-expand-inner, .ntf-grp-bar, .ntf-grp-btn";
   let level = 0, frame = 0, last = "", animateUntil = 0;
   let scrollRange = null, offsetY = 0;
-  function draw() {
+  function draw(force = false) {
     frame = 0;
     // 全屏遮挡不是关闭侧栏。保留最后一帧，避免切回桌面时先露出清晰背景。
-    if (document.hidden) return;
+    if (document.hidden && !force) return;
     const scrollTop = viewport.scrollTop;
     if (scrollRange && devicePixelRatio === scrollRange.scale) {
       const dy = scrollRange.top - scrollTop;
@@ -54,11 +54,15 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
     const rects = [];
     if (level && document.body.dataset.transparent === "1" &&
         document.body.dataset.widgetTransparent === "1" && !panel.classList.contains("plate")) {
+      // 桌面卡片由自身绘制模糊壁纸，侧滑以及无壁纸时继续走原生背景画刷。
+      const cachedDesktop = document.body.dataset.desktopResting === "1" &&
+        document.body.dataset.desktopTexture === "1";
       const clip = viewport.getBoundingClientRect();
       // 下一张卡片进入或离开视口前，所有普通卡片共享同一个垂直位移。
       let min = -Infinity, max = Infinity;
       let movable = performance.now() >= animateUntil;
       for (const el of grid.querySelectorAll(surfaces)) {
+        if (cachedDesktop && el.classList.contains("widget")) continue;
         // 自动隐藏和清除通知时，透明度动画施加在按钮的父容器上。
         if (el.matches("button") && getComputedStyle(el.parentElement).opacity === "0") continue;
         const b = el.getBoundingClientRect();
@@ -97,7 +101,7 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
     if (performance.now() < animateUntil) schedule();
   }
   function schedule() {
-    if (!frame && !document.hidden && (level || last)) frame = requestAnimationFrame(draw);
+    if (!frame && !document.hidden && (level || last)) frame = requestAnimationFrame(() => draw());
   }
   function invalidate() {
     scrollRange = null;
@@ -115,21 +119,35 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
     if (e.target === viewport) schedule();
     else if (e.target.matches(".ntf-groups-viewport")) invalidate();
   }, { passive: true, capture: true });
-  window.addEventListener("resize", invalidate);
-  document.addEventListener("visibilitychange", () => {
+  window.addEventListener("resize", () => {
+    // 两列切回四列时，原生窗口尺寸通知可能晚于恢复消息。
+    if (document.hidden && document.body.dataset.desktopResting === "1") flush();
+    else invalidate();
+  });
+  // 桌面被全屏应用盖住时，WebView 会暂停动画帧。恢复布局不能等到下次可见再提交。
+  function flush() {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    invalidate();
+    scrollRange = null;
+    if (level || last) draw(true);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) flush();
   });
   const observer = new MutationObserver(records => {
     if (level && records.some(({ target }) => target === document.body || target === grid || target === panel || target.matches(tracked))) invalidate();
   });
   const attrs = { attributes: true, attributeFilter: ["style", "class"] };
   observer.observe(panel, { attributes: true, attributeFilter: ["style", "class", "data-dock-float"] });
-  observer.observe(document.body, { attributes: true, attributeFilter: ["data-bottom-bar", "data-edit-trigger", "data-license", "data-widget-transparent"] });
+  observer.observe(document.body, { attributes: true, attributeFilter: ["data-bottom-bar", "data-edit-trigger", "data-license", "data-widget-transparent", "data-transparent", "data-desktop-resting", "data-desktop-texture"] });
   observer.observe(grid, { ...attrs, childList: true, subtree: true });
-  return value => {
-    level = value;
-    invalidate();
+  return {
+    setLevel(value) {
+      level = value;
+      document.body.style.setProperty("--desktop-blur-mix", String(level / 100));
+      document.body.dataset.desktopBlur = level > 0 ? "1" : "0";
+      invalidate();
+    },
+    flush
   };
 }

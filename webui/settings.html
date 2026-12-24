@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>MinusOne 设置</title>
 <link rel="stylesheet" href="settings.css" />
+<link rel="stylesheet" href="notify-position.css" />
 </head>
 <body data-theme="dark" data-license="free">
   <div class="st-shell">
@@ -56,7 +57,6 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </span>
           <span>常规</span>
-          <i class="st-nav-dot" id="updNavDot" aria-hidden="true"></i>
         </button>
 
         <button type="button" class="st-nav-item" data-tab="appearance" role="tab" aria-selected="false">
@@ -73,13 +73,6 @@
           <span>布局与组件</span>
         </button>
 
-        <button type="button" class="st-nav-item" data-tab="plugins" role="tab" aria-selected="false">
-          <span class="st-nav-ic ic-blue">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"/></svg>
-          </span>
-          <span>插件设置</span>
-        </button>
-
         <button type="button" class="st-nav-item" data-tab="behavior" role="tab" aria-selected="false">
           <span class="st-nav-ic ic-orange">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/><path d="M9 12h3m0 0-1.5-1.5M12 12l-1.5 1.5"/></svg>
@@ -92,6 +85,21 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
           </span>
           <span>通知</span>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="plugins" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-blue">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4"/></svg>
+          </span>
+          <span>插件设置</span>
+        </button>
+
+        <button type="button" class="st-nav-item" data-tab="update" role="tab" aria-selected="false">
+          <span class="st-nav-ic ic-mint">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8a9 9 0 1 0 .5 7M20 3v5h-5M12 7v10m-4-4 4 4 4-4"/></svg>
+          </span>
+          <span>版本更新</span>
+          <i class="st-nav-dot" id="updNavDot" aria-hidden="true"></i>
         </button>
 
         <button type="button" class="st-nav-item" data-tab="about" role="tab" aria-selected="false">
@@ -126,11 +134,11 @@
       <section class="st-page active" data-page="general">
         <header class="st-head">
           <h1>常规</h1>
-          <p>开机启动、设置窗口偏好与版本更新策略</p>
+          <p>显示语言、开机启动与设置窗口</p>
         </header>
 
         <div class="st-group">
-          <div class="st-group-title">语言</div>
+          <div class="st-group-title">基本设置</div>
           <div class="st-card">
             <div class="st-card-info">
               <div class="st-card-title">显示语言</div>
@@ -140,10 +148,7 @@
               <select class="st-select" id="selLanguage" data-no-i18n="1" aria-label="显示语言"></select>
             </div>
           </div>
-        </div>
 
-        <div class="st-group">
-          <div class="st-group-title">开机启动</div>
           <div class="st-card st-clickable" id="rowStartup">
             <div class="st-card-info">
               <div class="st-card-title">随 Windows 启动</div>
@@ -171,7 +176,7 @@
             </div>
           </div>
 
-          <div class="st-card">
+          <div class="st-card" id="rowSecMode">
             <div class="st-card-info">
               <div class="st-card-title">内嵌设置分组展示</div>
               <div class="st-card-sub">在「组件窗口」模式下使用内嵌设置抽屉时的分组展开方式</div>
@@ -185,52 +190,6 @@
           </div>
         </div>
 
-        <div class="st-group" id="updControlsWrap">
-          <div class="st-group-title">版本更新</div>
-          <div class="st-card st-clickable" data-bool="autoUpdateEnabled">
-            <div class="st-card-info">
-              <div class="st-card-title">自动检查更新</div>
-              <div class="st-card-sub">发现新版本后静默下载并自动安装重启（Gitee 优先，异常自动回退 GitHub）</div>
-            </div>
-            <div class="st-card-ctl">
-              <span class="st-sw-txt" id="lblAutoUpdate">开</span>
-              <div class="st-sw" id="swAutoUpdate"></div>
-            </div>
-          </div>
-
-          <div class="st-card">
-            <div class="st-card-info">
-              <div class="st-card-title">更新检测周期</div>
-              <div class="st-card-sub">后台自动检测远端新版本的时间间隔</div>
-            </div>
-            <div class="st-card-ctl">
-              <div class="st-seg" id="segUpdateFreq">
-                <button type="button" data-hours="1">1 小时</button>
-                <button type="button" data-hours="12">12 小时</button>
-                <button type="button" data-hours="24">1 天</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="st-card st-card-col" id="updBox">
-            <div class="st-card-row">
-              <div class="st-card-info">
-                <div class="st-card-title">版本状态 <span class="st-ver-chip" id="updCurVer">v1.0.0</span></div>
-                <div class="st-card-sub" id="updMsg">当前已是最新版本</div>
-              </div>
-              <div class="st-card-ctl">
-                <button type="button" class="st-btn" id="btnUpdAction">检查更新</button>
-              </div>
-            </div>
-            <div class="st-upd-prog" id="updProgress">
-              <div class="st-upd-track"><i class="st-upd-fill" id="updFill"></i></div>
-              <div class="st-upd-meta">
-                <span id="updBytes"></span>
-                <b id="updPct">0%</b>
-              </div>
-            </div>
-          </div>
-        </div>
       </section>
 
       <!-- 2. 外观 -->
@@ -259,18 +218,21 @@
           <div class="st-card st-clickable" data-bool="transparentBackground">
             <div class="st-card-info">
               <div class="st-card-title">透明背景</div>
-              <div class="st-card-sub">隐藏负一屏底板，让小组件直接悬浮在桌面壁纸之上</div>
+              <div class="st-card-sub">隐藏底板，组件与组件之间完全透明</div>
             </div>
             <div class="st-card-ctl">
               <span class="st-sw-txt" id="lblTransparent">开</span>
               <div class="st-sw" id="swTransparent"></div>
             </div>
           </div>
+        </div>
 
+        <div class="st-group">
+          <div class="st-group-title">小组件背景</div>
           <div class="st-card">
             <div class="st-card-info">
-              <div class="st-card-title">小组件透明背景</div>
-              <div class="st-card-sub">调节卡片表面的毛玻璃透光程度（0% 为纯色不透明）</div>
+              <div class="st-card-title">小组件透明度</div>
+              <div class="st-card-sub">0% 为不透明，调高后仍保留底色以便阅读</div>
             </div>
             <div class="st-card-ctl st-rng-ctl">
               <b class="st-val" id="lblWidgetTransVal">10%</b>
@@ -319,18 +281,53 @@
 
         <div class="st-group">
           <div class="st-group-title">网格与叠放</div>
+          <div class="st-card st-clickable" data-bool="independentSidebar">
+            <div class="st-card-info">
+              <div class="st-card-title"><span>侧滑独立布局</span> <i class="st-pro-tag">PRO</i><span class="st-pro-hint" id="independentProHint"></span></div>
+              <div class="st-card-sub">在桌面和侧滑窗口中分别编辑组件和列数，关闭后共用桌面布局</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblIndependentSidebar">开</span>
+              <div class="st-sw" id="swIndependentSidebar"></div>
+            </div>
+          </div>
           <div class="st-card" id="rowCols">
             <div class="st-card-info">
               <div class="st-card-title">
-                <span>组件列数</span>
+                <span id="columnLabel">组件列数</span>
                 <i class="st-pro-tag">PRO</i>
                 <span class="st-pro-hint" id="colProHint"></span>
               </div>
-              <div class="st-card-sub">侧边栏横向容纳的网格列数（免费版支持 2 ~ 3 列，Pro 不限）</div>
+              <div class="st-card-sub">免费版支持 2 ~ 3 列，专业版可按屏幕宽度扩展</div>
             </div>
             <div class="st-card-ctl st-rng-ctl">
               <b class="st-val" id="lblColsVal">2 列</b>
               <input type="range" class="st-rng" id="rngCols" min="2" max="8" step="1" value="2" />
+            </div>
+          </div>
+
+          <div class="st-card" id="rowSideCols">
+            <div class="st-card-info">
+              <div class="st-card-title">
+                <span id="sideColumnLabel">侧滑列数</span>
+                <i class="st-pro-tag">PRO</i>
+                <span class="st-pro-hint" id="sideColProHint"></span>
+              </div>
+              <div class="st-card-sub">从屏幕边缘滑出时使用的列数</div>
+            </div>
+            <div class="st-card-ctl st-rng-ctl">
+              <b class="st-val" id="lblSideColsVal">2 列</b>
+              <input type="range" class="st-rng" id="rngSideCols" min="2" max="8" step="1" value="2" />
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">组件与列数</div>
+              <div class="st-card-sub" id="layoutRestoreStatus" role="status">恢复默认组件、尺寸和排列，保留插件数据</div>
+            </div>
+            <div class="st-card-ctl">
+              <button type="button" class="st-btn" id="btnRestoreLayout">恢复默认排列</button>
             </div>
           </div>
 
@@ -396,12 +393,6 @@
             </div>
           </div>
         </div>
-      </section>
-
-      <section class="st-page" data-page="plugins">
-        <header class="st-head"><h1>插件设置</h1></header>
-        <div id="pluginSettings"></div>
-        <div id="pluginSettingsStatus" class="st-card-sub" role="status"></div>
       </section>
 
       <!-- 4. 呼出与窗口 -->
@@ -535,8 +526,11 @@
               <div class="st-card-sub">屏幕边缘独立通知悬浮卡片的停靠位置</div>
             </div>
             <div class="st-card-ctl">
+              <span id="notifyPositionLabel" aria-hidden="true"></span>
               <div class="st-seg" id="segNotifyPos">
+                <button type="button" data-pos="TopLeft">左上角</button>
                 <button type="button" data-pos="TopRight">右上角</button>
+                <button type="button" data-pos="BottomLeft">左下角</button>
                 <button type="button" data-pos="BottomRight">右下角</button>
               </div>
             </div>
@@ -585,6 +579,64 @@
               <div class="st-seg" id="segNotifyExpand">
                 <button type="button" data-expand-mode="single">只展开一组</button>
                 <button type="button" data-expand-mode="multi">各自展开</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="st-page" data-page="plugins">
+        <header class="st-head"><h1>插件设置</h1></header>
+        <div id="pluginSettings"></div>
+        <div id="pluginSettingsStatus" class="st-card-sub" role="status"></div>
+      </section>
+
+      <section class="st-page" data-page="update">
+        <header class="st-head">
+          <h1>版本更新</h1>
+        </header>
+        <div id="storeUpdateHint" class="st-card is-hidden">请通过 Microsoft Store 获取更新</div>
+        <div class="st-group" id="updControlsWrap">
+          <div class="st-card st-clickable" data-bool="autoUpdateEnabled">
+            <div class="st-card-info">
+              <div class="st-card-title">自动更新</div>
+              <div class="st-card-sub">安装包下载完成后，自动安装并重启 MinusOne</div>
+            </div>
+            <div class="st-card-ctl">
+              <span class="st-sw-txt" id="lblAutoUpdate">开</span>
+              <div class="st-sw" id="swAutoUpdate"></div>
+            </div>
+          </div>
+
+          <div class="st-card">
+            <div class="st-card-info">
+              <div class="st-card-title">更新检测周期</div>
+              <div class="st-card-sub">后台自动检测远端新版本的时间间隔</div>
+            </div>
+            <div class="st-card-ctl">
+              <div class="st-seg" id="segUpdateFreq">
+                <button type="button" data-hours="1">1 小时</button>
+                <button type="button" data-hours="12">12 小时</button>
+                <button type="button" data-hours="24">1 天</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="st-card st-card-col" id="updBox">
+            <div class="st-card-row">
+              <div class="st-card-info">
+                <div class="st-card-title">版本状态 <span class="st-ver-chip" id="updCurVer">v1.0.0</span></div>
+                <div class="st-card-sub" id="updMsg">当前已是最新版本</div>
+              </div>
+              <div class="st-card-ctl">
+                <button type="button" class="st-btn" id="btnUpdAction">检查更新</button>
+              </div>
+            </div>
+            <div class="st-upd-prog" id="updProgress">
+              <div class="st-upd-track"><i class="st-upd-fill" id="updFill"></i></div>
+              <div class="st-upd-meta">
+                <span id="updBytes"></span>
+                <b id="updPct">0%</b>
               </div>
             </div>
           </div>

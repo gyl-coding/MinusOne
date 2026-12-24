@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>MinusOne</title>
 <link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="notify-position.css" />
 </head>
 <body data-theme="dark" data-transparent="1" data-widget-transparent="0" data-wallpaper="0">
   <aside class="panel" id="panel">
@@ -64,28 +65,46 @@
       </header>
 
       <div class="sheet-body" id="sheetBody">
-        <div class="sheet-mode-bar" id="rowLanguage">
-          <span class="sheet-mode-lbl">显示语言</span>
-          <select class="sheet-lang-sel" id="selLanguage" data-no-i18n="1" aria-label="显示语言"></select>
-        </div>
-        <div class="sheet-mode-bar" id="rowSettingsOpenMode">
-          <span class="sheet-mode-lbl">设置窗口</span>
-          <div class="seg seg-compact" id="segSettingsOpenMode">
-            <button type="button" data-open-mode="panel">组件窗口</button>
-            <button type="button" data-open-mode="window">独立窗口</button>
+        <section class="sheet-sec" id="secGeneral" data-acc-sec="general">
+          <div class="sec-head">
+            <b>常规</b>
+            <span class="sec-head-r">
+              <span>显示语言、开机启动与设置窗口</span>
+              <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
           </div>
-        </div>
-        <div class="sheet-mode-bar" id="rowSecMode">
-          <span class="sheet-mode-lbl">分组展示</span>
-          <div class="seg seg-compact" id="segSecMode">
-            <button type="button" data-sec-mode="always">始终展开</button>
-            <button type="button" data-sec-mode="auto">自动展开</button>
+          <div class="sec-body">
+            <div class="sheet-mode-bar" id="rowLanguage">
+              <span class="sheet-mode-lbl">显示语言</span>
+              <select class="sheet-lang-sel" id="selLanguage" data-no-i18n="1" aria-label="显示语言"></select>
+            </div>
+            <div class="sw-row" id="rowStartup">
+              <div>
+                <div class="sw-title">随 Windows 启动</div>
+                <div class="sw-sub">登录系统时自动在后台启动 MinusOne（仅手动开启后生效）</div>
+              </div>
+              <div class="sw" id="swStartup"></div>
+            </div>
+            <div class="sheet-mode-bar" id="rowSettingsOpenMode">
+              <span class="sheet-mode-lbl">设置窗口</span>
+              <div class="seg seg-compact" id="segSettingsOpenMode">
+                <button type="button" data-open-mode="panel">组件窗口</button>
+                <button type="button" data-open-mode="window">独立窗口</button>
+              </div>
+            </div>
+            <div class="sheet-mode-bar" id="rowSecMode">
+              <span class="sheet-mode-lbl">内嵌设置分组展示</span>
+              <div class="seg seg-compact" id="segSecMode">
+                <button type="button" data-sec-mode="always">始终展开</button>
+                <button type="button" data-sec-mode="auto">自动展开</button>
+              </div>
+            </div>
           </div>
-        </div>
+        </section>
 
         <section class="sheet-sec" id="secAppearance" data-acc-sec="appearance">
           <div class="sec-head">
-            <b>外观与材质</b>
+            <b>外观</b>
             <span class="sec-head-r">
               <span>毛玻璃与主题</span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
@@ -109,7 +128,7 @@
             </div>
             <div class="ctl-row ctl-after-sw" id="rowWidgetTrans">
               <div class="ctl-label">
-                <span>小组件透明背景</span>
+                <span>小组件透明度</span>
                 <b id="lblWidgetTransVal">10%</b>
               </div>
               <div class="rng-wrap">
@@ -143,17 +162,24 @@
 
         <section class="sheet-sec" id="secWidgets" data-acc-sec="widgets">
           <div class="sec-head">
-            <b>布局与小组件</b>
+            <b>布局与组件</b>
             <span class="sec-head-r">
               <span>列数 · 交互 · 刷新</span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </span>
           </div>
           <div class="sec-body">
+            <div class="sw-row" data-bool="independentSidebar">
+              <div>
+                <div class="sw-title"><span>侧滑独立布局</span> <i class="pro-tag">PRO</i><span class="col-pro-hint" id="independentProHint"></span></div>
+                <div class="sw-sub">在桌面和侧滑窗口中分别编辑组件和列数</div>
+              </div>
+              <div class="sw" id="swIndependentSidebar"></div>
+            </div>
             <div class="ctl-row" id="rowCols">
               <div class="ctl-label">
                 <span class="ctl-lbl-wrap">
-                  <span>组件列数</span>
+                  <span id="columnLabel">组件列数</span>
                   <i class="pro-tag" title="4 列及以上多列扩展为 Pro 专业版功能">PRO</i>
                   <span class="col-pro-hint" id="colProHint"></span>
                 </span>
@@ -162,6 +188,23 @@
               <div class="rng-wrap">
                 <input type="range" class="rng" id="rngCols" min="2" max="8" step="1" value="2" />
               </div>
+            </div>
+            <div class="ctl-row" id="rowSideCols">
+              <div class="ctl-label">
+                <span class="ctl-lbl-wrap">
+                  <span id="sideColumnLabel">侧滑列数</span>
+                  <i class="pro-tag" title="4 列及以上多列扩展为 Pro 专业版功能">PRO</i>
+                  <span class="col-pro-hint" id="sideColProHint"></span>
+                </span>
+                <b id="lblSideColsVal">2 列</b>
+              </div>
+              <div class="rng-wrap">
+                <input type="range" class="rng" id="rngSideCols" min="2" max="8" step="1" value="2" />
+              </div>
+            </div>
+            <div class="fb-row">
+              <span class="fb-title" id="layoutRestoreStatus" role="status">组件与列数</span>
+              <button type="button" class="upd-btn" id="btnRestoreLayout">恢复默认排列</button>
             </div>
             <div class="sw-row" id="rowWidgetStacking" data-pro-bool="widgetStackingEnabled">
               <div>
@@ -242,6 +285,13 @@
               </div>
               <div class="sw" id="swRightFloat"></div>
             </div>
+            <div class="sw-row" data-bool="gameModeEnabled">
+              <div>
+                <div class="sw-title">游戏免打扰</div>
+                <div class="sw-sub">全屏游戏时不自动呼出，普通全屏软件正常弹出</div>
+              </div>
+              <div class="sw" id="swGameMode"></div>
+            </div>
             <div class="sw-row" data-bool="autoHideOnMouseLeave">
               <div>
                 <div class="sw-title">移出自动收起</div>
@@ -262,19 +312,12 @@
                 <input type="range" class="rng" id="rngAutoHideDelay" min="0" max="5" step="0.2" value="0.4" />
               </div>
             </div>
-            <div class="sw-row" data-bool="gameModeEnabled">
-              <div>
-                <div class="sw-title">游戏免打扰</div>
-                <div class="sw-sub">全屏游戏时不自动呼出，普通全屏软件正常弹出</div>
-              </div>
-              <div class="sw" id="swGameMode"></div>
-            </div>
           </div>
         </section>
 
         <section class="sheet-sec" id="secNotify" data-acc-sec="notify">
           <div class="sec-head">
-            <b>通知提醒</b>
+            <b>通知</b>
             <span class="sec-head-r">
               <button type="button" class="upd-btn ntf-test-btn" id="btnTestNotify">预览通知</button>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
@@ -305,9 +348,11 @@
                 <div class="sw" id="swNotifyDetail"></div>
               </div>
               <div class="ctl-row ctl-after-sw">
-                <div class="ctl-label"><span>弹出位置</span></div>
+                <div class="ctl-label"><span>弹出位置</span><span id="notifyPositionLabel" aria-hidden="true"></span></div>
                 <div class="seg" id="segNotifyPos">
+                  <button type="button" data-pos="TopLeft">左上角</button>
                   <button type="button" data-pos="TopRight">右上角</button>
+                  <button type="button" data-pos="BottomLeft">左下角</button>
                   <button type="button" data-pos="BottomRight">右下角</button>
                 </div>
               </div>
@@ -375,25 +420,18 @@
 
         <section class="sheet-sec" id="secUpdate" data-acc-sec="update">
           <div class="sec-head">
-            <b>系统与更新</b>
+            <b>版本更新</b>
             <span class="sec-head-r">
-              <span id="updCurVer">v0.2.0</span>
+              <span id="updCurVer"></span>
               <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </span>
           </div>
           <div class="sec-body">
-            <div class="sw-row" id="rowStartup">
-              <div>
-                <div class="sw-title">开机自动启动</div>
-                <div class="sw-sub">仅在手动开启后生效（符合商店规范）</div>
-              </div>
-              <div class="sw" id="swStartup"></div>
-            </div>
             <div id="updControlsWrap">
               <div class="sw-row" data-bool="autoUpdateEnabled">
                 <div>
                   <div class="sw-title">自动更新</div>
-                  <div class="sw-sub">开启后静默下载并自动安装重启（Gitee 优先，异常自动回退 GitHub）</div>
+                  <div class="sw-sub">安装包下载完成后，自动安装并重启 MinusOne</div>
                 </div>
                 <div class="sw" id="swAutoUpdate"></div>
               </div>
@@ -419,6 +457,48 @@
                 </div>
               </div>
             </div>
+
+            <div id="storeUpdateHint" class="sw-sub is-gone">请通过 Microsoft Store 获取更新</div>
+          </div>
+        </section>
+
+        <section class="sheet-sec" id="secAbout" data-acc-sec="about">
+          <div class="sec-head">
+            <b>数据与关于</b>
+            <span class="sec-head-r">
+              <svg class="sec-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
+          </div>
+          <div class="sec-body">
+            <div class="fb-row">
+              <span class="fb-title">插件目录</span>
+              <button type="button" class="upd-btn" id="btnOpenPlugins">打开目录</button>
+            </div>
+            <div class="fb-row">
+              <span class="fb-title">运行日志</span>
+              <button type="button" class="upd-btn" id="btnOpenLog">定位日志文件</button>
+            </div>
+            <div class="fb-row">
+              <div class="fb-info">
+                <div class="fb-title">问题与建议反馈</div>
+                <div class="fb-sub" id="fbSub">自动复制环境信息与最近日志，跳转至 Gitee Issues</div>
+              </div>
+              <button type="button" class="upd-btn fb-btn" id="btnFeedback">
+                <span>提交反馈</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8"/></svg>
+              </button>
+            </div>
+            <div class="fb-row">
+              <div class="fb-title">关于作者</div>
+              <button type="button" class="upd-btn fb-btn" id="btnAuthor">gyl ↗</button>
+            </div>
+            <div class="fb-row">
+              <span class="fb-title">关于应用</span>
+              <div>
+                <button type="button" class="upd-btn" data-project="https://gitee.com/gyl_coding/minus-one">Gitee ↗</button>
+                <button type="button" class="upd-btn" data-project="https://github.com/gyl-coding/MinusOne">GitHub ↗</button>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -433,26 +513,6 @@
           </div>
           <div class="sec-body">
             <div class="lic-host" id="settingsLicHost"></div>
-          </div>
-        </section>
-
-        <section class="sheet-sec fb-sec">
-          <div class="fb-row">
-            <div class="fb-title">关于作者</div>
-            <button type="button" class="upd-btn fb-btn" id="btnAuthor">gyl ↗</button>
-          </div>
-        </section>
-
-        <section class="sheet-sec fb-sec" id="secFeedback">
-          <div class="fb-row">
-            <div class="fb-info">
-              <div class="fb-title">问题与建议反馈</div>
-              <div class="fb-sub" id="fbSub">自动复制环境与运行日志，跳转至 Gitee Issues</div>
-            </div>
-            <button type="button" class="upd-btn fb-btn" id="btnFeedback">
-              <span>提交反馈</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8"/></svg>
-            </button>
           </div>
         </section>
 

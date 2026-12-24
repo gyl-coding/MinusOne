@@ -1,3 +1,6 @@
+import { bindLayoutReset } from "./layout-reset.js";
+import { syncNotifyPosition } from "./notify-position.js";
+import { glassBackground } from "./glass.js";
 import { bindWidgetBlur, trackBlurRegions } from "./widget-blur.js";
 import { createPluginSettings } from "./plugin-settings.js";
 import {
@@ -60,7 +63,10 @@ function normalizeWidgetTypeId(typeId) {
 
 const state = {
   settings: {
-    columns: 2,
+    columns: 4,
+    independentSidebar: true,
+    sidebarColumns: 2,
+    sidebarWidgets: [],
     theme: "System",
     language: "zh-CN",
     desktopAlwaysVisible: true,
@@ -247,6 +253,7 @@ let slideAnimSeq = 0;
 let slideOutTimer = null;
 let slideInCleanupTimer = null;
 let wallpaperCache = null;
+let wallpaperGeneration = 0;
 
 function clearSlideTimers() {
   if (slideOutTimer) { clearTimeout(slideOutTimer); slideOutTimer = null; }
@@ -330,6 +337,7 @@ function handleHostMessage(msg) {
       state.settings = Object.assign(state.settings, msg.settings || {});
       state.effectiveTheme = msg.effectiveTheme || "dark";
       state.license = msg.license || state.license;
+      usingSidebar = !msg.desktopResting && hasIndependentLayout();
       if (typeof msg.maxScreenColumns === "number" && msg.maxScreenColumns >= MIN_COLS) {
         state.maxScreenColumns = msg.maxScreenColumns;
       }
@@ -337,8 +345,8 @@ function handleHostMessage(msg) {
       state.plugins = msg.plugins || [];
       state.pluginConfigs = Object.assign({}, msg.pluginConfigs || {});
       state.widgetConfigs = Object.assign({}, msg.widgetConfigs || {});
-      if (Array.isArray(state.settings.widgets)) {
-        state.settings.widgets.forEach(w => {
+      if (Array.isArray(state.settings[widgetKey()])) {
+        state.settings[widgetKey()].forEach(w => {
           if (w && w.typeId) w.typeId = normalizeWidgetTypeId(w.typeId);
         });
       }
@@ -401,6 +409,7 @@ function handleHostMessage(msg) {
 
     case "desktopResting":
       document.body.dataset.desktopResting = msg.resting ? "1" : "0";
+      syncActiveLayout();
       syncPanelLyrics();
       break;
 
@@ -420,6 +429,7 @@ function handleHostMessage(msg) {
         document.body.dataset.overApp = msg.overApp ? "1" : "0";
       }
       document.body.dataset.desktopResting = "0";
+      syncActiveLayout();
       syncPanelLyrics();
       document.body.classList.remove("paused");
       panel.classList.remove("slide-anim");
@@ -486,15 +496,24 @@ function handleHostMessage(msg) {
       ++slideAnimSeq;
       clearSlideTimers();
       state.visible = true;
+      // 在同一轮布局中撤掉侧滑位移、恢复桌面列数与材质，再读取卡片坐标。
+      document.body.classList.add("elevating-prep");
       document.body.classList.remove("paused");
       document.body.dataset.desktopResting = "1";
-      syncPanelLyrics();
+      document.body.dataset.overApp = "0";
       panel.classList.remove("slide-anim", "slide-hidden");
+      syncActiveLayout();
+      syncPanelLyrics();
+      panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
       syncObservedWidgets();
+      void panel.offsetWidth;
+      widgetBlurRegions.flush();
+      document.body.classList.remove("elevating-prep");
       break;
 
     case "slideIn":
       document.body.dataset.desktopResting = "0";
+      syncActiveLayout();
       syncPanelLyrics();
       runSlideIn();
       break;
@@ -567,14 +586,22 @@ function handleHostMessage(msg) {
       }
       break;
 
+    case "layoutRestoreFailed":
+      layoutResetResult(false);
+      break;
     case "settingsPatched":
+      if (msg.layoutRestored) layoutResetResult(true);
       if (msg.settings) {
         const prevStacking = !!state.settings.widgetStackingEnabled;
-        // 组件列表由本地编辑器维护，保留已挂载组件及其事件闭包持有的对象。
-      state.settings = Object.assign({}, state.settings, msg.settings, { widgets: state.settings.widgets });
+        // 只有显式恢复时才替换组件实例，普通设置变更保留编辑器对象。
+        const { widgets, sidebarWidgets } = state.settings;
+        state.settings = msg.layoutRestored
+          ? { ...state.settings, ...msg.settings }
+          : { ...state.settings, ...msg.settings, widgets, sidebarWidgets };
+        syncActiveLayout(!!msg.layoutRestored);
         if (prevStacking && !state.settings.widgetStackingEnabled) {
           expandedStackId = null;
-          state.settings.widgets.forEach(w => {
+          state.settings[widgetKey()].forEach(w => {
             delete w.stackId;
             w.stackOrder = 0;
             w.stackActive = false;
@@ -843,14 +870,6 @@ function computeNeededDockAvoidShiftPx() {
   let maxUnshiftedBottom = -Infinity;
   for (const r of visRects) {
     if (r.uBottom > maxUnshiftedBottom) maxUnshiftedBottom = r.uBottom;
-  }
-  if (!state.editing && isNotificationBottomMode() && ntfMeasuredH > 0) {
-    const gwRect = gridWrap.getBoundingClientRect();
-    const ntfTop = gwRect.top + lastContentH + GAP;
-    const ntfBottom = ntfTop + ntfMeasuredH;
-    if (ntfBottom > pbRect.top + 8 && ntfTop < pbRect.bottom - 8 && ntfBottom > maxUnshiftedBottom) {
-      maxUnshiftedBottom = ntfBottom;
-    }
   }
   if (!Number.isFinite(maxUnshiftedBottom)) return 0;
   const safeBottom = pbRect.bottom - 56;
@@ -1425,10 +1444,6 @@ function resolveNotificationCategoryLabel(normCat, rawCat, customLabel) {
   return NTF_CATEGORY_LABELS.default;
 }
 
-function isNotificationBottomMode() {
-  return String(state.settings.notificationPosition || "TopRight").toLowerCase() === "bottomright";
-}
-
 function getAllowedNotificationDurationSec(rawSec) {
   const isPro = !!state.license?.isPro;
   const maxSec = isPro ? 31 : 5;
@@ -1452,17 +1467,12 @@ function measureActiveNotificationsHeight() {
 }
 
 function getNotificationTopOffset() {
-  if (state.editing || isNotificationBottomMode()) return 0;
+  if (state.editing) return 0;
   return ntfMeasuredH > 0 ? ntfMeasuredH + GAP : 0;
 }
 
 function getEffectiveContentBottomH() {
-  const topOff = getNotificationTopOffset();
-  const widgetsBottom = topOff + lastContentH;
-  if (!state.editing && isNotificationBottomMode() && ntfMeasuredH > 0) {
-    return widgetsBottom + GAP + ntfMeasuredH;
-  }
-  return widgetsBottom;
+  return getNotificationTopOffset() + lastContentH;
 }
 
 function getGroupOffsetInHost(grp) {
@@ -1600,13 +1610,12 @@ function ensureNotificationGroupsViewport() {
     ntfGroupsViewportEl.addEventListener("scroll", () => {
       updateNotificationScrollThumb();
       if ((state.settings.widgetTransparency || 0) > 0 && ntfHost) {
-        const baseTop = isNotificationBottomMode() ? lastContentH + GAP : 0;
         for (const g of ntfGroups) {
           if (!g.el) continue;
           const gOff = getGroupOffsetInHost(g);
           g.el.querySelectorAll(".ntf-card").forEach(card => {
             card.style.setProperty("--wx", `${PAD}px`);
-            card.style.setProperty("--wy", `${PAD_TOP + baseTop + gOff + (card.offsetTop || 0)}px`);
+            card.style.setProperty("--wy", `${PAD_TOP + gOff + (card.offsetTop || 0)}px`);
           });
         }
       }
@@ -1728,18 +1737,13 @@ function refreshNotificationLayout(forcedNtfHeight = null) {
     ? Math.max(0, Math.ceil(forcedNtfHeight))
     : measureActiveNotificationsHeight();
   if (ntfHost) {
-    if (isNotificationBottomMode()) {
-      ntfHost.style.top = `${lastContentH + GAP}px`;
-    } else {
-      ntfHost.style.top = "0px";
-    }
-    const baseTop = isNotificationBottomMode() ? lastContentH + GAP : 0;
+    ntfHost.style.top = "0px";
     for (const g of ntfGroups) {
       if (!g.el) continue;
       const gOff = getGroupOffsetInHost(g);
       g.el.querySelectorAll(".ntf-card").forEach(card => {
         card.style.setProperty("--wx", `${PAD}px`);
-        card.style.setProperty("--wy", `${PAD_TOP + baseTop + gOff + (card.offsetTop || 0)}px`);
+        card.style.setProperty("--wy", `${PAD_TOP + gOff + (card.offsetTop || 0)}px`);
       });
     }
   }
@@ -2265,15 +2269,8 @@ function enqueueInWindowNotification(msg) {
   refreshNotificationLayout();
   ensureNotificationTicker();
 
-  if (!silent && panelBody) {
-    if (isNotificationBottomMode()) {
-      const targetBottom = Math.max(0, panelBody.scrollHeight - panelBody.clientHeight);
-      if (targetBottom > 0 && !state.settingsOpen) {
-        animateSnapTo(targetBottom);
-      }
-    } else if (panelBody.scrollTop > 4 && !state.settingsOpen) {
-      animateSnapTo(0);
-    }
+  if (!silent && panelBody && panelBody.scrollTop > 4 && !state.settingsOpen) {
+    animateSnapTo(0);
   }
 }
 
@@ -2333,7 +2330,7 @@ function resolveWheelStackId(e) {
   }
   const widgetEl = target?.closest?.(".widget");
   if (widgetEl?.dataset?.id) {
-    const inst = state.settings.widgets.find(w => w.id === widgetEl.dataset.id);
+    const inst = state.settings[widgetKey()].find(w => w.id === widgetEl.dataset.id);
     if (inst?.stackId && expandedStackId !== inst.stackId && getStackMembers(inst.stackId).length >= 2) {
       return inst.stackId;
     }
@@ -2472,7 +2469,7 @@ function normalizeWidgetStacks(widgets) {
 
 function getStackMembers(stackId) {
   if (!stackId || !isWidgetStackingEnabled()) return [];
-  return state.settings.widgets
+  return state.settings[widgetKey()]
     .filter(w => w.stackId === stackId)
     .sort((a, b) => (a.stackOrder ?? 0) - (b.stackOrder ?? 0));
 }
@@ -2546,7 +2543,7 @@ function unstackWidgetMember(inst) {
   delete inst.stackId;
   inst.stackOrder = 0;
   inst.stackActive = false;
-  const remaining = state.settings.widgets.filter(w => w.stackId === sid);
+  const remaining = state.settings[widgetKey()].filter(w => w.stackId === sid);
   if (remaining.length < 2) {
     remaining.forEach(w => {
       delete w.stackId;
@@ -2555,7 +2552,7 @@ function unstackWidgetMember(inst) {
     });
     if (expandedStackId === sid) expandedStackId = null;
   }
-  const ordered = [...state.settings.widgets].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const ordered = [...state.settings[widgetKey()]].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   ordered.forEach((w, i) => { w.order = i; });
   layout();
   persistWidgets();
@@ -2564,7 +2561,7 @@ function unstackWidgetMember(inst) {
 function applyWidgetOrStackSize(inst, nextSize, persistNow = true) {
   if (!inst || !SIZE_SPANS[nextSize] || inst.size === nextSize) return false;
   const targets = (inst.stackId && isWidgetStackingEnabled())
-    ? state.settings.widgets.filter(w => w.stackId === inst.stackId)
+    ? state.settings[widgetKey()].filter(w => w.stackId === inst.stackId)
     : [inst];
   for (const w of targets) {
     w.size = nextSize;
@@ -2806,8 +2803,8 @@ function ensureStackZoneEl(stackId) {
 }
 
 function layout(skipInstanceId = null, forcedNtfHeight = null) {
-  const cols = state.settings.columns;
-  const { placements, contentH, maxHalfRow } = computeLayout(state.settings.widgets, cols);
+  const cols = state.settings[columnKey()];
+  const { placements, contentH, maxHalfRow } = computeLayout(state.settings[widgetKey()], cols);
   lastPlacements = placements;
   lastContentH = contentH;
 
@@ -2819,11 +2816,7 @@ function layout(skipInstanceId = null, forcedNtfHeight = null) {
     ntfMeasuredH = typeof forcedNtfHeight === "number"
       ? Math.max(0, Math.ceil(forcedNtfHeight))
       : measureActiveNotificationsHeight();
-    if (isNotificationBottomMode()) {
-      ntfHost.style.top = `${contentH + GAP}px`;
-    } else {
-      ntfHost.style.top = "0px";
-    }
+    ntfHost.style.top = "0px";
   } else {
     ntfMeasuredH = 0;
   }
@@ -3316,7 +3309,7 @@ window.addEventListener("pointermove", e => {
   }
 
   if (nearest && nearest.inst.id !== dragState.inst.id && (!dragState.stackId || nearest.stackId !== dragState.stackId)) {
-    const ordered = [...state.settings.widgets].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const ordered = [...state.settings[widgetKey()]].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     const draggedIds = new Set(dragState.stackId ? getStackMembers(dragState.stackId).map(m => m.id) : [dragState.inst.id]);
     const draggedItems = ordered.filter(w => draggedIds.has(w.id));
     const remaining = ordered.filter(w => !draggedIds.has(w.id));
@@ -3372,7 +3365,7 @@ window.addEventListener("pointerup", () => {
    ============================================================ */
 function pruneUnusedPluginModules() {
   for (const pid of [...loadedPluginModules.keys()]) {
-    if (!state.settings.widgets.some(w => w.typeId === pid)) {
+    if (!state.settings[widgetKey()].some(w => w.typeId === pid)) {
       loadedPluginModules.delete(pid);
     }
   }
@@ -3535,7 +3528,7 @@ function visibleInterval(ctrl, fn, period) {
   return () => { clearTimeout(timer); ctrl.timers.delete(task); };
 }
 
-async function mountPluginWidget(inst, pluginDesc) {
+async function mountPluginWidget(inst, pluginDesc, batch = false) {
   const el = document.createElement("article");
   el.className = "widget";
   shadowViewport.observe(el);
@@ -3554,7 +3547,7 @@ async function mountPluginWidget(inst, pluginDesc) {
   const ctrl = { el, instance: inst, typeId: inst.typeId, timers: new Set(), inView: false };
   mounted.set(inst.id, ctrl);
   gridWrap.appendChild(el);
-  layout();
+  if (!batch) layout();
 
   try {
     let mod = loadedPluginModules.get(pluginDesc.id);
@@ -3660,6 +3653,15 @@ async function mountPluginWidget(inst, pluginDesc) {
       capture: (action, extra) => postHost(Object.assign({ type: "captureAction", action, instanceId: inst.id }, extra || {}))
     };
 
+    if (pluginDesc.id === "plugin.toolbox") {
+      // 仅允许加载已注册的内置工具，子工具使用工具箱独立的配置和缓存。
+      hostCtx.loadTool = async name => {
+        if (!["calculator", "capture", "colorpicker", "clipboard", "finance"].includes(name)) return;
+        const child = state.plugins.find(p => p.id === "plugin." + name);
+        if (!child || (child.isProOnly && !state.license?.isPro)) return;
+        return import(child.entryUrl);
+      };
+    }
     const handle = mod.mount(el, hostCtx);
     if (!el.querySelector(":scope > .w-tools")) {
       el.appendChild(buildEditTools(inst));
@@ -3697,12 +3699,36 @@ async function mountPluginWidget(inst, pluginDesc) {
         ctrl.unmount = () => { stop(); handle.unmount?.(); };
       }
     }
-    renderLibrary();
+    if (!batch) renderLibrary();
   } catch (err) {
     reportClientError(`plugin:${pluginDesc.id}`, err?.message || String(err), err?.stack);
     el.innerHTML = `<div class="w-title">${escapeNtfHtml(pluginDesc.name)}</div><div style="margin-top:8px;font-size:11px;color:var(--text-3)">插件加载失败</div>`;
     el.appendChild(buildEditTools(inst));
   }
+}
+
+let usingSidebar = false;
+const widgetKey = () => usingSidebar ? "sidebarWidgets" : "widgets";
+const columnKey = () => usingSidebar ? "sidebarColumns" : "columns";
+const layoutScroll = { widgets: 0, sidebarWidgets: 0 };
+function hasIndependentLayout() {
+  return !!state.license?.isPro && !!state.settings.independentSidebar;
+}
+function syncActiveLayout(reset = false) {
+  const next = hasIndependentLayout() && document.body.dataset.desktopResting === "0";
+  if (reset) {
+    cancelSnapAnimation();
+    layoutScroll.widgets = layoutScroll.sidebarWidgets = 0;
+    panelBody.scrollTop = 0;
+  } else {
+    if (next === usingSidebar) return;
+    layoutScroll[widgetKey()] = panelBody.scrollTop;
+  }
+  expandedStackId = null;
+  usingSidebar = next;
+  syncResizeTip(state.settings[columnKey()], false);
+  rebuildAllWidgets();
+  panelBody.scrollTop = layoutScroll[widgetKey()];
 }
 
 async function rebuildAllWidgets() {
@@ -3714,15 +3740,16 @@ async function rebuildAllWidgets() {
   mounted.clear();
 
   const pluginMap = new Map(state.plugins.map(p => [p.id, p]));
-  const ordered = [...state.settings.widgets].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const ordered = [...state.settings[widgetKey()]].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 
-  for (const inst of ordered) {
+  // 同步放置卡片，异步加载由 mountPluginWidget 校验实例，避免快速切换串入旧布局。
+  const jobs = ordered.map(inst => {
     inst.typeId = normalizeWidgetTypeId(inst.typeId);
-    if (pluginMap.has(inst.typeId)) {
-      await mountPluginWidget(inst, pluginMap.get(inst.typeId));
-    }
-  }
-
+    const desc = pluginMap.get(inst.typeId);
+    if (desc) return mountPluginWidget(inst, desc, true);
+  });
+  layout();
+  await Promise.all(jobs);
   layout();
   renderLibrary();
 }
@@ -3732,10 +3759,10 @@ function addWidgetFromCatalog(def, chosenSize) {
     id: "w-" + Math.random().toString(36).slice(2, 9),
     typeId: def.typeId,
     size: chosenSize || def.defaultSize || "Small",
-    order: state.settings.widgets.length,
+    order: state.settings[widgetKey()].length,
     config: {}
   };
-  state.settings.widgets.push(inst);
+  state.settings[widgetKey()].push(inst);
 
   const pluginDesc = state.plugins.find(p => p.id === def.typeId);
   if (pluginDesc) {
@@ -3753,8 +3780,8 @@ function removeWidgetInstance(id) {
     ctrl.el.remove();
     mounted.delete(id);
   }
-  state.settings.widgets = state.settings.widgets.filter(w => w.id !== id);
-  state.settings.widgets.forEach((w, idx) => { w.order = idx; });
+  state.settings[widgetKey()] = state.settings[widgetKey()].filter(w => w.id !== id);
+  state.settings[widgetKey()].forEach((w, idx) => { w.order = idx; });
 
   pruneUnusedPluginModules();
 
@@ -3764,7 +3791,7 @@ function removeWidgetInstance(id) {
 }
 
 function persistWidgets() {
-  postHost({ type: "saveWidgets", widgets: state.settings.widgets });
+  postHost({ type: "saveWidgets", sidebar: usingSidebar, widgets: state.settings[widgetKey()] });
 }
 
 /* ============================================================
@@ -3818,7 +3845,7 @@ function getLibraryPreviewNativeDims(size) {
 }
 
 function computeLibraryPreviewScale() {
-  const cols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings.columns) || 2));
+  const cols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings[columnKey()]) || 2));
   const fallbackGridW = cols * UNIT + (cols - 1) * GAP;
   const gridW = gridWrap?.clientWidth || fallbackGridW;
   const availW = Math.max(240, gridW - 26);
@@ -4144,7 +4171,7 @@ function renderLibrary() {
   wlibGrid.innerHTML = "";
   if (!state.editing) return;
 
-  const activeTypeIds = new Set(state.settings.widgets.map(w => normalizeWidgetTypeId(w.typeId)));
+  const activeTypeIds = new Set(state.settings[widgetKey()].map(w => normalizeWidgetTypeId(w.typeId)));
   const isPro = !!state.license?.isPro;
   const pluginMap = new Map(state.plugins.map(p => [p.id, p]));
 
@@ -4394,12 +4421,14 @@ function bakeBlurredWallpaperTextures(img, screenW) {
 
     const rDark = Math.max(4, +(26 / dispRatio).toFixed(2));
     const rLight = Math.max(4, +(28 / dispRatio).toFixed(2));
+    // 桌面合成使用无偏色的模糊壁纸，透明度和主题色由卡片统一控制。
+    const neutralDataUrl = renderVariant(`blur(${rLight}px)`);
     const darkDataUrl = renderVariant(`blur(${rDark}px) saturate(1.75) brightness(0.92)`);
     const lightDataUrl = renderVariant(`blur(${rLight}px) saturate(1.35) brightness(1.36)`);
     srcCanvas.width = 0;
     srcCanvas.height = 0;
     if (!darkDataUrl || !lightDataUrl) return null;
-    return { darkDataUrl, lightDataUrl };
+    return { darkDataUrl, lightDataUrl, neutralDataUrl };
   } catch {
     return null;
   }
@@ -4432,6 +4461,13 @@ function applyWallpaperVars(w, iw, ih, baked) {
   }
 
   const s = document.documentElement.style;
+  if (baked?.neutralDataUrl) {
+    s.setProperty("--desktop-wall", `url("${baked.neutralDataUrl}")`);
+    document.body.dataset.desktopTexture = "1";
+  } else {
+    delete document.body.dataset.desktopTexture;
+    s.removeProperty("--desktop-wall");
+  }
   if (baked && baked.darkDataUrl && baked.lightDataUrl) {
     s.removeProperty("--wallpaper");
     s.setProperty("--wallpaper-blur-dark", `url("${baked.darkDataUrl}")`);
@@ -4452,9 +4488,12 @@ function applyWallpaperVars(w, iw, ih, baked) {
 }
 
 function applyWallpaper(w) {
+  const generation = ++wallpaperGeneration;
   const body = document.body;
   if (!w || !w.url) {
     wallpaperCache = null;
+    delete body.dataset.desktopTexture;
+    document.documentElement.style.removeProperty("--desktop-wall");
     body.dataset.wallpaper = "0";
     return Promise.resolve();
   }
@@ -4470,11 +4509,17 @@ function applyWallpaper(w) {
     const done = (ok, img) => {
       if (settled) return;
       settled = true;
+      // 在两种窗口间快速切换时，晚返回的旧壁纸不能覆盖新布局的偏移。
+      if (generation !== wallpaperGeneration) {
+        resolve();
+        return;
+      }
       if (ok) {
         const baked = bakeBlurredWallpaperTextures(img, w.screenW);
         wallpaperCache = { url: w.url, w: img.naturalWidth, h: img.naturalHeight, baked };
         applyWallpaperVars(w, img.naturalWidth, img.naturalHeight, baked);
       } else {
+        delete body.dataset.desktopTexture;
         body.dataset.wallpaper = "0";
       }
       if (img) {
@@ -4720,8 +4765,8 @@ sheetBodyEl?.addEventListener("click", e => {
   applyAccordionActiveIndex(idx, true);
 });
 
-function showColProPrompt(targetCols) {
-  showProInlinePrompt("colProHint", `${targetCols} 列需开通 Pro 专业版`);
+function showColProPrompt(targetCols, sidebar) {
+  showProInlinePrompt(sidebar ? "sideColProHint" : "colProHint", `${targetCols} 列需开通 Pro 专业版`);
 }
 
 function syncBottomBarControls() {
@@ -4764,6 +4809,7 @@ function syncResizeModeControls() {
 function syncWidgetStackingControls() {
   const isPro = !!state.license?.isPro;
   const on = isWidgetStackingEnabled();
+  document.querySelector("[data-bool=independentSidebar]")?.classList.toggle("is-locked-setting", !isPro);
   document.getElementById("rowWidgetStacking")?.classList.toggle("is-locked-setting", !isPro);
   document.getElementById("swWidgetStacking")?.classList.toggle("on", on);
 }
@@ -4867,6 +4913,7 @@ function applyWidgetTransparency(rawPct) {
   if (pct <= 0) {
     body.dataset.widgetTransparent = "0";
     body.style.removeProperty("--glass-bg");
+    body.style.removeProperty("--glass-strength");
     body.style.removeProperty("--glass-sheen");
     body.style.removeProperty("--wall-blur-op");
     return;
@@ -4875,16 +4922,15 @@ function applyWidgetTransparency(rawPct) {
   body.dataset.widgetTransparent = "1";
   if (panelBody) panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
   const t = pct / 100;
-  const bgAlpha = +(1 - t).toFixed(3);
   const isLight = state.effectiveTheme === "light";
-  const glassBg = isLight
-    ? `rgba(255, 255, 255, ${bgAlpha})`
-    : `rgba(30, 31, 37, ${bgAlpha})`;
-  const sheenScale = Math.sin(t * Math.PI) * 0.88 + t * 0.12;
+  body.style.setProperty("--glass-strength", String(t));
+  const glassBg = glassBackground(t, isLight);
+  const sheenScale = t * (isLight ? 0.48 : 0.24);
   const glassSheen = isLight
     ? `linear-gradient(135deg, rgba(255,255,255,${+(0.58 * sheenScale).toFixed(3)}) 0%, rgba(255,255,255,${+(0.20 * sheenScale).toFixed(3)}) 30%, rgba(255,255,255,${+(0.08 * sheenScale).toFixed(3)}) 55%, rgba(255,255,255,${+(0.28 * sheenScale).toFixed(3)}) 100%)`
     : `linear-gradient(135deg, rgba(255,255,255,${+(0.20 * sheenScale).toFixed(3)}) 0%, rgba(255,255,255,${+(0.05 * sheenScale).toFixed(3)}) 24%, rgba(255,255,255,0) 46%, rgba(255,255,255,0) 62%, rgba(255,255,255,${+(0.07 * sheenScale).toFixed(3)}) 86%, rgba(255,255,255,${+(0.14 * sheenScale).toFixed(3)}) 100%)`;
-  const blurOp = +(Math.sin(t * Math.PI) * (isLight ? 0.22 : 0.46)).toFixed(3);
+  // 预模糊壁纸绘在卡片底色上方，限制叠加强度，避免底色被再次冲淡。
+  const blurOp = +(t * (isLight ? 0.08 : 0.04)).toFixed(3);
 
   body.style.setProperty("--glass-bg", glassBg);
   body.style.setProperty("--glass-sheen", glassSheen);
@@ -4892,11 +4938,20 @@ function applyWidgetTransparency(rawPct) {
 }
 
 function syncColumnSlider() {
-  const rngCols = document.getElementById("rngCols");
-  const lblVal = document.getElementById("lblColsVal");
+  const independent = hasIndependentLayout();
+  document.getElementById("swIndependentSidebar").classList.toggle("on", independent);
+  document.getElementById("columnLabel").textContent = independent ? "桌面列数" : "组件列数";
+  document.getElementById("rowSideCols").style.display = independent ? "" : "none";
+  syncColumnControl(false);
+  syncColumnControl(true);
+}
+
+function syncColumnControl(sidebar) {
+  const rngCols = document.getElementById(sidebar ? "rngSideCols" : "rngCols");
+  const lblVal = document.getElementById(sidebar ? "lblSideColsVal" : "lblColsVal");
   const isPro = !!state.license?.isPro;
   const maxScreen = Math.max(4, getScreenMaxCols());
-  const curCols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings.columns) || 2));
+  const curCols = Math.max(MIN_COLS, Math.min(getMaxAllowedCols(), Number(state.settings[sidebar ? "sidebarColumns" : "columns"]) || 2));
 
   if (lblVal) lblVal.textContent = `${curCols} 列`;
 
@@ -4920,6 +4975,7 @@ function formatBytesMB(bytes) {
 
 function syncUpdateControls() {
   const u = state.update || {};
+  document.getElementById("storeUpdateHint").classList.toggle("is-gone", u.isSupported !== false);
   const wrap = document.getElementById("updControlsWrap");
   if (wrap) {
     wrap.classList.toggle("is-gone", u.isSupported === false);
@@ -4994,12 +5050,18 @@ function syncUpdateControls() {
   }
 }
 
+document.getElementById("btnOpenPlugins").addEventListener("click", () => postHost({ type: "openPluginsFolder" }));
+document.getElementById("btnOpenLog").addEventListener("click", () => postHost({ type: "openLogFile" }));
+document.querySelectorAll("#secAbout [data-project]").forEach(button => {
+  button.addEventListener("click", () => postHost({ type: "launch", target: button.dataset.project }));
+});
 document.getElementById("btnAuthor").addEventListener("click", () => {
   postHost({ type: "launch", target: "https://gyl-coding.github.io/gyl_coding/" });
 });
 const pluginSettings = createPluginSettings(postHost, state);
 
-const syncWidgetBlur = bindWidgetBlur(state, postHost, trackBlurRegions(panel, panelBody, gridWrap, postHost));
+const widgetBlurRegions = trackBlurRegions(panel, panelBody, gridWrap, postHost);
+const syncWidgetBlur = bindWidgetBlur(state, postHost, widgetBlurRegions.setLevel);
 function syncAppearanceAndControls() {
   syncWidgetBlur();
   const prevLang = getLanguage();
@@ -5037,12 +5099,12 @@ function syncAppearanceAndControls() {
   // 未激活入口只在免费版出现；CSS 依赖 body[data-license] 控制显隐
   document.body.dataset.license = isPro ? "pro" : "free";
   const maxCols = getMaxAllowedCols();
-  if (state.settings.columns > maxCols) {
-    state.settings.columns = maxCols;
-    postHost({ type: "setColumns", cols: maxCols });
+  if (state.settings[columnKey()] > maxCols) {
+    state.settings[columnKey()] = maxCols;
+    postHost({ type: "setColumns", sidebar: usingSidebar, cols: maxCols });
     layout();
   }
-  syncResizeTip(state.settings.columns, false);
+  syncResizeTip(state.settings[columnKey()], false);
 
   syncColumnSlider();
   syncSettingsOpenModeControls();
@@ -5055,7 +5117,7 @@ function syncAppearanceAndControls() {
   syncMetricsRefreshControls();
   layout();
   if (isPro) {
-    ["colProHint", "bottomBarProHint", "stackingProHint", "hideDelayProHint", "metricsProHint", "ntfDurProHint", "ntfStackProHint", "ntfExpandProHint"].forEach(id =>
+    ["independentProHint", "colProHint", "sideColProHint", "bottomBarProHint", "stackingProHint", "hideDelayProHint", "metricsProHint", "ntfDurProHint", "ntfStackProHint", "ntfExpandProHint"].forEach(id =>
       document.getElementById(id)?.classList.remove("show"));
   }
   if (state.editing) {
@@ -5139,9 +5201,9 @@ function syncResizeTip(cols, hitFreeCap = false, dragging = false) {
 let colDrag = null;
 resizeGrip.addEventListener("pointerdown", e => {
   if (!state.editing) return;
-  colDrag = { startScreenX: e.screenX, startCols: state.settings.columns };
+  colDrag = { startScreenX: e.screenX, startCols: state.settings[columnKey()] };
   panel.classList.add("col-resizing");
-  syncResizeTip(state.settings.columns, false, true);
+  syncResizeTip(state.settings[columnKey()], false, true);
   try { resizeGrip.setPointerCapture(e.pointerId); } catch {}
   e.preventDefault();
 });
@@ -5155,10 +5217,10 @@ window.addEventListener("pointermove", e => {
   const snapped = Math.max(MIN_COLS, Math.min(maxCols, rawCols));
   const hitFreeCap = !state.license?.isPro && rawCols > FREE_MAX_COLS;
   syncResizeTip(snapped, hitFreeCap, true);
-  if (snapped !== state.settings.columns) {
-    state.settings.columns = snapped;
+  if (snapped !== state.settings[columnKey()]) {
+    state.settings[columnKey()] = snapped;
     syncColumnSlider();
-    postHost({ type: "setColumns", cols: snapped });
+    postHost({ type: "setColumns", sidebar: usingSidebar, cols: snapped });
     layout();
     updateLibraryPreviewScales();
   }
@@ -5168,7 +5230,7 @@ window.addEventListener("pointerup", () => {
   if (!colDrag) return;
   colDrag = null;
   panel.classList.remove("col-resizing");
-  syncResizeTip(state.settings.columns, false, false);
+  syncResizeTip(state.settings[columnKey()], false, false);
 });
 
 function syncSettingsOpenModeControls() {
@@ -5233,18 +5295,18 @@ document.getElementById("segSecMode")?.addEventListener("click", e => {
   syncSettingsSectionModeControls(true);
 });
 
-function previewColumnSlider(cols) {
+function previewColumnSlider(cols, sidebar) {
   if (!Number.isFinite(cols) || cols < MIN_COLS) return;
   const maxScreen = Math.max(4, getScreenMaxCols());
   const clamped = Math.max(MIN_COLS, Math.min(maxScreen, Math.round(cols)));
   if (!state.license?.isPro && clamped > FREE_MAX_COLS) {
     syncColumnSlider();
-    showColProPrompt(clamped);
+    showColProPrompt(clamped, sidebar);
     return;
   }
-  document.getElementById("colProHint")?.classList.remove("show");
-  const rngCols = document.getElementById("rngCols");
-  const lblVal = document.getElementById("lblColsVal");
+  document.getElementById(sidebar ? "sideColProHint" : "colProHint")?.classList.remove("show");
+  const rngCols = document.getElementById(sidebar ? "rngSideCols" : "rngCols");
+  const lblVal = document.getElementById(sidebar ? "lblSideColsVal" : "lblColsVal");
   if (lblVal) lblVal.textContent = `${clamped} 列`;
   if (rngCols) {
     const span = Math.max(1, maxScreen - MIN_COLS);
@@ -5253,29 +5315,27 @@ function previewColumnSlider(cols) {
   }
 }
 
-function trySelectColumns(cols) {
+function trySelectColumns(cols, sidebar) {
   if (!Number.isFinite(cols) || cols < MIN_COLS) return;
   if (!state.license?.isPro && cols > FREE_MAX_COLS) {
     syncColumnSlider();
-    showColProPrompt(cols);
+    showColProPrompt(cols, sidebar);
     return;
   }
-  document.getElementById("colProHint")?.classList.remove("show");
-  if (state.settings.columns !== cols) {
-    state.settings.columns = cols;
-    postHost({ type: "setColumns", cols });
+  document.getElementById(sidebar ? "sideColProHint" : "colProHint")?.classList.remove("show");
+  if (state.settings[sidebar ? "sidebarColumns" : "columns"] !== cols) {
+    state.settings[sidebar ? "sidebarColumns" : "columns"] = cols;
+    postHost({ type: "setColumns", sidebar, cols });
     layout();
   }
   syncColumnSlider();
 }
 
-document.getElementById("rngCols")?.addEventListener("input", e => {
-  previewColumnSlider(Number(e.currentTarget.value));
-});
-
-document.getElementById("rngCols")?.addEventListener("change", e => {
-  trySelectColumns(Number(e.currentTarget.value));
-});
+for (const sidebar of [false, true]) {
+  const input = document.getElementById(sidebar ? "rngSideCols" : "rngCols");
+  input.addEventListener("input", () => previewColumnSlider(Number(input.value), sidebar));
+  input.addEventListener("change", () => trySelectColumns(Number(input.value), sidebar));
+}
 
 document.getElementById("segBottomBar")?.addEventListener("click", e => {
   const btn = e.target.closest("button[data-bar-mode]");
@@ -5325,7 +5385,7 @@ document.getElementById("rowWidgetStacking")?.addEventListener("click", () => {
   state.settings.widgetStackingEnabled = next;
   if (!next) {
     expandedStackId = null;
-    state.settings.widgets.forEach(w => {
+    state.settings[widgetKey()].forEach(w => {
       delete w.stackId;
       w.stackOrder = 0;
       w.stackActive = false;
@@ -5485,7 +5545,12 @@ document.querySelectorAll(".sw-row[data-bool]").forEach(row => {
       return;
     }
     const key = row.dataset.bool;
+    if (key === "independentSidebar" && !state.license?.isPro) {
+      showProInlinePrompt("independentProHint", t("侧滑独立布局需开通 Pro 专业版"));
+      return;
+    }
     state.settings[key] = !state.settings[key];
+    if (key === "independentSidebar") syncActiveLayout();
     postHost({ type: "setBool", key, value: state.settings[key] });
     syncAppearanceAndControls();
   });
@@ -5503,11 +5568,7 @@ function syncNotificationControls() {
   document.getElementById("ntfOpts")?.classList.toggle("is-disabled", !enabled);
   syncTakeoverSysNtfSub();
 
-  const pos = String(state.settings.notificationPosition || "TopRight").toLowerCase() === "bottomright"
-    ? "BottomRight"
-    : "TopRight";
-  document.querySelectorAll("#segNotifyPos button").forEach(b =>
-    b.classList.toggle("on", b.dataset.pos === pos));
+  syncNotifyPosition(state.settings.notificationPosition);
 
   const dur = getAllowedNotificationDurationSec(state.settings.notificationDurationSeconds ?? 5);
   if (!isPro && Number(state.settings.notificationDurationSeconds) > 5) {
@@ -5568,7 +5629,6 @@ document.getElementById("segNotifyPos")?.addEventListener("click", e => {
   state.settings.notificationPosition = btn.dataset.pos;
   postHost({ type: "setNotificationPosition", position: btn.dataset.pos });
   syncNotificationControls();
-  refreshNotificationLayout();
 });
 
 let ntfDurTimer = null;
@@ -5669,6 +5729,8 @@ const TEST_NTF_SAMPLES = [
   { cat: "shortcuts", catLabel: "快捷开关", title: "清理内存", body: "释放 585 MB 内存，系统运行更加流畅" },
   { cat: "focus", catLabel: "专注计时", title: "短休息", body: "休息时间结束，准备进入第 2/4 轮专注（25 分钟）" }
 ];
+const layoutResetResult = bindLayoutReset(postHost);
+
 document.getElementById("btnTestNotify")?.addEventListener("click", e => {
   e.stopPropagation();
   const sample = TEST_NTF_SAMPLES[testNtfPreviewIdx % TEST_NTF_SAMPLES.length];

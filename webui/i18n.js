@@ -403,6 +403,12 @@ const PHRASES = {
 
   // === Settings Navigation & Headings ===
   "设置": ["設定", "Settings", "設定", "설정", "Einstellungen", "Paramètres", "Ajustes", "Настройки"],
+  "免费版支持 2 ~ 3 列，专业版可按屏幕宽度扩展": ["免費版支援 2 ~ 3 欄，專業版可依螢幕寬度擴展","Free supports 2–3 columns. Pro adapts to screen width.","無料版は2～3列、Proは画面幅まで拡張可能","무료 2~3열, Pro는 화면 너비까지 확장","Kostenlos 2–3 Spalten, Pro bis zur Bildschirmbreite","2 à 3 colonnes gratuites, Pro selon la largeur","Gratis 2–3 columnas, Pro según la pantalla","Бесплатно 2–3 столбца, Pro по ширине экрана"],
+  "基本设置": ["基本設定","Basics","基本設定","기본 설정","Grundeinstellungen","Réglages de base","Ajustes básicos","Основные настройки"],
+  "小组件背景": ["小元件背景","Widget background","ウィジェットの背景","위젯 배경","Widget-Hintergrund","Fond des widgets","Fondo del widget","Фон виджетов"],
+  "显示语言、开机启动与设置窗口": ["顯示語言、開機啟動與設定視窗","Language, startup and settings window","言語、起動、設定画面","언어, 시작 및 설정 창","Sprache, Start und Einstellungen","Langue, démarrage et réglages","Idioma, inicio y ajustes","Язык, запуск и окно настроек"],
+  "请通过 Microsoft Store 获取更新": ["請透過 Microsoft Store 取得更新","Get updates through Microsoft Store","Microsoft Store から更新してください","Microsoft Store에서 업데이트하세요","Updates über den Microsoft Store beziehen","Mise à jour via le Microsoft Store","Actualiza desde Microsoft Store","Обновите через Microsoft Store"],
+  "0% 为不透明，调高后仍保留底色以便阅读": ["0% 為不透明，調高後仍保留底色以便閱讀","0% is opaque. Some tint remains for readability.","0% は不透明。読みやすさのため背景色を残します。","0%는 불투명합니다. 가독성을 위해 배경색이 유지됩니다.","0 % ist undurchsichtig. Eine Tönung erhält die Lesbarkeit.","0 % est opaque. Une teinte reste pour la lisibilité.","0 % es opaco. Se conserva un tono para facilitar la lectura.","0 % — непрозрачный фон. Оттенок сохраняется для читаемости."],
   "常规": ["一般", "General", "一般", "일반", "Allgemein", "Général", "General", "Общие"],
   "外观": ["外觀", "Appearance", "外観", "외관", "Darstellung", "Apparence", "Apariencia", "Внешний вид"],
   "布局与组件": ["版面與元件", "Layout & Widgets", "レイアウトとウィジェット", "레이아웃 및 위젯", "Layout & Widgets", "Disposition et widgets", "Diseño y widgets", "Макет и виджеты"],
@@ -545,6 +551,7 @@ const PHRASES = {
   "自动展开": ["自動展開", "Auto Expand", "自動展開", "자동 펼치기", "Automatisch", "Auto", "Automático", "Авто"],
   "版本更新": ["版本更新", "App Updates", "アップデート", "버전 업데이트", "App-Updates", "Mises à jour", "Actualizaciones", "Обновления"],
   "自动检查更新": ["自動檢查更新", "Auto Update", "自動アップデート", "자동 업데이트", "Automatische Updates", "Mises à jour auto", "Actualización automática", "Автообновление"],
+  "安装包下载完成后，自动安装并重启 MinusOne": ["下載完成後自動安裝並重新啟動 MinusOne","Automatically install and restart MinusOne after download","ダウンロード後に自動インストールし、MinusOne を再起動","다운로드 후 자동 설치하고 MinusOne 재시작","Nach dem Download automatisch installieren und MinusOne neu starten","Installer et redémarrer MinusOne après le téléchargement","Instalar y reiniciar MinusOne al finalizar la descarga","Установить и перезапустить MinusOne после загрузки"],
   "自动更新": ["自動更新", "Auto Update", "自動更新", "자동 업데이트", "Auto-Update", "MàJ auto", "Auto-actualizar", "Автообновление"],
   "发现新版本后静默下载并自动安装重启（Gitee 优先，异常自动回退 GitHub）": [
     "發現新版本後靜默下載並自動安裝重新啟動（Gitee 優先，異常自動回退 GitHub）",
@@ -621,7 +628,7 @@ const PHRASES = {
     "Ocultar el fondo entre widgets",
     "Скрыть фон между виджетами",
   ],
-  "小组件透明背景": ["小元件透明背景", "Widget Transparency", "ウィジェット透過率", "위젯 투명도", "Widget-Transparenz", "Transparence des widgets", "Transparencia de widgets", "Прозрачность виджетов"],
+  "小组件透明度": ["小元件透明度", "Widget Transparency", "ウィジェット透過率", "위젯 투명도", "Widget-Transparenz", "Transparence des widgets", "Transparencia de widgets", "Прозрачность виджетов"],
   "背景模糊": ["背景模糊", "Background blur", "背景のぼかし", "배경 흐림", "Hintergrundunschärfe", "Flou d’arrière-plan", "Desenfoque del fondo", "Размытие фона"],
   "模糊小组件背后的窗口或壁纸，0% 保留原有毛玻璃效果": ["模糊小工具背後的視窗或桌布，0% 保留原有毛玻璃效果", "Blur windows or wallpaper behind widgets. 0% keeps the original frosted glass.", "ウィジェット背面のウィンドウや壁紙をぼかします。0% で元のすりガラス効果を維持します。", "위젯 뒤 창이나 배경화면을 흐리게 합니다. 0%는 기존 효과를 유지합니다.", "Weichzeichnung hinter Widgets. 0 % behält das ursprüngliche Milchglas bei.", "Floute le fond derrière les widgets. 0 % conserve le verre dépoli initial.", "Difumina el fondo de los widgets. 0 % mantiene el efecto original.", "Размывает окна или обои под виджетами. 0 % сохраняет исходный эффект."],
   "调节卡片表面的毛玻璃透光程度（0% 为纯色不透明）": [
@@ -651,6 +658,13 @@ const PHRASES = {
 
   // === Layout & Widgets ===
   "网格与叠放": ["格線與疊放", "Grid & Stacking", "グリッドとスタック", "그리드 및 스택", "Raster & Stapel", "Grille et empilement", "Cuadrícula y apilado", "Сетка и стопки"],
+  "侧滑独立布局": ["側滑獨立佈局", "Separate slide-out layout", "サイドバー専用レイアウト", "사이드바 독립 레이아웃", "Eigenes Seitenleistenlayout", "Disposition latérale distincte", "Diseño lateral independiente", "Отдельный макет панели"],
+  "桌面列数": ["桌面欄數", "Desktop columns", "デスクトップの列数", "바탕 화면 열 수", "Desktop-Spalten", "Colonnes du bureau", "Columnas del escritorio", "Столбцы рабочего стола"],
+  "侧滑列数": ["側滑欄數", "Slide-out columns", "サイドバーの列数", "사이드바 열 수", "Seitenleistenspalten", "Colonnes du panneau", "Columnas del panel", "Столбцы панели"],
+  "工具箱": ["工具箱", "Toolbox", "ツールボックス", "도구 상자", "Werkzeugkasten", "Boîte à outils", "Herramientas", "Инструменты"],
+  "时间戳": ["時間戳", "Timestamp", "タイムスタンプ", "타임스탬프", "Zeitstempel", "Horodatage", "Marca de tiempo", "Метка времени"],
+  "汇率转换": ["匯率轉換", "Currency", "通貨換算", "환율 계산", "Währung", "Devises", "Divisas", "Валюты"],
+  "大写表": ["大寫表", "Chinese digits", "大字", "한자 숫자", "Chin. Ziffern", "Chiffres chinois", "Cifras chinas", "Цифры КНР"],
   "组件列数": ["元件欄數", "Grid Columns", "ウィジェット列数", "위젯 열 수", "Spaltenanzahl", "Nombre de colonnes", "Columnas", "Количество колонок"],
   "侧边栏横向容纳的网格列数（免费版支持 2 ~ 3 列，Pro 不限）": [
     "側邊欄橫向容納的格線欄數（免費版支援 2 ~ 3 欄，Pro 不限）",
@@ -861,6 +875,12 @@ const PHRASES = {
     "Скрывать текст сообщений",
   ],
   "展示与分组": ["展示與分組", "Display & Grouping", "表示とグループ", "표시 및 그룹", "Anzeige & Gruppen", "Affichage et groupes", "Visualización y grupos", "Показ и группировка"],
+  "侧滑独立布局需开通 Pro 专业版": ["側滑獨立佈局需開通 Pro 專業版", "Independent sidebar layouts require Pro", "独立した配置にはProが必要です", "독립 배치에는 Pro가 필요합니다", "Separates Layout erfordert Pro", "Disposition indépendante réservée à Pro", "El diseño independiente requiere Pro", "Раздельная раскладка требует Pro"],
+  "组件与列数": ["元件與欄數", "Widgets and columns", "ウィジェットと列数", "위젯 및 열", "Widgets und Spalten", "Widgets et colonnes", "Widgets y columnas", "Виджеты и столбцы"],
+  "恢复默认排列": ["恢復預設排列", "Reset layout", "配置をリセット", "배치 초기화", "Layout zurücksetzen", "Réinitialiser", "Restablecer diseño", "Сбросить раскладку"],
+  "恢复默认组件、尺寸和排列，保留插件数据": ["恢復預設元件、尺寸和排列，保留外掛資料", "Reset widgets, sizes and layout. Keep plugin data.", "データを残して初期配置とサイズを復元", "플러그인 데이터는 유지하고 배치와 크기를 복원합니다", "Layout und Größen zurücksetzen, Plugin-Daten behalten", "Rétablir les widgets et leur taille sans effacer les données", "Restablecer widgets y tamaños sin borrar datos", "Восстановить виджеты и размеры без удаления данных"],
+  "已恢复默认排列": ["已恢復預設排列", "Layout restored", "配置を復元しました", "배치 복원됨", "Layout zurückgesetzt", "Disposition rétablie", "Diseño restaurado", "Раскладка восстановлена"],
+  "排列保存失败": ["排列儲存失敗", "Could not save layout", "配置の保存に失敗しました", "배치 저장 실패", "Speichern fehlgeschlagen", "Échec de l’enregistrement", "No se guardó el diseño", "Не удалось сохранить раскладку"],
   "弹出位置": ["彈出位置", "Popup Position", "表示位置", "팝업 위치", "Position", "Position", "Posición", "Позиция"],
   "屏幕边缘独立通知悬浮卡片的停靠位置": [
     "螢幕邊緣獨立通知懸浮卡片的停靠位置",
@@ -872,6 +892,8 @@ const PHRASES = {
     "Posición de las tarjetas flotantes de notificación",
     "Расположение всплывающих карточек уведомлений",
   ],
+  "左上角": ["左上角", "Top Left", "左上", "왼쪽 상단", "Oben links", "Haut gauche", "Arriba izquierda", "Сверху слева"],
+  "左下角": ["左下角", "Bottom Left", "左下", "왼쪽 하단", "Unten links", "Bas gauche", "Abajo izquierda", "Снизу слева"],
   "右上角": ["右上角", "Top Right", "右上", "오른쪽 상단", "Oben rechts", "Haut droite", "Arriba derecha", "Сверху справа"],
   "右下角": ["右下角", "Bottom Right", "右下", "오른쪽 하단", "Unten rechts", "Bas droite", "Abajo derecha", "Снизу справа"],
   "悬停时长": ["懸停時長", "Stay Duration", "表示時間", "표시 시간", "Anzeigedauer", "Durée d'affichage", "Duración", "Длительность"],

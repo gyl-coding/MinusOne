@@ -712,6 +712,10 @@ pub fn move_to_docked_desktop_bottom(
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
         set_desktop_owner(hwnd, true);
+        // Win+D 可能先将侧滑窗最小化，恢复桌面尺寸时不要激活窗口。
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE);
+        }
         let _ = SetWindowPos(
             hwnd,
             HWND_BOTTOM,

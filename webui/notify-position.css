@@ -1,0 +1,48 @@
+#notifyPositionLabel {
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+#segNotifyPos button {
+  position: relative;
+  min-width: 38px;
+  height: 28px;
+  padding: 0;
+  font-size: 0;
+  letter-spacing: 0;
+}
+
+/* 屏幕轮廓与通知短条共用中心点，避免按钮宽度变化时错位。 */
+#segNotifyPos button::before,
+#segNotifyPos button::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+}
+
+#segNotifyPos button::before {
+  box-sizing: border-box;
+  width: 21px;
+  height: 15px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+}
+
+#segNotifyPos button::after {
+  width: 8px;
+  height: 4px;
+  margin-left: -3px;
+  margin-top: -2.5px;
+  background: currentColor;
+  border-radius: 1px;
+}
+
+#segNotifyPos button[data-pos$="Right"]::after { margin-left: 3px; }
+#segNotifyPos button[data-pos^="Bottom"]::after { margin-top: 2.5px; }
+#segNotifyPos button.on { color: var(--accent); }
+#segNotifyPos button:focus-visible { outline: 2px solid var(--accent); }

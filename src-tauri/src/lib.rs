@@ -124,8 +124,8 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
     let storage = StorageService::new();
     log::initialize(Some(storage.data_directory()));
 
-    let settings = storage.load_and_migrate_settings();
     let license = Arc::new(LicenseService::new(storage.clone()));
+    let settings = storage.load_and_migrate_settings(license.current().is_pro);
     if !license.current().is_pro {
         if let Some(reason) = license.current().message {
             if !reason.is_empty() {

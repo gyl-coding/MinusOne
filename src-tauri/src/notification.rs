@@ -5,6 +5,13 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub const OVERLAY_COLUMNS: i32 = 2;
+
+pub fn popup_position(value: &str) -> &'static str {
+    ["TopLeft", "TopRight", "BottomLeft", "BottomRight"]
+        .into_iter()
+        .find(|pos| pos.eq_ignore_ascii_case(value))
+        .unwrap_or("TopRight")
+}
 const MAX_RETAINED_GROUPS: usize = 64;
 const MAX_ITEMS_PER_GROUP: usize = 64;
 
@@ -332,7 +339,8 @@ impl NotificationService {
             "language": settings.language,
             "columns": OVERLAY_COLUMNS,
             "overApp": over_app,
-            "bottomRight": settings.notification_position.eq_ignore_ascii_case("BottomRight"),
+            "left": popup_position(&settings.notification_position).ends_with("Left"),
+            "bottom": popup_position(&settings.notification_position).starts_with("Bottom"),
             "maxVisible": max_visible,
             "showDetails": settings.notification_show_details,
             "widgetTransparency": settings.widget_transparency.clamp(0, 100),

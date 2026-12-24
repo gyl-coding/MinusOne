@@ -1,3 +1,4 @@
+import { glassBackground } from "./glass.js";
 import { installDomTranslator, setLanguage, t, translateDom } from "./i18n.js";
 import {
   escapeNtfHtml,
@@ -153,14 +154,13 @@ function applyThemeAndGlass(theme, wtPct, overApp) {
   if (pct <= 0) {
     document.body.dataset.widgetTransparent = "0";
     document.body.style.removeProperty("--glass-bg");
+    document.body.style.removeProperty("--glass-strength");
     return;
   }
   document.body.dataset.widgetTransparent = "1";
   const t = pct / 100;
-  const bgAlpha = +(overApp ? Math.max(0.78, 1 - t * 0.22) : Math.max(0.30, 1 - t)).toFixed(3);
-  const glassBg = isLight
-    ? `rgba(255, 255, 255, ${bgAlpha})`
-    : `rgba(30, 31, 37, ${bgAlpha})`;
+  document.body.style.setProperty("--glass-strength", String(t));
+  const glassBg = glassBackground(t, isLight, overApp);
   document.body.style.setProperty("--glass-bg", glassBg);
 }
 
@@ -177,7 +177,8 @@ function reportMeasuredHeight() {
 function syncOverlayState(msg) {
   lastSyncMsg = msg;
   applyThemeAndGlass(msg.theme, msg.widgetTransparency, !!msg.overApp);
-  document.body.dataset.bottomMode = msg.bottomRight ? "1" : "0";
+  document.body.dataset.leftMode = msg.left ? "1" : "0";
+  document.body.dataset.bottomMode = msg.bottom ? "1" : "0";
   const cols = Math.max(2, Number(msg.columns) || 2);
   if (ntfHost) {
     ntfHost.style.width = `${cols * UNIT + (cols - 1) * GAP}px`;

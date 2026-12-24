@@ -1,3 +1,5 @@
+import { bindLayoutReset } from "./layout-reset.js";
+import { syncNotifyPosition } from "./notify-position.js";
 import { bindWidgetBlur } from "./widget-blur.js";
 import { createPluginSettings } from "./plugin-settings.js";
 import {
@@ -13,7 +15,9 @@ const FREE_MAX_COLS = 3;
 
 const state = {
   settings: {
-    columns: 2,
+    columns: 4,
+    independentSidebar: true,
+    sidebarColumns: 2,
     theme: "System",
     language: "zh-CN",
     desktopAlwaysVisible: true,
@@ -123,6 +127,7 @@ function formatBytes(n) {
 
 function syncUpdateUI() {
   const u = state.update || {};
+  document.getElementById("storeUpdateHint").classList.toggle("is-hidden", u.isSupported !== false);
   const wrap = document.getElementById("updControlsWrap");
   if (wrap) wrap.classList.toggle("is-hidden", u.isSupported === false);
 
@@ -317,17 +322,22 @@ function syncAll() {
   // 布局与组件
   const maxScreen = Math.max(4, Number(state.maxScreenColumns) || 6);
   const maxAllowed = isPro ? maxScreen : Math.min(maxScreen, FREE_MAX_COLS);
-  const cols = Math.max(MIN_COLS, Math.min(maxAllowed, Number(s.columns) || 2));
-  const lblCols = document.getElementById("lblColsVal");
-  const rngCols = document.getElementById("rngCols");
-  if (lblCols) lblCols.textContent = `${cols} 列`;
-  if (rngCols) {
-    rngCols.min = String(MIN_COLS);
-    rngCols.max = String(maxScreen);
-    if (Number(rngCols.value) !== cols) rngCols.value = String(cols);
-    setRangeFill(rngCols, ((cols - MIN_COLS) / Math.max(1, maxScreen - MIN_COLS)) * 100);
+  const independent = isPro && !!s.independentSidebar;
+  setSwitch("swIndependentSidebar", "lblIndependentSidebar", independent);
+  document.getElementById("columnLabel").textContent = independent ? "桌面列数" : "组件列数";
+  document.getElementById("rowSideCols").style.display = independent ? "" : "none";
+  for (const side of [false, true]) {
+    const cols = Math.max(MIN_COLS, Math.min(maxAllowed, Number(side ? s.sidebarColumns : s.columns) || 2));
+    const lblCols = document.getElementById(side ? "lblSideColsVal" : "lblColsVal");
+    const rngCols = document.getElementById(side ? "rngSideCols" : "rngCols");
+    if (lblCols) lblCols.textContent = `${cols} 列`;
+    if (rngCols) {
+      rngCols.min = String(MIN_COLS);
+      rngCols.max = String(maxScreen);
+      if (Number(rngCols.value) !== cols) rngCols.value = String(cols);
+      setRangeFill(rngCols, ((cols - MIN_COLS) / Math.max(1, maxScreen - MIN_COLS)) * 100);
+    }
   }
-
   setSwitch("swWidgetStacking", "lblWidgetStacking", isPro && !!s.widgetStackingEnabled);
 
   const editMode = String(s.editTriggerMode || "longPress").toLowerCase() === "button" ? "button" : "longPress";
@@ -357,10 +367,7 @@ function syncAll() {
   document.getElementById("ntfStyleOpts")?.classList.toggle("is-disabled", !ntfOn);
   syncSysNotifySub();
 
-  const ntfPos = String(s.notificationPosition || "TopRight").toLowerCase() === "bottomright" ? "BottomRight" : "TopRight";
-  document.querySelectorAll("#segNotifyPos button").forEach(b => {
-    b.classList.toggle("on", b.dataset.pos === ntfPos);
-  });
+  syncNotifyPosition(s.notificationPosition);
 
   const rawDur = Number(s.notificationDurationSeconds ?? 5);
   const dur = isPro ? Math.max(0, Math.min(31, rawDur)) : Math.max(0, Math.min(5, rawDur));
@@ -476,6 +483,10 @@ document.querySelectorAll(".st-card[data-bool]").forEach(card => {
   card.addEventListener("click", e => {
     if (e.target.closest("button")) return;
     const key = card.dataset.bool;
+    if (key === "independentSidebar" && !state.license?.isPro) {
+      showProHint("independentProHint", t("侧滑独立布局需开通 Pro 专业版"));
+      return;
+    }
     state.settings[key] = !state.settings[key];
     syncAll();
     postHost({ type: "setBool", key, value: state.settings[key] });
@@ -499,18 +510,19 @@ document.getElementById("rngAutoHideDelay")?.addEventListener("input", e => {
   }, 50);
 });
 
-function selectColumns(cols) {
+function selectColumns(cols, sidebar = false) {
   const maxScreen = Math.max(4, Number(state.maxScreenColumns) || 6);
   const clamped = Math.max(MIN_COLS, Math.min(maxScreen, Math.round(cols)));
   if (!state.license?.isPro && clamped > FREE_MAX_COLS) {
     syncAll();
-    showProHint("colProHint", `${clamped} 列多列扩展需开通 Pro 专业版`);
+    showProHint(sidebar ? "sideColProHint" : "colProHint", `${clamped} 列多列扩展需开通 Pro 专业版`);
     return;
   }
-  state.settings.columns = clamped;
+  state.settings[sidebar ? "sidebarColumns" : "columns"] = clamped;
   syncAll();
-  postHost({ type: "setColumns", cols: clamped });
+  postHost({ type: "setColumns", sidebar, cols: clamped });
 }
+document.getElementById("rngSideCols")?.addEventListener("input", e => selectColumns(Number(e.currentTarget.value), true));
 document.getElementById("rngCols")?.addEventListener("input", e => selectColumns(Number(e.currentTarget.value)));
 
 document.getElementById("rowWidgetStacking")?.addEventListener("click", () => {
@@ -616,6 +628,8 @@ const TEST_SAMPLES = [
   { cat: "reminder", catLabel: "提醒事项", title: "待办提醒", body: "回顾今日核心待办事项（18:00）" },
   { cat: "filedrop", catLabel: "局域网快传", title: "收到文件", body: "设计规范_v3.pdf（来自 Office-PC）" }
 ];
+const layoutResetResult = bindLayoutReset(postHost);
+
 document.getElementById("btnTestNotify")?.addEventListener("click", () => {
   const sample = TEST_SAMPLES[testNtfIdx % TEST_SAMPLES.length];
   testNtfIdx += 1;
@@ -681,7 +695,11 @@ window.__M1_SETTINGS_DISPATCH__ = msg => {
       if (msg.version) state.version = msg.version;
       syncAll();
       break;
+    case "layoutRestoreFailed":
+      layoutResetResult(false);
+      break;
     case "settingsPatched":
+      if (msg.layoutRestored) layoutResetResult(true);
       if (msg.settings) {
         state.settings = Object.assign({}, state.settings, msg.settings);
         syncAll();

@@ -1,0 +1,14 @@
+{
+  "id": "plugin.toolbox",
+  "name": "工具箱",
+  "description": "计算器、截图工具、取色器、剪贴板、JSON 格式化、时间戳转换、汇率转换和数字大写表",
+  "version": "1.0.0",
+  "author": "gyl",
+  "contact": "https://github.com/gyl-coding/MinusOne/issues",
+  "repository": "https://github.com/gyl-coding/MinusOne",
+  "homepage": "https://gyl-coding.github.io/gyl_coding/",
+  "defaultSize": "Medium",
+  "isProOnly": false,
+  "webEntry": "widget.js",
+  "createdAt": "2026-12-24T09:30:00+08:00"
+}

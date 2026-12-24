@@ -89,23 +89,23 @@ export function mount(el, ctx) {
   let hasInput = false;
   let lastFormula = "";
   let justEvaluated = false;
-  let isHovered = false;
-  const onEnter = () => { isHovered = true; };
-  const onLeave = () => { isHovered = false; };
-  el.addEventListener("pointerenter", onEnter);
-  el.addEventListener("pointerleave", onLeave);
+  // 保留原按键节点，刷新结果时不打断焦点和键盘连续输入。
+  wrap.tabIndex = -1;
+  const focusCalculator = () => {
+    if (!ctx.isEditing?.()) wrap.focus({ preventScroll: true });
+  };
+  wrap.addEventListener("pointerdown", focusCalculator);
 
   function prettyMath(s) {
     return String(s || "").replace(/\*/g, "×").replace(/\//g, "÷");
   }
 
+  keysEl.innerHTML = KEYS.map(k => {
+    const cls = k === "=" ? "eq" : ("0123456789.".includes(k) ? "" : "op");
+    const label = k === "*" ? "×" : k === "/" ? "÷" : k;
+    return `<button type="button" data-k="${k}" class="${cls}">${label}</button>`;
+  }).join("");
   function render() {
-    keysEl.innerHTML = KEYS.map(k => {
-      const cls = k === "=" ? "eq" : ("0123456789.".includes(k) ? "" : "op");
-      const label = k === "*" ? "×" : k === "/" ? "÷" : k;
-      return `<button type="button" data-k="${k}" class="${cls}">${label}</button>`;
-    }).join("");
-
     const isSlim = ctx.instance.size === "Slim";
     if (isSlim) {
       if (justEvaluated) {
@@ -278,9 +278,12 @@ export function mount(el, ctx) {
 
   function onKey(e) {
     if (ctx.isEditing?.() || document.body.classList.contains("paused")) return;
-    if (!isHovered || el.closest(".lib-prev-card, .is-stack-hidden")) return;
+    if (el.closest(".lib-prev-card, .is-stack-hidden")) return;
+    const focused = document.activeElement;
+    if (!wrap.contains(focused) && !(focused === document.body && el.matches(":hover"))) return;
     if (e.target?.isContentEditable || e.defaultPrevented) return;
     if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === "Escape" && !wrap.contains(focused)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -289,9 +292,14 @@ export function mount(el, ctx) {
     }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const map = { Enter: "=", "=": "=", Backspace: "Backspace", Delete: "C", "*": "*", x: "*", "/": "/", "+": "+", "-": "-", "%": "%", "(": "(", ")": ")" };
-    const k = map[e.key] || (/^[0-9.]$/.test(e.key) ? e.key : "");
+    const pad = { NumpadAdd: "+", NumpadSubtract: "-", NumpadMultiply: "*",
+      NumpadDivide: "/", NumpadDecimal: ".", NumpadEnter: "=", NumpadEqual: "=" };
+    const k = pad[e.code] || map[e.key] || (/^[0-9.]$/.test(e.key) ? e.key : "");
     if (!k) return;
     e.preventDefault();
+    e.stopPropagation();
+    const button = keysEl.querySelector(`[data-k="${k}"]`);
+    if (button && !e.repeat) button.animate([{ transform: "scale(.92)", filter: "brightness(.89)" }, { transform: "scale(1)", filter: "none" }], 120);
     press(k);
   }
 
@@ -302,14 +310,14 @@ export function mount(el, ctx) {
     press(btn.dataset.k);
   });
   window.addEventListener("keydown", onKey, true);
+  if (el.closest(".tb-content")) focusCalculator();
   render();
 
   return {
     onResize() { el.dataset.size = ctx.instance.size; render(); },
     unmount() {
       window.removeEventListener("keydown", onKey, true);
-      el.removeEventListener("pointerenter", onEnter);
-      el.removeEventListener("pointerleave", onLeave);
+      wrap.removeEventListener("pointerdown", focusCalculator);
       el.classList.remove("w-calc");
       wrap.remove();
     }

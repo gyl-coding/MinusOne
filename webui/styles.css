@@ -87,7 +87,7 @@ body[data-theme="light"]{
    ============================================================ */
 body[data-widget-transparent="1"]{
   /* 深色：深色着色的玻璃 + 白色高光边 */
-  --glass-bg:   rgba(18,18,23,.46);
+  --glass-bg:   rgba(30,31,37,.75);
   --glass-sheen: linear-gradient(135deg,
                   rgba(255,255,255,.20) 0%,
                   rgba(255,255,255,.05) 24%,
@@ -101,7 +101,7 @@ body[data-widget-transparent="1"]{
 }
 body[data-widget-transparent="1"][data-theme="light"]{
   /* 浅色：白色着色的玻璃（文字是深色，所以用亮底保证对比） */
-  --glass-bg:   rgba(255,255,255,.52);
+  --glass-bg:   rgba(255,255,255,.64);
   --glass-sheen: linear-gradient(135deg,
                   rgba(255,255,255,.80) 0%,
                   rgba(255,255,255,.22) 30%,
@@ -155,6 +155,20 @@ body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][d
 body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"][data-theme="light"] .panel:not(.plate) .ntf-card::before{
   background-image: var(--wallpaper-blur-light, var(--wallpaper, none));
   opacity: var(--wall-blur-op, .22);
+}
+/* 虚拟桌面切换时，窗口快照不一定带有系统模糊层。将桌面卡片与壁纸合成在同一帧。 */
+body[data-desktop-resting="1"][data-desktop-texture="1"][data-desktop-blur="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  z-index:-1;
+  pointer-events:none;
+  background-image:var(--glass-sheen),linear-gradient(var(--glass-bg),var(--glass-bg)),var(--desktop-wall);
+  background-size:100% 100%,100% 100%,var(--wall-w) var(--wall-h);
+  background-position:0 0,0 0,calc(var(--wall-x) - var(--wx, 0px)) calc(var(--wall-y) - var(--wy, 0px) + var(--scroll-y, 0px));
+  background-repeat:no-repeat,no-repeat,var(--wall-repeat,no-repeat);
+  opacity:var(--desktop-blur-mix);
 }
 /* 离屏 Canvas 异常降级兜底：仅当未预烘焙成功时回退 CSS filter */
 body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-transparent="1"] .panel:not(.plate) .widget::before,
@@ -2723,10 +2737,13 @@ body[data-theme="light"] .cb-item{ background: rgba(0,0,0,.04); }
 .w-clip[data-size="Small"] .cb-item.copied .cb-time{ display: inline !important; }
 .w-clip[data-size="Small"] .cb-list{ overflow: hidden; gap: 5px; }
 
-.w-clip[data-size="Medium"] .cb-item:not(.copied):hover .cb-time,
-.w-clip[data-size="Large"] .cb-item:not(.copied):hover .cb-time{ display: none; }
-.w-clip[data-size="Medium"] .cb-item:hover .cb-ops,
-.w-clip[data-size="Large"] .cb-item:hover .cb-ops{ display: flex; }
+/* 悬停和复制状态共用固定宽度，操作按钮不参与行高计算。 */
+.w-clip:is([data-size="Medium"],[data-size="Large"]) .cb-item{ min-height:26px; }
+.w-clip:is([data-size="Medium"],[data-size="Large"]) .cb-time{ width:44px; overflow:hidden; text-overflow:ellipsis; text-align:right; }
+.w-clip:is([data-size="Medium"],[data-size="Large"]) .cb-item:not(.copied):hover .cb-time{ visibility:hidden; }
+.w-clip:is([data-size="Medium"],[data-size="Large"]) .cb-item:not(.copied):hover .cb-ops{
+  display:flex; position:absolute; right:7px; top:50%; transform:translateY(-50%);
+}
 
 .w-clip[data-size="Large"]{ padding: 13px 14px; }
 .w-clip[data-size="Large"] .cb-search-row{ display: block; }
@@ -4133,6 +4150,10 @@ body.notify-overlay-body .notify-overlay-panel{
 body.notify-overlay-body .notify-overlay-pbody{
   overflow: visible !important;
 }
+body.notify-overlay-body[data-left-mode="1"]{
+  --ntf-enter-x:calc(-100% - 24px);
+  --ntf-exit-x:calc(-100% - 28px);
+}
 body.notify-overlay-body .ntf-host{
   top: 10px !important;
 }
@@ -4142,7 +4163,7 @@ body.notify-overlay-body .ntf-host{
 }
 .ntf-group.is-closing{
   opacity: 0;
-  transform: translateX(calc(100% + 28px));
+  transform: translateX(var(--ntf-exit-x, calc(100% + 28px)));
   transition:
     transform .26s cubic-bezier(.32, .72, 0, 1),
     opacity .20s ease;
@@ -4150,7 +4171,7 @@ body.notify-overlay-body .ntf-host{
 }
 .ntf-group.is-slide-out-right,
 .ntf-card.is-slide-out-right{
-  transform: translateX(calc(100% + 28px)) !important;
+  transform: translateX(var(--ntf-exit-x, calc(100% + 28px))) !important;
   opacity: 0 !important;
   transition:
     transform .26s cubic-bezier(.32, .72, 0, 1),
@@ -4158,7 +4179,7 @@ body.notify-overlay-body .ntf-host{
   pointer-events: none;
 }
 @keyframes ntfGroupSlideIn{
-  from{ opacity: 0; transform: translateX(calc(100% + 24px)); }
+  from{ opacity: 0; transform: translateX(var(--ntf-enter-x, calc(100% + 24px))); }
   to{ opacity: 1; transform: translateX(0); }
 }
 @keyframes ntfGroupAbsorbIn{
@@ -4375,7 +4396,7 @@ body.notify-overlay-body[data-theme="light"] .ntf-card{
 }
 .ntf-card.is-item-closing{
   opacity: 0;
-  transform: translateX(calc(100% + 28px));
+  transform: translateX(var(--ntf-exit-x, calc(100% + 28px)));
   transition:
     transform .26s cubic-bezier(.32, .72, 0, 1),
     opacity .20s ease;
@@ -5309,8 +5330,9 @@ body[data-theme="light"] .cp-chip{ box-shadow:inset 0 0 0 1px rgba(0,0,0,.10); }
 
 /* 计算器 */
 .w-calc{ padding:10px; display:flex; flex-direction:column; }
+.calc-wrap:focus{ outline:none; }
 .calc-wrap{ position:relative; width:100%; height:100%; display:flex; flex-direction:column; gap:5px; min-height:0; }
-.calc-left{ display:flex; flex-direction:column; gap:3px; min-height:0; }
+.calc-left{ min-width:0; display:flex; flex-direction:column; gap:3px; min-height:0; }
 .calc-out{ flex:0 0 auto; min-height:32px; display:flex; flex-direction:column; align-items:flex-end; justify-content:center; border-radius:10px; background:rgba(255,255,255,.055); padding:3px 9px; overflow:hidden; }
 body[data-theme="light"] .calc-out{ background:rgba(0,0,0,.05); }
 .calc-expr{ width:100%; min-height:11px; font-size:9px; color:var(--text-3); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -5909,6 +5931,7 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 .w-horo .hr-dtabs{ display:flex; gap:3px; flex:none; }
 .w-horo .hr-dtab{ border:0; border-radius:6px; background:transparent; color:var(--text-3); font-family:inherit; font-size:9.5px; font-weight:640; padding:2px 6px; cursor:pointer; }
 .w-horo .hr-dtab.is-on{ background:var(--accent-soft); color:var(--accent); }
+.w-horo[data-size="Large"] .hr-dtxt{ scrollbar-width:none; }
 .w-horo .hr-dtxt{ flex:1; min-height:0; overflow-y:auto; font-size:10.5px; color:var(--text-2); line-height:1.48; }
 
 .sheet-lang-sel{
@@ -5982,4 +6005,90 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 #pluginSettings button.sw-row:disabled{ opacity: .45; cursor: default; }
 #pluginSettings button.sw-row{
   width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+}
+
+/* 工具箱复用快捷启动卡片，细、小尺寸压缩标签，打开后只保留返回键。 */
+.widget.w-toolbox{ padding:12px; }
+.tb-root{ height:100%; min-height:0; }
+.w-toolbox .ql-grid{ grid-template:repeat(2,minmax(0,1fr))/repeat(4,minmax(0,1fr)); }
+.w-toolbox[data-size="Large"] .ql-grid{ grid-template:repeat(4,minmax(0,1fr))/repeat(2,minmax(0,1fr)); }
+.w-toolbox[data-size="Large"] .ql-tile svg{ width:22px; height:22px; }
+.w-toolbox[data-size="Large"] .ql-tile{ font-size:12px; }
+.widget.w-toolbox:is([data-size="Slim"],[data-size="Small"]){ padding:9px; }
+.w-toolbox[data-size="Small"] .ql-grid{ grid-template:repeat(4,minmax(0,1fr))/repeat(2,minmax(0,1fr)); gap:4px; }
+.w-toolbox[data-size="Small"] .ql-tile{ flex-direction:row; font-size:9px; gap:1px; border-radius:8px; padding:1px; }
+.w-toolbox[data-size="Small"] .ql-tile svg{ width:12px; height:12px; }
+.w-toolbox[data-size="Slim"] .ql-grid{ gap:3px; }
+.w-toolbox[data-size="Slim"] .ql-tile{ padding:0; border-radius:7px; }
+.w-toolbox[data-size="Slim"] .ql-tile span{ display:none; }
+.w-toolbox[data-size="Slim"] .ql-tile svg{ width:14px; height:14px; }
+.tb-open{ display:flex; flex-direction:column; gap:5px; }
+.tb-back,.tb-actions button,.tb-fx :is(input,select){
+  background:var(--ctl-chip); color:var(--text); font:inherit; border:0; border-radius:8px; padding:4px; cursor:pointer;
+}
+.tb-nav{ display:flex; align-items:center; gap:6px; font-size:10px; color:var(--text-3); }
+.tb-nav b{ font-weight:600; color:var(--text-2); }
+.tb-back{ display:inline-flex; gap:4px; align-items:center; height:20px; padding:0 7px; border-radius:10px; color:var(--accent); font-weight:600; }
+.w-toolbox[data-size="Slim"] .tb-open{ flex-direction:row; align-items:center; }
+.w-toolbox[data-size="Slim"] .tb-nav :is(span,b){ display:none; }
+.w-toolbox[data-size="Slim"] .tb-back{ width:22px; height:22px; padding:5px; }
+.w-toolbox[data-size="Small"] .tb-nav{ gap:4px; }
+.w-toolbox[data-size="Small"] .tb-back{ height:18px; }
+.w-toolbox[data-size="Small"] .calc-wrap{ gap:3px; }
+.w-toolbox[data-size="Small"] .calc-left{ flex:none; }
+.w-toolbox[data-size="Small"] .calc-keys{ gap:2px; }
+.w-toolbox[data-size="Small"] .calc-keys button{ min-height:0; line-height:1; font-size:10px; }
+.w-toolbox[data-size="Small"] .calc-expr{ line-height:11px; }
+.w-toolbox[data-size="Small"] .calc-val{ line-height:14px; font-size:13px; }
+.w-toolbox[data-size="Small"] .calc-out{ min-height:25px; padding:0 6px; }
+.w-toolbox :is(input,textarea,select):focus{ outline:none; box-shadow:inset 0 0 0 1.5px var(--accent); }
+.w-toolbox button:focus-visible{ outline:1px solid var(--accent); outline-offset:-2px; }
+.w-toolbox .tb-content.w-calc{ overflow:hidden; }
+.w-toolbox .tb-content.w-calc .calc-keys{ min-width:0; }
+.w-toolbox .tb-content.w-calc[data-size="Medium"] .calc-val{ font-size:15px; }
+.w-toolbox .tb-content.w-calc[data-size="Large"] .calc-val{ font-size:25px; }
+.tb-back:hover,.tb-actions button:hover{ background:var(--accent-soft); }
+.tb-content{ flex:1; min-width:0; min-height:0; height:100%; font-size:11px; overflow:auto; scrollbar-width:none; }
+.w-toolbox .tb-content[data-size]{ padding:0; }
+.tb-local{ display:flex; flex-direction:column; justify-content:center; gap:5px; }
+.tb-actions{ display:flex; gap:4px; }
+.tb-actions button{ flex:1; font-size:10px; white-space:nowrap; }
+.tb-actions button:first-child{ background:var(--accent); color:white; }
+.tb-local :is(input,textarea){ font:11px/1.35 Consolas,monospace; border:none; background:var(--ctl-chip); color:var(--text); border-radius:8px; padding:6px; width:100%; min-height:0; resize:none; }
+.tb-local textarea{ flex:1; }
+.tb-local.tb-digits{ display:grid; grid-template:repeat(2,minmax(0,1fr))/repeat(5,minmax(0,1fr)); }
+.tb-digits small{ color:var(--text-2); }
+.tb-digits b{ font-size:15px; }
+.tb-fx{ margin:auto; width:100%; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:6px; }
+.tb-fx input{ min-width:0; cursor:text; font-variant-numeric:tabular-nums; }
+.tb-fx output{ font-size:16px; font-weight:650; color:var(--accent); overflow:auto; scrollbar-width:none; }
+.tb-fx small{ color:var(--text-2); }
+.w-toolbox:is([data-size="Small"],[data-size="Slim"]) .tb-actions button{ font-size:9px; padding:3px 1px; }
+.w-toolbox:is([data-size="Small"],[data-size="Slim"]) .tb-fx{ gap:2px; font-size:9px; }
+.w-toolbox:is([data-size="Small"],[data-size="Slim"]) .tb-fx output{ font-size:10px; }
+.w-toolbox[data-size="Slim"] .tb-local{ gap:2px; justify-content:flex-start; }
+.w-toolbox[data-size="Slim"] .tb-local input{ flex:none; padding:2px; font-size:9px; }
+.w-toolbox[data-size="Slim"] .tb-digits{ gap:2px; }
+.w-toolbox[data-size="Slim"] .tb-digits small{ display:none; }
+.w-toolbox[data-size="Slim"] .tb-digits b{ font-size:11px; }
+
+#secGeneral .sheet-mode-bar{ border:0; background:none; padding:6px 0; margin:0; }
+#secAbout .fb-row{ padding:10px 0; border-top:1px solid var(--widget-bd); }
+#secAbout .fb-row:last-child{ padding-bottom:0; }
+#pluginSettings .plugin-card{
+  padding:0 10px 4px; border-radius:12px; background:var(--ctl-chip); border:1px solid var(--widget-bd);
+}
+#pluginSettings .plugin-card + .plugin-card{ margin-top:10px; }
+#pluginSettings .plugin-name{ font-size:12px; margin:0; padding:10px 0 6px; font-weight:650; color:var(--accent); }
+#pluginSettings .plugin-card button.sw-row{ min-height:34px; margin:0; padding:7px 0; }
+#pluginSettings .plugin-card button + button{ border-top:1px solid var(--widget-bd); }
+
+/* 在透光卡片内提高说明文字的对比度，设置面板与窗口底板沿用原主题。 */
+body[data-widget-transparent="1"][data-theme="light"] :is(.widget,.ntf-card,.ba-btn){
+  --text-2:rgba(20,20,24,calc(.58 + .25 * var(--glass-strength, 1)));
+  --text-3:rgba(20,20,24,calc(.38 + .33 * var(--glass-strength, 1)));
+}
+body[data-widget-transparent="1"][data-theme="dark"] :is(.widget,.ntf-card,.ba-btn){
+  --text-2:rgba(255,255,255,calc(.60 + .28 * var(--glass-strength, 1)));
+  --text-3:rgba(255,255,255,calc(.40 + .38 * var(--glass-strength, 1)));
 }

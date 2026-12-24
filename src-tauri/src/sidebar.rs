@@ -150,6 +150,17 @@ pub struct AppCore {
     settings_changed: tokio::sync::Notify,
 }
 
+impl SidebarRuntimeState {
+    // 只跟踪从应用上方打开的浮层，避免把用户主动在桌面打开的侧滑窗立即收回。
+    fn desktop_return_seq(&self) -> Option<i32> {
+        (self.settings.desktop_always_visible && self.is_open && self.is_floating_overlay
+            && self.last_over_app && !self.is_elevating && !self.is_sliding_out
+            && !self.standalone_settings_open && !self.is_modal_dialog_open
+            && !self.is_editing_in_web && !self.is_settings_open_in_web)
+            .then_some(self.elevate_seq)
+    }
+}
+
 impl AppCore {
     pub fn new(
         app: AppHandle,
@@ -162,6 +173,7 @@ impl AppCore {
         let is_pro = license.current().is_pro;
         let max_cols = get_max_allowed_columns(is_pro, m.work_width_dip());
         settings.columns = settings.columns.clamp(MIN_COLS, max_cols);
+        settings.sidebar_columns = settings.sidebar_columns.clamp(MIN_COLS, max_cols);
         settings.metrics_refresh_interval_sec = settings.metrics_refresh_interval_sec.clamp(1, 5);
         settings.auto_hide_delay_ms =
             ((settings.auto_hide_delay_ms.clamp(0, 5000) + 100) / 200) * 200;
@@ -200,6 +212,7 @@ impl AppCore {
         }
         settings.language = crate::i18n::normalize_language(&settings.language).to_string();
         if !is_pro {
+            settings.independent_sidebar = false;
             settings.widget_stacking_enabled = false;
         }
         settings.update_check_interval_hours =
@@ -396,13 +409,7 @@ impl AppCore {
     async fn dispatch_capture_action(self: &Arc<Self>, msg: &Value) {
         let action = msg.get("action").and_then(Value::as_str);
         if action == Some("unmountHotkeys") {
-            let has_capture = self
-                .state
-                .lock()
-                .settings
-                .widgets
-                .iter()
-                .any(|w| w.type_id.eq_ignore_ascii_case("plugin.capture"));
+            let has_capture = self.state.lock().settings.has_widget("plugin.capture");
             if !has_capture {
                 self.capture.clear_hotkeys();
             }
@@ -495,8 +502,7 @@ impl AppCore {
     }
 
     fn sync_app_usage(&self) {
-        let enabled = self.state.lock().settings.widgets.iter()
-            .any(|w| w.type_id == "plugin.appusage");
+        let enabled = self.state.lock().settings.has_widget("plugin.appusage");
         self.app_usage.enable(enabled);
     }
 
@@ -506,12 +512,16 @@ impl AppCore {
         tauri::async_runtime::spawn(async move {
             let mut settle = false;
             loop {
-                let monitor = {
+                let (monitor, floating) = {
                     let st = desktop.state.lock();
-                    !st.is_floating_overlay && (st.is_open || st.settings.right_edge_float_enabled)
+                    (!st.is_floating_overlay && (st.is_open || st.settings.right_edge_float_enabled),
+                     st.desktop_return_seq().is_some())
                 };
                 // 动画结束后再核对一次。系统钩子不完整时保留原复核周期。
-                let delay = if settle {
+                let delay = if floating {
+                    // 部分触控板切换不会改变前台窗口，仅在浮层期间做低频复核。
+                    Duration::from_millis(400)
+                } else if settle {
                     Duration::from_millis(550)
                 } else if desktop.desktop_hooks_ready.load(Ordering::Relaxed) {
                     Duration::from_secs(30)
@@ -521,9 +531,28 @@ impl AppCore {
                 tokio::select! {
                     _ = desktop.desktop_changed.notified() => {
                         settle = true;
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let wait = if floating { 16 } else { 50 };
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
                     }
-                    _ = tokio::time::sleep(delay), if monitor => { settle = false; }
+                    _ = tokio::time::sleep(delay), if monitor || floating => { settle = false; }
+                }
+                // 跨桌面时鼠标可能一直留在浮层内。连续两次确认遮挡消失，
+                // 过滤切换应用时短暂的空隙，且不让旧事件收起新打开的浮层。
+                let seq = desktop.state.lock().desktop_return_seq();
+                if let Some(seq) = seq {
+                    if !desktop.is_sidebar_area_occluded() {
+                        tokio::time::sleep(Duration::from_millis(32)).await;
+                        if !desktop.is_sidebar_area_occluded() {
+                            let c = desktop.clone();
+                            desktop.on_ui_thread(move || {
+                                let current = c.state.lock().desktop_return_seq();
+                                if current == Some(seq) {
+                                    c.sink_to_desktop_in_place();
+                                }
+                            });
+                        }
+                    }
+                    continue;
                 }
                 let (resting, was_occ, edge) = {
                     let st = desktop.state.lock();
@@ -1074,18 +1103,15 @@ impl AppCore {
         }
         self.post_to_notify_overlay(payload);
 
-        let (panel_left, panel_top, panel_w, panel_h) = Self::bounds_for_columns(crate::notification::OVERLAY_COLUMNS);
         let content_h = if measured_h > 10.0 { measured_h } else { est_h };
-        let win_h = (content_h + 28.0).clamp(80.0, panel_h);
-        let bottom_right = settings
-            .notification_position
-            .eq_ignore_ascii_case("BottomRight");
-        let win_top = if bottom_right {
-            (panel_top + panel_h - win_h).max(panel_top)
-        } else {
-            (panel_top - 10.0).max(0.0)
-        };
+        self.position_notification(nh, &settings.notification_position, content_h);
+    }
 
+    fn position_notification(&self, nh: isize, position: &str, content_h: f64) {
+        let (panel_left, win_top, panel_w, win_h) = popup_bounds(
+            Self::bounds_for_columns(crate::notification::OVERLAY_COLUMNS),
+            primary_screen_metrics().work_left_dip, position, content_h,
+        );
         self.on_ui_thread(move || {
             let hwnd = HWND(nh as *mut c_void);
             show_notify_overlay_topmost(hwnd, panel_left, win_top, panel_w, win_h);
@@ -1261,7 +1287,9 @@ impl AppCore {
     }
 
     pub fn panel_bounds_dip(&self) -> (f64, f64, f64, f64) {
-        let columns = self.state.lock().settings.columns;
+        let st = self.state.lock();
+        let columns = st.settings.layout_columns(st.is_floating_overlay);
+        drop(st);
         Self::bounds_for_columns(columns)
     }
 
@@ -1389,7 +1417,9 @@ impl AppCore {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "wall.jpg".to_string());
-        let token = short_hash(&path_str);
+        // Windows 可能原地改写同一路径的壁纸。文件内容更新后让前端重建缓存。
+        let modified = path.metadata().and_then(|m| m.modified()).ok();
+        let token = short_hash(&format!("{path_str}|{modified:?}"));
         let url = format!(
             "http://m1asset.localhost/wallpaper/{}/{}",
             token,
@@ -1824,7 +1854,7 @@ impl AppCore {
     fn perform_show_on_desktop_layer(self: &Arc<Self>) {
         self.absorb_standalone_banners_into_sidebar();
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
-        let (left, top, width, height) = self.panel_bounds_dip();
+        let (left, top, width, height) = Self::bounds_for_columns(self.state.lock().settings.columns);
         let bounds_px = Self::panel_bounds_px((left, top, width, height));
         let h_raw = {
             let mut st = self.state.lock();
@@ -1999,6 +2029,7 @@ impl AppCore {
         }
 
         self.start_floating_dismiss_watch();
+        self.desktop_changed.notify_one();
         self.sync_audio_spectrum_active();
 
         let c_tel = self.clone();
@@ -2022,7 +2053,7 @@ impl AppCore {
         self.hide_fallback_gen.fetch_add(1, Ordering::SeqCst);
         self.elevate_fallback_gen.fetch_add(1, Ordering::SeqCst);
 
-        let (left, top, width, height) = self.panel_bounds_dip();
+        let (left, top, width, height) = Self::bounds_for_columns(self.state.lock().settings.columns);
         let bounds_px = Self::panel_bounds_px((left, top, width, height));
         let h_raw = {
             let mut st = self.state.lock();
@@ -2554,31 +2585,29 @@ impl AppCore {
         }
     }
 
-    fn set_columns(&self, requested_cols: i32) {
+    fn set_columns(&self, requested_cols: i32, sidebar: bool) {
         let m = primary_screen_metrics();
-        let max_cols =
-            get_max_allowed_columns(self.license.current().is_pro, m.work_width_dip());
+        let max_cols = get_max_allowed_columns(self.license.current().is_pro, m.work_width_dip());
         let cols = requested_cols.clamp(MIN_COLS, max_cols);
-
-        let (changed, is_open, is_elevating, is_resting, h_raw) = {
+        let changed = {
             let mut st = self.state.lock();
-            if st.settings.columns == cols {
-                return;
-            }
-            st.settings.columns = cols;
+            if sidebar && !st.settings.independent_sidebar { return; }
+            let before = st.settings.layout_columns(st.is_floating_overlay);
+            let target = if sidebar { &mut st.settings.sidebar_columns } else { &mut st.settings.columns };
+            if *target == cols { return; }
+            *target = cols;
             self.storage.save_json("settings.json", &st.settings);
-            (
-                true,
-                st.is_open,
-                st.is_elevating,
-                st.settings.desktop_always_visible && !st.is_floating_overlay,
-                st.hwnd,
-            )
+            before != st.settings.layout_columns(st.is_floating_overlay)
         };
-        if !changed {
-            return;
-        }
+        if changed { self.resize_layout(); }
+        self.broadcast_settings_patched();
+    }
 
+    fn resize_layout(&self) {
+        let (is_open, is_elevating, is_resting, h_raw) = {
+            let st = self.state.lock();
+            (st.is_open, st.is_elevating, st.settings.desktop_always_visible && !st.is_floating_overlay, st.hwnd)
+        };
         let (left, top, width, height) = self.panel_bounds_dip();
         if is_resting {
             let bounds_px = Self::panel_bounds_px((left, top, width, height));
@@ -2596,7 +2625,6 @@ impl AppCore {
             self.push_wallpaper_info();
             self.sync_over_app_state(false);
         }
-        self.broadcast_settings_patched();
     }
 
     fn prepare_media_payload(&self, mut media: MediaSnapshot, force_cover: bool) -> Value {
@@ -3267,9 +3295,35 @@ impl AppCore {
                     });
                 }
             }
+            "restoreDefaultLayout" => {
+                let is_pro = self.license.current().is_pro;
+                let max_cols = get_max_allowed_columns(is_pro, primary_screen_metrics().work_width_dip());
+                let saved = {
+                    let mut st = self.state.lock();
+                    let mut next = st.settings.clone();
+                    next.restore_default_layout(is_pro, max_cols);
+                    if self.storage.save_json("settings.json", &next) {
+                        st.settings = next;
+                        Some(st.settings.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(settings) = saved {
+                    self.capture.clear_hotkeys();
+                    self.sync_app_usage();
+                    self.resize_layout();
+                    self.post_to_web(json!({
+                        "type": "settingsPatched", "settings": settings, "layoutRestored": true
+                    }));
+                    self.sync_audio_spectrum_active();
+                } else {
+                    self.post_to_web(json!({ "type": "layoutRestoreFailed" }));
+                }
+            }
             "setColumns" => {
                 if let Some(cols) = msg.get("cols").and_then(Value::as_i64) {
-                    self.set_columns(cols as i32);
+                    self.set_columns(cols as i32, msg["sidebar"].as_bool().unwrap_or(false));
                 }
             }
             "metricsVisibility" => {
@@ -3302,11 +3356,14 @@ impl AppCore {
                     if let Ok(parsed) =
                         serde_json::from_value::<Vec<WidgetInstance>>(w_val.clone())
                     {
-                        let has_capture = parsed
-                            .iter()
-                            .any(|w| w.type_id.eq_ignore_ascii_case("plugin.capture"));
                         let mut st = self.state.lock();
-                        st.settings.widgets = parsed;
+                        if msg["sidebar"].as_bool().unwrap_or(false) {
+                            if !st.settings.independent_sidebar { return; }
+                            st.settings.sidebar_widgets = parsed;
+                        } else {
+                            st.settings.widgets = parsed;
+                        }
+                        let has_capture = st.settings.has_widget("plugin.capture");
                         self.storage.save_json("settings.json", &st.settings);
                         drop(st);
                         self.sync_app_usage();
@@ -3362,6 +3419,19 @@ impl AppCore {
                     return;
                 };
                 match key {
+                    "independentSidebar" => {
+                        if val && !self.license.current().is_pro {
+                            self.broadcast_settings_patched();
+                            return;
+                        }
+                        {
+                            let mut st = self.state.lock();
+                            st.settings.independent_sidebar = val;
+                            self.storage.save_json("settings.json", &st.settings);
+                        }
+                        self.sync_app_usage();
+                        self.resize_layout();
+                    }
                     "desktopAlwaysVisible" => {
                         {
                             let mut st = self.state.lock();
@@ -3476,11 +3546,7 @@ impl AppCore {
                 if let Some(pos) = msg.get("position").and_then(Value::as_str) {
                     {
                         let mut st = self.state.lock();
-                        st.settings.notification_position = if pos.eq_ignore_ascii_case("BottomRight") {
-                            "BottomRight".to_string()
-                        } else {
-                            "TopRight".to_string()
-                        };
+                        st.settings.notification_position = crate::notification::popup_position(pos).into();
                         self.storage.save_json("settings.json", &st.settings);
                     }
                     self.broadcast_settings_patched();
@@ -3782,28 +3848,13 @@ impl AppCore {
             "overlayMeasuredHeight" => {
                 let h = msg.get("heightDip").and_then(Value::as_f64).unwrap_or(0.0);
                 if h > 10.0 && self.has_overlay() {
-                    let (nh, bottom_right) = {
+                    let (nh, position) = {
                         let mut st = self.state.lock();
                         st.notify_measured_h_dip = h;
-                        (
-                            st.notify_hwnd,
-                            st.settings
-                                .notification_position
-                                .eq_ignore_ascii_case("BottomRight"),
-                        )
+                        (st.notify_hwnd, st.settings.notification_position.clone())
                     };
                     if nh != 0 {
-                        let (panel_left, panel_top, panel_w, panel_h) = Self::bounds_for_columns(crate::notification::OVERLAY_COLUMNS);
-                        let win_h = (h + 28.0).clamp(80.0, panel_h);
-                        let win_top = if bottom_right {
-                            (panel_top + panel_h - win_h).max(panel_top)
-                        } else {
-                            (panel_top - 10.0).max(0.0)
-                        };
-                        self.on_ui_thread(move || {
-                            let hwnd = HWND(nh as *mut c_void);
-                            show_notify_overlay_topmost(hwnd, panel_left, win_top, panel_w, win_h);
-                        });
+                        self.position_notification(nh, &position, h);
                     }
                 }
             }
@@ -4624,6 +4675,33 @@ impl AppCore {
 }
 
 // 桌面与侧滑模式共用工作区右边界，组件内边距由前端保留。
+// 首次估高和实际测高共用停靠规则，避免通知更新时跳回右侧。
+fn popup_bounds(
+    (right_x, top, width, height): (f64, f64, f64, f64),
+    work_left: f64, position: &str, content_h: f64,
+) -> (f64, f64, f64, f64) {
+    let pos = crate::notification::popup_position(position);
+    let h = (content_h + 28.0).clamp(80.0, height);
+    let x = if pos.ends_with("Left") { work_left } else { right_x };
+    let y = if pos.starts_with("Bottom") { top + height - h } else { (top - 10.0).max(0.0) };
+    (x, y, width, h)
+}
+
+#[test]
+fn popup_corners_keep_anchor_after_resize() {
+    for (pos, x, bottom) in [
+        ("TopLeft", 48., false), ("BottomLeft", 48., true),
+        ("TopRight", 900., false), ("BottomRight", 900., true),
+        ("invalid", 900., false),
+    ] {
+        for content in [40., 230., 1500.] {
+            let (left, y, w, h) = popup_bounds((900., 30., 356., 800.), 48., pos, content);
+            assert_eq!((left, w), (x, 356.));
+            assert_eq!(if bottom { y + h } else { y }, if bottom { 830. } else { 20. });
+        }
+    }
+}
+
 fn panel_left_dip(work_right: f64, width: f64) -> f64 {
     work_right - width
 }
@@ -4685,15 +4763,19 @@ fn uninstall_desktop_events() {
 fn install_desktop_events(core: &Arc<AppCore>) {
     use windows::Win32::UI::WindowsAndMessaging::{
         EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-        EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT,
+        EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_OBJECT_CLOAKED,
+        EVENT_OBJECT_UNCLOAKED, WINEVENT_OUTOFCONTEXT,
     };
     uninstall_desktop_events();
     let mut hooks = Vec::new();
-    for (start, end) in [
+    let events = [
         (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
         (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
         (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-    ] {
+        (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
+        (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+    ];
+    for (start, end) in events {
         let hook = unsafe {
             SetWinEventHook(start, end, None, Some(desktop_event), 0, 0, WINEVENT_OUTOFCONTEXT)
         };
@@ -4701,7 +4783,7 @@ fn install_desktop_events(core: &Arc<AppCore>) {
             hooks.push(hook);
         }
     }
-    core.desktop_hooks_ready.store(hooks.len() == 3, Ordering::Relaxed);
+    core.desktop_hooks_ready.store(hooks.len() == events.len(), Ordering::Relaxed);
     DESKTOP_HOOKS.with(|slot| slot.replace((Arc::downgrade(core), hooks)));
 }
 
@@ -4824,9 +4906,17 @@ unsafe extern "system" fn sidebar_subclass_proc(
                 if active_state == 0 {
                     Arc::increment_strong_count(core_ptr);
                     let arc_core = Arc::from_raw(core_ptr);
+                    let seq = core.state.lock().desktop_return_seq();
+                    let wait_for_desktop = seq.is_some() && core.is_cursor_inside_panel_bounds();
+                    if wait_for_desktop {
+                        core.desktop_changed.notify_one();
+                    }
                     tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                        arc_core.on_window_deactivated();
+                        let delay = if wait_for_desktop { 150 } else { 10 };
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        if !wait_for_desktop || arc_core.state.lock().desktop_return_seq() == seq {
+                            arc_core.on_window_deactivated();
+                        }
                     });
                 }
             }

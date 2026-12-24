@@ -130,6 +130,7 @@ export function mount(el, ctx) {
   }
 
   async function fetchWithTimeout(url, asText = false) {
+    if (unmounted) throw new Error("组件已卸载");
     const ctrl = new AbortController();
     inflight.add(ctrl);
     const tid = setTimeout(() => ctrl.abort(), 7000);
@@ -246,6 +247,7 @@ export function mount(el, ctx) {
     if (isPreview) return;
     if (!force) {
       const cached = await readCached("fx.json");
+      if (unmounted) return;
       if (cached?.data?.rates) {
         fxData = cached.data;
         if (Date.now() - (cached.ts || 0) < FX_TTL) {
@@ -385,6 +387,27 @@ export function mount(el, ctx) {
   function render() {
     const sz = ctx.instance.size || "Medium";
     el.dataset.size = sz;
+    if (ctx.fxOnly) {
+      const options = code => CURRENCIES.map(c =>
+        `<option value="${c.code}"${code === c.code ? " selected" : ""}>${c.code}</option>`).join("");
+      root.innerHTML = `<div class="tb-fx">
+        <select aria-label="原币种" data-fx-base>${options(cfg.fxBase)}</select>
+        <input aria-label="金额" type="text" inputmode="decimal" autocomplete="off" data-fx-amt value="${esc(cfg.fxAmount)}">
+        <select aria-label="目标币种" data-fx-target>${options(cfg.fxTarget)}</select>
+        <output></output>
+        <button class="fin-chip-btn" type="button" data-act="swap-fx">互换</button>
+        <small>${esc(fxData.date)}</small></div>`;
+      const amount = root.querySelector("[data-fx-amt]");
+      const update = () => {
+        const raw = amount.value.trim();
+        const value = /^(?:\d+\.?\d*|\.\d+)$/.test(raw) ? Number(raw) : NaN;
+        root.querySelector("output").textContent = Number.isFinite(value) && value >= 0
+          ? fmtNum(convertFx(value, cfg.fxBase, cfg.fxTarget), 4) : "—";
+      };
+      amount.addEventListener("input", update);
+      update();
+      return;
+    }
     const activeStock = getActiveStock();
     const activeOil = getActiveOil();
     const modeIcon = cfg.tab === "fx" ? ICON_FX : cfg.tab === "oil" ? ICON_OIL : ICON_STOCK;
@@ -778,7 +801,7 @@ export function mount(el, ctx) {
       if (Number.isFinite(v) && v > 0) {
         cfg.fxAmount = v;
         persist();
-        render();
+        if (!ctx.fxOnly) render();
       }
     }
   });

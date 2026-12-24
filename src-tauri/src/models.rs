@@ -234,6 +234,12 @@ pub struct AppSettings {
     pub config_version: i32,
     #[serde(default = "default_columns")]
     pub columns: i32,
+    #[serde(default = "default_true")]
+    pub independent_sidebar: bool,
+    #[serde(default = "default_columns")]
+    pub sidebar_columns: i32,
+    #[serde(default = "AppSettings::default_sidebar_widgets")]
+    pub sidebar_widgets: Vec<WidgetInstance>,
     #[serde(default)]
     pub theme: ThemeMode,
     #[serde(default)]
@@ -331,21 +337,85 @@ pub const LEGACY_BUILTIN_PLUGIN_IDS: [&str; 17] = [
 ];
 
 impl AppSettings {
+    pub fn layout_columns(&self, floating: bool) -> i32 {
+        if self.independent_sidebar && (floating || !self.desktop_always_visible) {
+            self.sidebar_columns
+        } else {
+            self.columns
+        }
+    }
+
+    pub fn has_widget(&self, id: &str) -> bool {
+        self.widgets.iter().chain(self.sidebar_widgets.iter().filter(|_| self.independent_sidebar))
+            .any(|w| w.type_id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn restore_default_layout(&mut self, is_pro: bool, max_columns: i32) {
+        // 复用已有实例标识和配置，清除原排列的堆叠关系。
+        fn restore(current: &mut Vec<WidgetInstance>, mut defaults: Vec<WidgetInstance>) {
+            for widget in &mut defaults {
+                let previous = current.iter().find(|w| w.id == widget.id && w.type_id == widget.type_id)
+                    .or_else(|| current.iter().find(|w| w.type_id == widget.type_id));
+                if let Some(old) = previous {
+                    widget.id.clone_from(&old.id);
+                    widget.config.clone_from(&old.config);
+                }
+            }
+            *current = defaults;
+        }
+
+        let defaults = Self::defaults_for_edition(is_pro);
+        self.independent_sidebar = defaults.independent_sidebar;
+        self.columns = defaults.columns.min(max_columns);
+        self.sidebar_columns = defaults.sidebar_columns.min(max_columns);
+        restore(&mut self.widgets, defaults.widgets);
+        restore(&mut self.sidebar_widgets, defaults.sidebar_widgets);
+    }
+
+    pub fn defaults_for_edition(is_pro: bool) -> Self {
+        let mut settings = Self::create_default();
+        if !is_pro {
+            settings.independent_sidebar = false;
+            settings.columns = settings.sidebar_columns;
+            settings.widgets = Self::layout("w", Self::compact_layout());
+        }
+        settings
+    }
+
     pub fn default_widgets() -> Vec<WidgetInstance> {
-        vec![
-            WidgetInstance::new("w-clock", "plugin.clock", WidgetSize::Slim, 0),
-            WidgetInstance::new("w-shortcuts", "plugin.shortcuts", WidgetSize::Slim, 1),
-            WidgetInstance::new("w-weather", "plugin.weather", WidgetSize::Medium, 2),
-            WidgetInstance::new("w-calendar", "plugin.calendar", WidgetSize::Medium, 3),
-            WidgetInstance::new("w-music", "plugin.music", WidgetSize::Medium, 4),
-            WidgetInstance::new("w-sysmon", "plugin.sysmon", WidgetSize::Medium, 5),
+        use WidgetSize::*;
+        Self::layout("w", &[
+            ("clock", Small), ("battery", Small), ("calendar", Medium),
+            ("photos", Medium), ("music", Medium), ("reminders", Medium),
+            ("sysmon", Medium), ("appusage", Large), ("weather", Large),
+        ])
+    }
+
+    pub fn default_sidebar_widgets() -> Vec<WidgetInstance> {
+        Self::layout("side", Self::compact_layout())
+    }
+
+    fn compact_layout() -> &'static [(&'static str, WidgetSize)] {
+        use WidgetSize::*;
+        &[
+            ("clock", Small), ("battery", Small), ("music", Medium),
+            ("appusage", Medium), ("dailyfeed", Large),
         ]
+    }
+
+    fn layout(prefix: &str, items: &[(&str, WidgetSize)]) -> Vec<WidgetInstance> {
+        items.iter().enumerate().map(|(i, (name, size))| {
+            WidgetInstance::new(&format!("{prefix}-{name}"), &format!("plugin.{name}"), size.clone(), i as i32)
+        }).collect()
     }
 
     pub fn create_default() -> Self {
         Self {
-            config_version: 7,
-            columns: 2,
+            config_version: 8,
+            columns: 4,
+            independent_sidebar: true,
+            sidebar_columns: default_columns(),
+            sidebar_widgets: Self::default_sidebar_widgets(),
             theme: ThemeMode::System,
             pin_mode: PinMode::DesktopLayer,
             desktop_always_visible: true,
@@ -768,4 +838,96 @@ pub struct CalendarIcsEvent {
     pub date: String,
     pub summary: String,
     pub badge: String,
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn auto_update_defaults_on_and_respects_opt_out() {
+        let defaults = AppSettings::create_default();
+        assert!(defaults.auto_update_enabled);
+        let mut legacy = serde_json::to_value(defaults).unwrap();
+        legacy.as_object_mut().unwrap().remove("autoUpdateEnabled");
+        assert!(serde_json::from_value::<AppSettings>(legacy.clone()).unwrap().auto_update_enabled);
+        legacy["autoUpdateEnabled"] = false.into();
+        assert!(!serde_json::from_value::<AppSettings>(legacy).unwrap().auto_update_enabled);
+    }
+
+    #[test]
+    fn restore_both_layouts_preserves_widget_data() {
+        use WidgetSize::*;
+        let mut s = AppSettings::create_default();
+        s.independent_sidebar = false;
+        s.columns = 6;
+        s.sidebar_columns = 5;
+        s.sidebar_widgets.clear();
+        s.widgets.reverse();
+        let clock = s.widgets.last_mut().unwrap();
+        clock.id = "custom-clock".into();
+        clock.config.insert("seconds".into(), "false".into());
+        clock.stack_id = Some("stack".into());
+        clock.size = Medium;
+        s.notification_position = "BottomLeft".into();
+        s.restore_default_layout(true, 6);
+        assert!(s.independent_sidebar);
+        assert_eq!((s.columns, s.sidebar_columns), (4, 2));
+        let layout = |items: &[WidgetInstance]| items.iter().enumerate().map(|(i, w)| {
+            assert_eq!(w.order, i as i32);
+            assert!(w.stack_id.is_none());
+            (w.type_id.clone(), w.size)
+        }).collect::<Vec<_>>();
+        assert_eq!(layout(&s.widgets), layout(&AppSettings::default_widgets()));
+        assert_eq!(layout(&s.sidebar_widgets), layout(&AppSettings::default_sidebar_widgets()));
+        assert_eq!(s.widgets[0].id, "custom-clock");
+        assert_eq!(s.widgets[0].config["seconds"], "false");
+        assert_eq!(s.notification_position, "BottomLeft");
+        s.restore_default_layout(true, 3);
+        assert_eq!((s.columns, s.sidebar_columns), (3, 2));
+    }
+
+    #[test]
+    fn free_layout_starts_and_resets_with_one_compact_grid() {
+        let mut s = AppSettings::defaults_for_edition(false);
+        for _ in 0..2 {
+            assert!(s.desktop_always_visible && !s.independent_sidebar);
+            assert_eq!((s.columns, s.sidebar_columns), (2, 2));
+            assert_eq!(s.widgets.len(), 5);
+            for (w, expected) in s.widgets.iter().zip(AppSettings::default_sidebar_widgets()) {
+                assert_eq!((w.type_id.as_str(), w.size), (expected.type_id.as_str(), expected.size));
+            }
+            s.columns = 3;
+            s.widgets.clear();
+            s.restore_default_layout(false, 3);
+        }
+    }
+
+    #[test]
+    fn separate_and_shared_columns() {
+        let mut s = AppSettings::create_default();
+        assert_eq!((s.layout_columns(false), s.layout_columns(true)), (4, 2));
+        assert_eq!((s.widgets.len(), s.sidebar_widgets.len()), (9, 5));
+        s.sidebar_columns = 3;
+        s.independent_sidebar = false;
+        assert_eq!(s.layout_columns(true), 4);
+        s.independent_sidebar = true;
+        s.desktop_always_visible = false;
+        assert_eq!(s.layout_columns(false), 3);
+    }
+
+    #[test]
+    fn old_layout_and_empty_sidebar_survive_round_trip() {
+        let mut old = serde_json::to_value(AppSettings::create_default()).unwrap();
+        for key in ["independentSidebar", "sidebarColumns", "sidebarWidgets"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        old["columns"] = 5.into();
+        let mut s: AppSettings = serde_json::from_value(old).unwrap();
+        assert_eq!((s.layout_columns(false), s.layout_columns(true)), (5, 2));
+        s.sidebar_widgets.clear();
+        let copy: AppSettings = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+        assert!(copy.sidebar_widgets.is_empty());
+        assert_eq!(copy.widgets.len(), 9);
+    }
 }

@@ -401,7 +401,7 @@ mod tests {
             .join("plugins");
         let mut manifests = Vec::new();
         collect_manifests(&plugins_dir, &mut manifests);
-        assert_eq!(manifests.len(), 26, "expected 26 built-in plugin manifests");
+        assert_eq!(manifests.len(), 27, "expected 27 built-in plugin manifests");
 
         for mf in manifests {
             let text = fs::read_to_string(&mf).expect("read plugin.json");

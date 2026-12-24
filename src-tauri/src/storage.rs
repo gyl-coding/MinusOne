@@ -163,17 +163,21 @@ impl StorageService {
         atomic_write_bytes(&path, content.as_bytes())
     }
 
-    pub fn load_and_migrate_settings(&self) -> AppSettings {
+    pub fn load_and_migrate_settings(&self, is_pro: bool) -> AppSettings {
         let mut s: AppSettings = self
             .load_json("settings.json")
-            .unwrap_or_else(AppSettings::create_default);
+            .unwrap_or_else(|| AppSettings::defaults_for_edition(is_pro));
 
-        if s.widgets.is_empty() {
+        if s.config_version < 8 && s.widgets.is_empty() {
             s.widgets = AppSettings::default_widgets();
         }
 
         let mut dirty = false;
 
+        if s.config_version < 8 {
+            // 旧布局保留为桌面布局，侧滑由反序列化默认值初始化。
+            dirty = true;
+        }
         if s.config_version < 1 {
             s.transparent_background = true;
             s.config_version = 1;
@@ -311,6 +315,8 @@ impl StorageService {
             s.settings_open_mode = "window".to_string();
             dirty = true;
         }
+
+        s.config_version = s.config_version.max(8);
 
         // 将旧版内置组件 typeId 与独立配置文件自动迁移为统一插件格式，保障老用户零数据丢失
         for w in &mut s.widgets {

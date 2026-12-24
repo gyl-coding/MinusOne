@@ -19,9 +19,11 @@ export function createPluginSettings(postHost, panelState = null) {
     const plugins = panelState ? panelState.plugins : groups;
     for (const plugin of plugins || []) {
       if (!plugin.settings?.length) continue;
-      const group = element("div", panelState ? "ctl-row" : "st-group");
+      const group = element("section", "plugin-card");
+      group.dataset.plugin = plugin.id;
       const { name } = getPluginLocalizedMeta(plugin.id, plugin.name);
-      group.append(element("div", panelState ? "ctl-label" : "st-group-title", name));
+      group.setAttribute("aria-label", name);
+      group.append(element("h3", "plugin-name", name));
       const valueOf = field => {
         const current = panelState ? panelState.pluginConfigs[plugin.id]?.[field.key] : field.value;
         return typeof current === "boolean" ? current : !!field.default;

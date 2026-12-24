@@ -45,12 +45,21 @@ export function mount(el, ctx) {
   const searchIn = root.querySelector(".cb-search-in");
   const listEl = root.querySelector(".cb-list");
 
+  // 工具箱已有标题，合并计数与清空按钮，避免重复占一行。
+  const actions = root.querySelector(".cb-head-r");
+  if (ctx.toolNav) {
+    ctx.toolNav.append(actions);
+    actions.style.marginLeft = "auto";
+    root.querySelector(".cb-head").remove();
+  }
+
   function getItems() {
     return ctx.clipboard?.getItems() || [];
   }
 
   function render() {
     const sz = ctx.instance.size || "Medium";
+    if (ctx.toolNav) actions.style.display = sz === "Slim" || sz === "Small" ? "none" : "";
     const all = getItems();
     cntEl.textContent = `${all.length}/50`;
     clearBtn.style.display = all.some(x => !x.pinned) ? "" : "none";
@@ -154,6 +163,7 @@ export function mount(el, ctx) {
     tickClock: render,
     unmount() {
       if (copiedTimer) clearTimeout(copiedTimer);
+      if (ctx.toolNav) actions.remove();
       root.remove();
     }
   };

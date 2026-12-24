@@ -339,6 +339,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 │   └── sign-license.ps1                  # 激活码签发（私钥不入库）
 ├── plugins\                              # 全部 25 个独立 Web 小组件插件源码目录（按需加载，零 DLL）
 │   ├── BatteryPlugin\                    # 电量（本机电源 + 蓝牙外设）
+│   ├── ToolboxPlugin\                    # 工具箱（八种工具按需切换）
 │   ├── CalculatorPlugin\                 # 计算器（递归下降解析，零 eval）
 │   ├── CalendarPlugin\                   # 日历（农历/节气/休班/.ics 订阅）
 │   ├── CapturePlugin\                    # 截图工具（全屏/选区/自动滚动无缝拼接长图/标注/固定到桌面贴图/本地 GIF 录屏）
