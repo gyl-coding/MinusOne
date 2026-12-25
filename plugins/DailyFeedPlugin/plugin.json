@@ -10,5 +10,23 @@
   "defaultSize": "Large",
   "isProOnly": false,
   "createdAt": "2026-12-18T15:00:04+08:00",
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "阅读与影音",
+  "settings": [
+    {
+      "type": "select",
+      "key": "tab",
+      "label": "热榜频道",
+      "default": "weibo",
+      "options": {
+        "weibo": "微博",
+        "zhihu": "知乎",
+        "bilibili": "B站",
+        "ithome": "IT之家",
+        "60s": "60秒",
+        "history": "历史今天"
+      },
+      "cardEditable": true
+    }
+  ]
 }

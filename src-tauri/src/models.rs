@@ -525,19 +525,51 @@ impl LicenseStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PluginSwitch {
+pub struct PluginField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_on_enable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<String>,
     pub key: String,
     pub label: String,
-    pub default: bool,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub default: serde_json::Value,
+    #[serde(flatten)]
+    pub meta: serde_json::Map<String, serde_json::Value>,
 }
 
-impl PluginSwitch {
-    pub fn value(&self, cfg: &serde_json::Value) -> bool {
-        cfg[&self.key].as_bool().unwrap_or(self.default)
+impl PluginField {
+    pub fn accepts(&self, value: &serde_json::Value) -> bool {
+        let limit = |key: &str, fallback| self.meta.get(key).and_then(|v| v.as_f64()).unwrap_or(fallback);
+        let option = |v: &serde_json::Value| v.as_str().is_some_and(|k|
+            self.meta.get("options").and_then(|o| o.get(k)).is_some_and(|v| v.is_string()));
+        match self.kind.as_str() {
+            "switch" => value.is_boolean(),
+            "number" | "slider" => value.as_f64().is_some_and(|v| {
+                let min = limit("min", 0.);
+                let step = limit("step", 1.);
+                let n = (v - min) / step;
+                step > 0. && v >= min && v <= limit("max", 100.) && (n.round() - n).abs() < 1e-8
+            }),
+            "text" => value.as_str().is_some_and(|s| s.len() <= 4096),
+            "url" => value.as_str().is_some_and(|s| s.is_empty() || (s.len() <= 4096 &&
+                tauri::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host()))),
+            "select" => option(value),
+            "layouts" => self.default.as_object().is_some_and(|obj| obj.keys().all(|k| option(&value[k]))),
+            "slots" | "tags" | "sortableList" | "multiSelect" | "editableList" => value.as_array().is_some_and(|a| {
+                let len = a.len() as f64;
+                len >= limit("min", 0.) && len <= limit("max", 1024.) &&
+                match self.kind.as_str() {
+                    "slots" => self.default.as_array().is_some_and(|d| d.len() == a.len()) && a.iter().all(option),
+                    "tags" => a.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 256)),
+                    "editableList" => self.meta.get("columns").and_then(|v| v.as_object()).is_some_and(|cols|
+                        a.iter().all(|x| cols.keys().all(|k| x[k].as_str().is_some_and(|s| !s.trim().is_empty())))),
+                    _ => a.iter().enumerate().all(|(i,x)| option(x) && !a[..i].contains(x)),
+                }
+            }),
+            _ => false,
+        }
     }
 }
 
@@ -545,7 +577,9 @@ impl PluginSwitch {
 #[serde(rename_all = "camelCase")]
 pub struct WebPluginDescriptor {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settings: Vec<PluginSwitch>,
+    pub settings: Vec<PluginField>,
+    #[serde(default)]
+    pub settings_category: String,
     pub id: String,
     pub name: String,
     pub description: String,

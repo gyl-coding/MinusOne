@@ -9,5 +9,166 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "快捷操作与工具",
+  "settings": [
+    {
+      "type": "editableList",
+      "key": "items",
+      "label": "快捷入口",
+      "default": [
+        {
+          "id": "wt",
+          "name": "终端",
+          "target": "wt.exe",
+          "color": "#0a84ff",
+          "iconKey": "term"
+        },
+        {
+          "id": "explorer",
+          "name": "文件",
+          "target": "explorer.exe",
+          "color": "#32d74b",
+          "iconKey": "folder"
+        },
+        {
+          "id": "calc",
+          "name": "计算器",
+          "target": "calc.exe",
+          "color": "#ff9f0a",
+          "iconKey": "calc"
+        },
+        {
+          "id": "notepad",
+          "name": "记事本",
+          "target": "notepad.exe",
+          "color": "#bf5af2",
+          "iconKey": "note"
+        },
+        {
+          "id": "snip",
+          "name": "截图",
+          "target": "snippingtool.exe",
+          "color": "#ff375f",
+          "iconKey": "snip"
+        },
+        {
+          "id": "taskmgr",
+          "name": "任务管理",
+          "target": "taskmgr.exe",
+          "color": "#64d2ff",
+          "iconKey": "cpu"
+        },
+        {
+          "id": "mspaint",
+          "name": "画图",
+          "target": "mspaint.exe",
+          "color": "#ffd60a",
+          "iconKey": "paint"
+        },
+        {
+          "id": "mstsc",
+          "name": "远程桌面",
+          "target": "mstsc.exe",
+          "color": "#5e5ce6",
+          "iconKey": "pc"
+        }
+      ],
+      "presets": [
+        {
+          "id": "wt",
+          "name": "终端",
+          "target": "wt.exe",
+          "color": "#0a84ff",
+          "iconKey": "term"
+        },
+        {
+          "id": "explorer",
+          "name": "文件",
+          "target": "explorer.exe",
+          "color": "#32d74b",
+          "iconKey": "folder"
+        },
+        {
+          "id": "calc",
+          "name": "计算器",
+          "target": "calc.exe",
+          "color": "#ff9f0a",
+          "iconKey": "calc"
+        },
+        {
+          "id": "notepad",
+          "name": "记事本",
+          "target": "notepad.exe",
+          "color": "#bf5af2",
+          "iconKey": "note"
+        },
+        {
+          "id": "snip",
+          "name": "截图",
+          "target": "snippingtool.exe",
+          "color": "#ff375f",
+          "iconKey": "snip"
+        },
+        {
+          "id": "taskmgr",
+          "name": "任务管理",
+          "target": "taskmgr.exe",
+          "color": "#64d2ff",
+          "iconKey": "cpu"
+        },
+        {
+          "id": "mspaint",
+          "name": "画图",
+          "target": "mspaint.exe",
+          "color": "#ffd60a",
+          "iconKey": "paint"
+        },
+        {
+          "id": "mstsc",
+          "name": "远程桌面",
+          "target": "mstsc.exe",
+          "color": "#5e5ce6",
+          "iconKey": "pc"
+        },
+        {
+          "id": "control",
+          "name": "控制面板",
+          "target": "control.exe",
+          "color": "#30d158",
+          "iconKey": "sliders"
+        },
+        {
+          "id": "cmd",
+          "name": "命令行",
+          "target": "cmd.exe",
+          "color": "#8e8e93",
+          "iconKey": "term"
+        },
+        {
+          "id": "cleanmgr",
+          "name": "磁盘清理",
+          "target": "cleanmgr.exe",
+          "color": "#ff9f0a",
+          "iconKey": "disk"
+        },
+        {
+          "id": "msinfo",
+          "name": "系统信息",
+          "target": "msinfo32.exe",
+          "color": "#0a84ff",
+          "iconKey": "info"
+        }
+      ],
+      "columns": {
+        "name": "名称",
+        "target": "网址或程序路径"
+      },
+      "min": 1,
+      "picker": {
+        "event": "quickLinkPicked",
+        "label": "选择应用"
+      }
+    }
+  ]
 }

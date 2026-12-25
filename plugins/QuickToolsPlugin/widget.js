@@ -471,7 +471,6 @@ export function mount(el, ctx) {
             <button type="button" class="qtl-pwd-box" data-act="copy-pwd" title="点击复制">${esc(copiedHint || curPwd)}</button>
             <div class="qtl-len-row">
               <span>长度 ${cfg.pwdLen}</span>
-              <input type="range" class="qtl-rng" data-pwd-len min="8" max="32" value="${cfg.pwdLen}" />
             </div>
             <div class="qtl-str-bar"><i class="${strInfo.cls}" style="width:${strInfo.pct}%"></i><span>${strInfo.label}</span></div>
           </div>`}`;
@@ -490,14 +489,7 @@ export function mount(el, ctx) {
             </div>
             <div class="qtl-len-row">
               <span>长度 ${cfg.pwdLen}</span>
-              <input type="range" class="qtl-rng" data-pwd-len min="8" max="32" value="${cfg.pwdLen}" />
               <em class="qtl-str-tag ${strInfo.cls}">${strInfo.label}</em>
-            </div>
-            <div class="qtl-opts">
-              <button type="button" class="qtl-opt${cfg.upper ? " is-on" : ""}" data-opt="upper">A-Z</button>
-              <button type="button" class="qtl-opt${cfg.lower ? " is-on" : ""}" data-opt="lower">a-z</button>
-              <button type="button" class="qtl-opt${cfg.num ? " is-on" : ""}" data-opt="num">0-9</button>
-              <button type="button" class="qtl-opt${cfg.sym ? " is-on" : ""}" data-opt="sym">!@#</button>
             </div>
           </div>`;
       } else if (cfg.tab === "qr") {
@@ -574,13 +566,6 @@ export function mount(el, ctx) {
             <span>密码长度：<b>${cfg.pwdLen}</b> 位</span>
             <em class="qtl-str-tag ${strInfo.cls}">强度：${strInfo.label}</em>
           </div>
-          <input type="range" class="qtl-rng lg" data-pwd-len min="8" max="32" value="${cfg.pwdLen}" />
-          <div class="qtl-opts lg">
-            <button type="button" class="qtl-opt${cfg.upper ? " is-on" : ""}" data-opt="upper">大写 A-Z</button>
-            <button type="button" class="qtl-opt${cfg.lower ? " is-on" : ""}" data-opt="lower">小写 a-z</button>
-            <button type="button" class="qtl-opt${cfg.num ? " is-on" : ""}" data-opt="num">数字 0-9</button>
-            <button type="button" class="qtl-opt${cfg.sym ? " is-on" : ""}" data-opt="sym">符号 !@#</button>
-          </div>
           <div class="qtl-lg-actions">
             <button type="button" class="qtl-act-btn" data-act="gen-pwd">${ICON_REFRESH}<span>重新生成</span></button>
             <button type="button" class="qtl-act-btn primary" data-act="copy-pwd">${copiedHint ? ICON_CHECK : ICON_COPY}<span>${copiedHint || "复制密码"}</span></button>
@@ -649,17 +634,6 @@ export function mount(el, ctx) {
       render();
       return;
     }
-    const optBtn = e.target.closest("[data-opt]");
-    if (optBtn) {
-      e.stopPropagation();
-      const k = optBtn.dataset.opt;
-      cfg[k] = !cfg[k];
-      if (!cfg.upper && !cfg.lower && !cfg.num && !cfg.sym) cfg[k] = true;
-      curPwd = generatePassword(cfg.pwdLen, cfg);
-      persist();
-      render();
-      return;
-    }
     const actEl = e.target.closest("[data-act]");
     if (!actEl) return;
     e.stopPropagation();
@@ -707,12 +681,7 @@ export function mount(el, ctx) {
 
   root.addEventListener("input", e => {
     if (ctx.isEditing?.()) return;
-    if (e.target.matches("[data-pwd-len]")) {
-      cfg.pwdLen = Number(e.target.value) || 16;
-      curPwd = generatePassword(cfg.pwdLen, cfg);
-      persist();
-      render();
-    } else if (e.target.matches("[data-qr-in]")) {
+    if (e.target.matches("[data-qr-in]")) {
       cfg.qrText = e.target.value;
       persist();
       const stage = root.querySelector(".qtl-qr-stage, .qtl-med-qr-r");
@@ -740,6 +709,13 @@ export function mount(el, ctx) {
   render();
 
   return {
+    onConfigUpdated(next) {
+      const keys = ["pwdLen", "upper", "lower", "num", "sym"];
+      if (!keys.some(k => k in next && cfg[k] !== next[k])) return;
+      for (const k of keys) if (k in next) cfg[k] = next[k];
+      curPwd = generatePassword(cfg.pwdLen, cfg);
+      render();
+    },
     onResize() {
       render();
     },

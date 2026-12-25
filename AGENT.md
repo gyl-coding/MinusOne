@@ -18,7 +18,7 @@
 
 ### 2.2 数据存储与 Microsoft Store / MSIX 兼容规范
 - **双模式存储策略（经由 `IStorageService` 统一管理）**：
-  - **独立安装 / 便携版（非 MSIX 且安装目录可写）**：所有用户数据（`settings.json`、`license.json`、便签）统一放在 **`<安装目录>\Data\`**，所有插件统一放在 **`<安装目录>\Plugins\`**，不向 C 盘或系统目录散落文件。
+  - **独立安装 / 便携版（非 MSIX 且安装目录可写）**：全局设置及桌面、侧栏布局存入 `Config\settings.json`，插件配置存入 `Config\<pluginId>.json`，授权存入 `Config\license.json`，设备注册和缓存保留在 `Data\`，所有插件统一放在 **`<安装目录>\Plugins\`**，不向 C 盘或系统目录散落文件。
   - **MSIX 商店版 / 只读目录**：MSIX 安装在只读的 `WindowsApps` 目录时，`StorageService` 自动切换至 `ApplicationData.Current.LocalFolder`，用户插件目录切换至 `LocalFolder\Plugins\`。
 - **合规开机自启**：所有自启逻辑必须经由 `IStartupService`（MSIX 下使用 `StartupTask`，任务 ID 为 `MinusOneStartupTask`；非打包回退 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）。**严禁默认开启开机自启**，必须由用户主动勾选。
 - **禁止商店版自更新**：后期构建商店版时需屏蔽任何内置下载 EXE 覆盖更新的功能（更新统一走商店渠道）。
@@ -160,10 +160,10 @@
 - **同步更新 `README.md` 组件一览（必填）**：每新增一款开放的小组件（无论官方新增或社区 PR 合入），必须在 `README.md` 下方的 `## 目前开放的组件与功能一览` 表格中追加该组件（填写组件名称、支持尺寸、默认尺寸与核心功能说明），并同步更新文档中的开放组件总数量与 §6 `plugins\` 目录列表。
 
 ### 4.4 独立配置与缓存目录规范（严禁散落，一插件一专属目录）
-1. **每个插件独立一个专属数据目录（`<安装目录>\Data\Plugins\<pluginId>\`）**：
-   - **个人设置文件（`config.json`）**：所有插件需要记住的个人设置、列表项、开关偏好等，必须通过 `ctx.getPluginConfig()` / `ctx.savePluginConfig(data)` 独立保存在 **`<安装目录>\Data\Plugins\<pluginId>\config.json`**（内置组件的扩展配置同理独立保存在 `<安装目录>\Data\Widgets\<typeId>\config.json`），不再堆入主程序的 `Data\settings.json`。
-   - **缓存数据目录（`cache\`）**：插件运行中产生的任何缓存数据（如歌词 `.lrc` 缓存、提取的应用图标缓存、接口响应缓存等），必须与配置一样保留在对应插件目录的 **`<安装目录>\Data\Plugins\<pluginId>\cache\`** 子目录下（通过 `ctx.readCache(key)` / `ctx.writeCache(key, text)` 或宿主 `IStorageService.GetPluginCacheDirectory(pluginId)` 访问）。
-   - *注：仅当处于 MSIX 商店版或 `Program Files` 只读目录时，由 `IStorageService` 自动透明映射至 `LocalFolder\Plugins\<pluginId>\`；默认与便携安装下一律位于安装目录 `Data\Plugins\<pluginId>\`，且升级覆盖安装时自动完整保留。*
+1. **插件个人配置和运行数据分开存放**
+   - 每个插件通过 `ctx.getPluginConfig()` / `ctx.savePluginConfig(data)` 独立读写 `<安装目录>\Config\<pluginId>.json`。旧版 `Data\Plugins\<pluginId>\config.json` 在启动时迁移，已有目标文件优先。旧版 `Data\Widgets` 只用于升级读取。配置迁入 Config，缓存迁入对应的 `Data\Plugins\<pluginId>\cache`，逐文件回读一致后才移除旧文件，冲突时保留原件。
+   - 缓存通过 `ctx.readCache(key)` / `ctx.writeCache(key, text)` 保存在 `Data\Plugins\<pluginId>\cache\`。剪贴板历史存入 `Data\Plugins\plugin.clipboard\history.json`，屏幕时长统计存入 `Data\Plugins\plugin.appusage\app-usage.json`，缓存目录按写入需求创建。
+   - MSIX 或非便携模式下，Config 位于应用数据目录中。升级时保留 Config 和 Data。
 2. **严禁写入的位置**：
    - 严禁往 `C:\` 根目录、桌面、文档、`%APPDATA%`、`%TEMP%` 或注册表散落任何私有配置或缓存文件；
    - 严禁往插件静态代码部署目录（`<安装目录>\Plugins\<Name>\`）写运行时数据（版本升级重新部署静态资源时会被清理）；
@@ -394,7 +394,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 ---
 
 ## 7. 本地构建、自动打包与运行
-> **强制开发约定（每次改代码必做）**：**每次修改任何运行代码（Rust 宿主、WebUI、插件或安装器）后，必须执行 `packaging\pack.ps1` 重新生成 `dist\` 下的全部内容**（包括 `dist\MinusOne\`、`dist\安装-MinusOne.bat`、`dist\MinusOne-v<版本>-win-x64.zip` 以及独立一键安装程序 `dist\MinusOne-Setup-v<版本>-win-x64.exe`），严禁只改代码不更新 `dist\` 产物。若**没有修改代码、仅修改说明文档**（如 `AGENT.md`、`README.md`、`docs\` 等），则无需重新打包，详见 §8.1 第 4 条。
+> **强制开发约定（每次改代码必做）**：**每次修改任何运行代码（Rust 宿主、WebUI、插件或安装器）后，必须执行 `packaging\pack.ps1` 重新生成 `dist\` 下的全部内容**（包括 `dist\MinusOne\`、`dist\v<版本>\安装-MinusOne.bat`、`dist\v<版本>\MinusOne-v<版本>-win-x64.zip` 以及独立一键安装程序 `dist\v<版本>\MinusOne-Setup-v<版本>-win-x64.exe`），严禁只改代码不更新 `dist\` 产物。若**没有修改代码、仅修改说明文档**（如 `AGENT.md`、`README.md`、`docs\` 等），则无需重新打包，详见 §8.1 第 4 条。
 
 ### 一键打包（唯一推荐入口）
 
@@ -478,7 +478,7 @@ git push gitee HEAD:master
 ### 8.2 密钥与隐私文件严禁上传红线
 上传代码前必须确保以下文件被 `.gitignore` 与 `publish-release.ps1` 安全门禁严格排除，**绝对禁止提交或推送到任何远端仓库**：
 - **授权签名私钥与令牌**：`%USERPROFILE%\.minusone\private.pem`、任何 `*.pem`、`*.key`、`*.pfx`、`*.p12`、`*.snk`、`*.lic`、`*.token`、`.env*`。
-- **本地运行与用户隐私数据**：`Data\`、`settings.json`、`license.json`、`weather-cache.json`、`MinusOne.log*`。
+- **本地运行与用户隐私数据**：`Config\`、`Data\`、`settings.json`、`license.json`、`weather-cache.json`、`MinusOne.log*`。
 - **个人收款码与微信二维码原图**：`webui/assets/*.png`、`*.jpg`（三张码的公开范围见 §9.3：入群码与作者码入库，赞赏码排除；改动前需作者本人确认）。
 - **本地开发工具与会话缓存**：`.workbuddy\`（含浏览器缓存与会话记忆）、`.idea\`、`.vs\`、`dist\`、`bin\`、`obj\`。
 

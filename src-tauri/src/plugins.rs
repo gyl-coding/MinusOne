@@ -1,4 +1,4 @@
-use crate::models::{PluginSwitch, WebPluginDescriptor, WidgetSize};
+use crate::models::{PluginField, WebPluginDescriptor, WidgetSize};
 use crate::storage::StorageService;
 use chrono::DateTime;
 use parking_lot::RwLock;
@@ -13,6 +13,8 @@ use std::time::UNIX_EPOCH;
 struct PluginManifest {
     #[serde(default)]
     settings_only: bool,
+    #[serde(default)]
+    settings_category: String,
     #[serde(default)]
     settings: serde_json::Value,
     #[serde(default)]
@@ -43,9 +45,10 @@ struct PluginManifest {
 
 #[derive(Clone, serde::Serialize)]
 pub struct SettingsGroup {
+    pub category: String,
     pub id: String,
     pub name: String,
-    pub settings: Vec<PluginSwitch>,
+    pub settings: Vec<PluginField>,
 }
 
 pub struct WidgetPluginManager {
@@ -149,7 +152,7 @@ impl WidgetPluginManager {
     pub fn settings_groups(&self) -> Vec<SettingsGroup> {
         let mut groups = self.settings_only.read().clone();
         groups.extend(self.discovered.read().iter().filter(|p| !p.settings.is_empty())
-            .map(|p| SettingsGroup { id: p.id.clone(), name: p.name.clone(), settings: p.settings.clone() }));
+            .map(|p| SettingsGroup { category: p.settings_category.clone(), id: p.id.clone(), name: p.name.clone(), settings: p.settings.clone() }));
         groups
     }
 
@@ -159,7 +162,7 @@ impl WidgetPluginManager {
 
     pub fn declares_switch(&self, id: &str, key: &str) -> bool {
         self.settings_groups().iter()
-            .any(|p| p.id == id && p.settings.iter().any(|field| field.key == key))
+            .any(|p| p.id == id && p.settings.iter().any(|field| field.kind == "switch" && field.key == key))
     }
 
     pub fn get_discovered_plugins(&self) -> Vec<WebPluginDescriptor> {
@@ -168,13 +171,15 @@ impl WidgetPluginManager {
 }
 
 // 忽略无效条目，避免可选设置影响插件发现。仅允许顶层布尔字段。
-fn parse_switches(settings: &serde_json::Value) -> Vec<PluginSwitch> {
+fn parse_fields(settings: &serde_json::Value) -> Vec<PluginField> {
     let mut seen = std::collections::HashSet::new();
     let mut fields: Vec<_> = settings.as_array().into_iter().flatten()
-        .filter(|item| item["type"] == "switch")
-        .filter_map(|item| serde_json::from_value::<PluginSwitch>(item.clone()).ok())
+        .filter_map(|item| serde_json::from_value::<PluginField>(item.clone()).ok())
         .filter(|item| {
-            !item.label.trim().is_empty()
+            (item.kind != "searchSelect" || item.meta.get("results").is_some_and(|r| r["labels"].is_array() && r["list"].is_string() && r["event"].is_string()))
+                && (item.kind != "filePicker" || item.default.is_array())
+                && (item.accepts(&item.default) || matches!(item.kind.as_str(), "info" | "action" | "filePicker" | "folderPicker" | "searchSelect"))
+                && !item.label.trim().is_empty()
                 && item.key.starts_with(|c: char| c.is_ascii_alphabetic())
                 && item.key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 && !matches!(item.key.as_str(), "constructor" | "prototype")
@@ -182,7 +187,7 @@ fn parse_switches(settings: &serde_json::Value) -> Vec<PluginSwitch> {
         })
         .collect();
     // 仅允许依赖同组内的一级开关，避免循环或不存在的依赖。
-    let roots: std::collections::HashSet<_> = fields.iter().filter(|f| f.requires.is_none())
+    let roots: std::collections::HashSet<_> = fields.iter().filter(|f| f.kind == "switch" && f.requires.is_none())
         .map(|f| f.key.clone()).collect();
     fields.retain(|f| f.requires.as_ref().is_none_or(|key| roots.contains(key)));
     fields
@@ -259,10 +264,10 @@ fn scan_directory(
 
         if manifest.settings_only {
             if !is_user_plugin && crate::sidebar::plugin_settings::settings_only(&manifest.id) {
-                let settings = parse_switches(&manifest.settings);
+                let settings = parse_fields(&manifest.settings);
                 if !settings.is_empty() && !manifest.name.trim().is_empty() {
                     groups.insert(manifest.id.to_ascii_lowercase(), SettingsGroup {
-                        id: manifest.id, name: manifest.name, settings,
+                        category: manifest.settings_category, id: manifest.id, name: manifest.name, settings,
                     });
                 }
             }
@@ -327,7 +332,8 @@ fn scan_directory(
         out.insert(
             manifest.id.to_ascii_lowercase(),
             WebPluginDescriptor {
-                settings: parse_switches(&manifest.settings),
+                settings_category: manifest.settings_category,
+                settings: parse_fields(&manifest.settings),
                 id: manifest.id,
                 name: manifest.name,
                 description: manifest.description,
@@ -411,8 +417,8 @@ mod tests {
     #[test]
     fn plugin_switches_are_optional_and_unique() {
         let old: PluginManifest = serde_json::from_str("{}").unwrap();
-        assert!(parse_switches(&old.settings).is_empty());
-        let switches = parse_switches(&serde_json::json!([
+        assert!(parse_fields(&old.settings).is_empty());
+        let switches = parse_fields(&serde_json::json!([
             {"type":"switch","key":"showSeconds","label":"显示秒数","default":true},
             {"type":"switch","key":"showSeconds","label":"重复","default":false},
             {"type":"switch","key":"__proto__","label":"无效","default":true},
@@ -421,7 +427,7 @@ mod tests {
         ]));
         assert_eq!(switches.len(), 1);
         assert_eq!(switches[0].key, "showSeconds");
-        assert!(switches[0].default);
+        assert_eq!(switches[0].default, true);
     }
 
     #[test]
@@ -431,6 +437,15 @@ mod tests {
         let mut groups = HashMap::new();
         scan_directory(&root, "", false, &mut widgets, &mut groups);
         assert_eq!(widgets.len(), 27);
+        assert_eq!(widgets.values().filter(|p| !p.settings.is_empty()).count(), 17);
+        for entry in std::fs::read_dir(&root).unwrap().flatten() {
+            let path = entry.path().join("plugin.json");
+            if !path.is_file() { continue; }
+            let data: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            if let Some(fields) = data["settings"].as_array() {
+                assert_eq!(parse_fields(&data["settings"]).len(), fields.len(), "{}", data["id"]);
+            }
+        }
         let ids = ["plugin.wechat", "plugin.dingtalk", "plugin.telegram", "plugin.qq", "plugin.wecom", "plugin.feishu"];
         assert_eq!(groups.len(), if cfg!(feature = "im-reminders") { ids.len() } else { 0 });
         for id in ids {
@@ -439,18 +454,33 @@ mod tests {
                 let fields = &groups[id].settings;
                 assert_eq!(fields.len(), 1);
                 assert_eq!(fields[0].key, "enabled");
-                assert!(!fields[0].default);
+                assert_eq!(fields[0].default, false);
             }
         }
         let music = &widgets["plugin.music"].settings;
-        assert_eq!(music.len(), 4);
-        assert!(music[1..].iter().all(|f| f.requires.as_deref() == Some("notifyLyrics")));
+        assert_eq!(music.len(), 6);
+        assert!(music[1..4].iter().all(|f| f.requires.as_deref() == Some("notifyLyrics")));
         assert_eq!(widgets["plugin.clock"].settings[0].key, "showSeconds");
     }
 
     #[test]
+    fn typed_fields_reject_out_of_range_values() {
+        let fields = parse_fields(&serde_json::json!([
+            {"type":"slider","key":"offset","label":"偏移","min":-10,"max":10,"step":0.5,"default":0},
+            {"type":"select","key":"type","label":"类型","options":{"x":"甲"},"default":"x"},
+            {"type":"sortableList","key":"ids","label":"顺序","options":{"a":"甲","b":"乙"},"default":["a"],"min":1}
+        ]));
+        assert!(fields[0].accepts(&serde_json::json!(-1.5)));
+        for bad in [-10.5, 0.2, 10.5] { assert!(!fields[0].accepts(&serde_json::json!(bad))); }
+        assert!(!fields[1].accepts(&serde_json::json!("y")));
+        assert!(fields[2].accepts(&serde_json::json!(["b","a"])));
+        assert!(!fields[2].accepts(&serde_json::json!(["a","a"])));
+        assert!(!fields[2].accepts(&serde_json::json!([])));
+    }
+
+    #[test]
     fn invalid_switch_dependencies_are_ignored() {
-        let fields = parse_switches(&serde_json::json!([
+        let fields = parse_fields(&serde_json::json!([
             {"type":"switch","key":"main","label":"总开关","default":true},
             {"type":"switch","key":"a","label":"循环甲","default":false,"requires":"b"},
             {"type":"switch","key":"b","label":"循环乙","default":false,"requires":"a"},

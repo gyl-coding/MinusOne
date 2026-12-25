@@ -1535,7 +1535,14 @@ export function mount(el, ctx) {
 
   return {
     onConfigUpdated(config) {
-      // 播放历史和歌词偏移也会保存整个配置，保留设置页刚修改的开关。
+      if (cfg.vinylMode !== (config.vinylMode !== false)) {
+        cfg.vinylMode = config.vinylMode !== false;
+        syncVinylState();
+      }
+      if (cfg.globalOffsetSec !== (config.globalOffsetSec ?? 0)) {
+        cfg.globalOffsetSec = config.globalOffsetSec ?? 0;
+        renderLyricsAndProgress(true);
+      }
       cfg.notifyLyrics = config.notifyLyrics === true;
       cfg.hideLyricsOnPause = config.hideLyricsOnPause !== false;
       cfg.hideDesktopLyrics = config.hideDesktopLyrics === true;

@@ -243,6 +243,7 @@ fn crop(img: &RgbaImage, bounds: Rect, rect: Rect) -> Option<RgbaImage> {
 }
 
 fn save_image(img: &RgbaImage, dir: &Path, ext: &str) -> Option<PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
     let name = timestamp_name(ext);
     let path = dir.join(&name);
     let format = match ext {
@@ -2242,6 +2243,7 @@ impl CaptureService {
                 let frame_count = frames.len();
                 let path = self.cache_dir.join(timestamp_name("gif"));
                 let encode_ok = (|| -> Option<()> {
+                    std::fs::create_dir_all(&self.cache_dir).ok()?;
                     let mut file = std::fs::File::create(&path).ok()?;
                     let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut file, 1);
                     encoder.set_repeat(image::codecs::gif::Repeat::Infinite).ok()?;
@@ -2328,6 +2330,7 @@ impl CaptureService {
                 }
                 let path = self.cache_dir.join(timestamp_name("gif"));
                 let encode_ok = (|| -> Option<()> {
+                    std::fs::create_dir_all(&self.cache_dir).ok()?;
                     let mut file = std::fs::File::create(&path).ok()?;
                     let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(&mut file, 1);
                     encoder.set_repeat(image::codecs::gif::Repeat::Infinite).ok()?;
@@ -2613,6 +2616,14 @@ fn watermark_img(img: &mut RgbaImage, text: &str) -> Option<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_creates_missing_cache() {
+        let dir = std::env::temp_dir().join(format!("m1-shot-{}", chrono::Utc::now().timestamp_micros()));
+        let path = save_image(&RgbaImage::new(8, 8), &dir, "png").unwrap();
+        assert!(path.is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn line_bit(line: u32, x: u32, glyph: u32) -> bool {
         let mut h = line

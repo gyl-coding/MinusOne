@@ -8,13 +8,14 @@ echo        MinusOne 灵动负一屏 (v0.1.0) 安装程序
 echo ==================================================
 echo.
 echo 所有配置、便签、授权与插件数据都保存在安装目录内：
+echo   - 全局设置、组件布局、插件配置和授权: ^<安装目录^>\Config\
 echo   - 数据目录: ^<安装目录^>\Data\
 echo   - 插件目录: ^<安装目录^>\Plugins\
 echo.
 
-if not exist "%~dp0MinusOne\MinusOne.exe" (
-    echo [错误] 找不到 %~dp0MinusOne\MinusOne.exe
-    echo        请把本文件与 MinusOne 文件夹保持在同一目录下。
+if not exist "%~dp0MinusOne-v0.1.0-win-x64.zip" (
+    echo [错误] 找不到 %~dp0MinusOne-v0.1.0-win-x64.zip
+    echo        请把本文件与对应版本的 ZIP 放在同一目录下。
     echo.
     pause
     exit /b 1
@@ -31,12 +32,12 @@ echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop';" ^
-  "$src = Join-Path '%~dp0' 'MinusOne';" ^
+  "$src = Join-Path '%~dp0' 'MinusOne-v0.1.0-win-x64.zip';" ^
   "$dst = '!INSTALL_DIR!';" ^
   "Get-Process -Name MinusOne -ErrorAction SilentlyContinue | Stop-Process -Force;" ^
   "Start-Sleep -Milliseconds 400;" ^
   "New-Item -ItemType Directory -Force -Path $dst | Out-Null;" ^
-  "Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force;" ^
+  "Expand-Archive -LiteralPath $src -DestinationPath $dst -Force;" ^
   "$exe = Join-Path $dst 'MinusOne.exe';" ^
   "$ws = New-Object -ComObject WScript.Shell;" ^
   "$lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'MinusOne 灵动负一屏.lnk';" ^

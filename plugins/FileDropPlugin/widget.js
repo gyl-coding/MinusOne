@@ -76,7 +76,6 @@ export function mount(el, ctx) {
           <div class="fd-sm-sub">${on ? `在线设备 ${peers.length} 台 · 已收 ${files.length} 个` : "兼容 LocalSend / 手机浏览器"}</div>
         </div>
         <div class="fd-sm-foot">
-          <button type="button" class="fd-mini-btn" data-act="pickDir">目录</button>
           <button type="button" class="fd-mini-btn" data-act="openDir">打开</button>
         </div>`;
       return;
@@ -91,7 +90,6 @@ export function mount(el, ctx) {
             局域网快传
           </div>
           <div class="fd-head-acts">
-            <button type="button" class="fd-mini-btn" data-act="pickDir">设目录</button>
             <button type="button" class="fd-mini-btn" data-act="openDir">打开</button>
             <button type="button" class="fd-pill${on ? " on" : ""}" data-act="toggle">${on ? "接收中" : "开启"}</button>
           </div>
@@ -138,7 +136,6 @@ export function mount(el, ctx) {
         <div class="fd-dir-bar">
           <span class="fd-dir-line">接收目录：${esc(shortDir(fd.receiveDirectory))}</span>
           <div class="fd-dir-btns">
-            <button type="button" class="fd-mini-btn" data-act="pickDir">更改</button>
             <button type="button" class="fd-mini-btn" data-act="openDir">打开</button>
           </div>
         </div>
@@ -176,7 +173,6 @@ export function mount(el, ctx) {
       const fd = ctx.fileDrop?.getState?.();
       if (act === "toggle") ctx.fileDrop?.toggle?.(!(fd?.isRunning));
       else if (act === "refresh") ctx.fileDrop?.refresh?.();
-      else if (act === "pickDir") ctx.fileDrop?.pickDir?.();
       else if (act === "openDir") ctx.fileDrop?.openDir?.();
       return;
     }

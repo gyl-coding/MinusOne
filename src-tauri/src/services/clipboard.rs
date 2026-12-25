@@ -25,12 +25,11 @@ use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 
 pub const WM_CLIPBOARDUPDATE_MSG: u32 = 0x031D;
 const MAX_RECORDS: usize = 50;
-const SCOPE_ID: &str = "plugin.clipboard";
+pub(crate) const SCOPE_ID: &str = "plugin.clipboard";
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct ClipboardConfig {
-    #[serde(default)]
     items: Vec<ClipboardRecordItem>,
 }
 
@@ -45,19 +44,26 @@ struct ClipboardInner {
 pub struct ClipboardHistoryService {
     storage: StorageService,
     inner: Arc<Mutex<ClipboardInner>>,
+    writable: bool,
 }
 
 impl ClipboardHistoryService {
     pub fn new(storage: StorageService) -> Self {
-        let mut loaded: Vec<ClipboardRecordItem> = storage
-            .load_scoped_config(true, SCOPE_ID)
-            .and_then(|v| serde_json::from_value::<ClipboardConfig>(v).ok())
-            .map(|c| c.items)
-            .unwrap_or_default();
+        let path = storage.clipboard_history_path();
+        // 无法解析旧历史时禁止用空列表覆盖，保留文件和关联图片。
+        let (mut loaded, writable) = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<ClipboardConfig>(&bytes) {
+                Ok(history) => (history.items, true),
+                Err(_) => (Vec::new(), false),
+            },
+            Err(e) => (Vec::new(), e.kind() == std::io::ErrorKind::NotFound),
+        };
+        if !writable { crate::log::warn("剪贴板历史读取失败，已暂停写入以保护原文件"); }
         sort_items(&mut loaded);
 
         Self {
             storage,
+            writable,
             inner: Arc::new(Mutex::new(ClipboardInner {
                 items: loaded,
                 last_seq: unsafe { GetClipboardSequenceNumber() },
@@ -107,6 +113,7 @@ impl ClipboardHistoryService {
 
     /// Returns `Some(updated_items)` if clipboard history changed.
     pub fn on_clipboard_updated(&self) -> Option<Vec<ClipboardRecordItem>> {
+        if !self.writable { return None; }
         let seq = unsafe { GetClipboardSequenceNumber() };
         {
             let mut st = self.inner.lock();
@@ -131,6 +138,7 @@ impl ClipboardHistoryService {
         st.last_seq = seq;
         let captured = captured_opt?;
 
+        let previous = st.items.clone();
         let mut inherited_pin = false;
         if captured.kind == "text" {
             st.items.retain(|it| {
@@ -170,55 +178,37 @@ impl ClipboardHistoryService {
                 .iter()
                 .rposition(|it| !it.pinned)
                 .unwrap_or(st.items.len() - 1);
-            let removed = st.items.remove(evict_idx);
-            self.remove_cached_image(&removed);
+            st.items.remove(evict_idx);
         }
 
-        let snapshot = st.items.clone();
-        drop(st);
-        self.persist(&snapshot);
-        Some(snapshot)
+        self.commit(&mut st, previous).then(|| st.items.clone())
     }
 
     pub fn toggle_pin(&self, id: &str) -> Vec<ClipboardRecordItem> {
         let mut st = self.inner.lock();
+        let previous = st.items.clone();
         if let Some(it) = st.items.iter_mut().find(|i| i.id == id) {
             it.pinned = !it.pinned;
         }
         sort_items(&mut st.items);
-        let snap = st.items.clone();
-        drop(st);
-        self.persist(&snap);
-        snap
+        self.commit(&mut st, previous);
+        st.items.clone()
     }
 
     pub fn delete_item(&self, id: &str) -> Vec<ClipboardRecordItem> {
         let mut st = self.inner.lock();
-        if let Some(pos) = st.items.iter().position(|i| i.id == id) {
-            let removed = st.items.remove(pos);
-            self.remove_cached_image(&removed);
-        }
-        let snap = st.items.clone();
-        drop(st);
-        self.persist(&snap);
-        snap
+        let previous = st.items.clone();
+        st.items.retain(|it| it.id != id);
+        self.commit(&mut st, previous);
+        st.items.clone()
     }
 
     pub fn clear_unpinned(&self) -> Vec<ClipboardRecordItem> {
         let mut st = self.inner.lock();
-        let mut kept = Vec::new();
-        for it in st.items.drain(..) {
-            if it.pinned {
-                kept.push(it);
-            } else {
-                self.remove_cached_image(&it);
-            }
-        }
-        st.items = kept;
-        let snap = st.items.clone();
-        drop(st);
-        self.persist(&snap);
-        snap
+        let previous = st.items.clone();
+        st.items.retain(|it| it.pinned);
+        self.commit(&mut st, previous);
+        st.items.clone()
     }
 
     pub fn copy_item_to_system_clipboard(&self, id: &str) -> bool {
@@ -269,14 +259,28 @@ impl ClipboardHistoryService {
         set_clipboard_unicode_text(owner, text)
     }
 
-    fn persist(&self, items: &[ClipboardRecordItem]) {
-        let val = serde_json::json!({ "items": items });
-        let _ = self.storage.save_scoped_config(true, SCOPE_ID, &val);
+    // 持锁提交，先落盘再删除无引用图片。两份历史并存时保留旧文件可能引用的图片。
+    fn commit(&self, st: &mut ClipboardInner, previous: Vec<ClipboardRecordItem>) -> bool {
+        let path = self.storage.clipboard_history_path();
+        if !self.writable || !crate::storage::atomic_write_json(&path, &serde_json::json!({"items": st.items})) {
+            st.items = previous;
+            crate::log::warn("剪贴板历史保存失败，已保留原记录");
+            return false;
+        }
+        let old = path.with_file_name("config.json");
+        if path == old || matches!(old.try_exists(), Ok(false)) {
+            for item in previous {
+                if item.cache_file.is_some() && !st.items.iter().any(|i| i.cache_file == item.cache_file) {
+                    self.remove_cached_image(&item);
+                }
+            }
+        }
+        true
     }
 
     fn remove_cached_image(&self, item: &ClipboardRecordItem) {
         if let Some(cf) = &item.cache_file {
-            if !cf.trim().is_empty() {
+            if std::path::Path::new(cf).file_name().and_then(|n| n.to_str()) == Some(cf.as_str()) {
                 let p = self.storage.get_plugin_cache_directory(SCOPE_ID).join(cf);
                 let _ = fs::remove_file(p);
             }
@@ -399,12 +403,12 @@ impl ClipboardHistoryService {
                         if let Some(img) = decode_cf_dib(&dib) {
                             let (w, h) = (img.width(), img.height());
                             let cache_file = format!("{id}.png");
-                            let cache_path = self
-                                .storage
-                                .get_plugin_cache_directory(SCOPE_ID)
-                                .join(&cache_file);
+                            let cache = self.storage.get_plugin_cache_directory(SCOPE_ID);
                             let dyn_img = DynamicImage::ImageRgba8(img);
-                            let _ = dyn_img.save_with_format(&cache_path, ImageFormat::Png);
+                            if fs::create_dir_all(&cache).is_err()
+                                || dyn_img.save_with_format(cache.join(&cache_file), ImageFormat::Png).is_err() {
+                                return (None, true);
+                            }
 
                             let thumb = dyn_img.resize(140, 64, FilterType::Triangle);
                             let mut jpg_buf = Cursor::new(Vec::new());

@@ -7,6 +7,7 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "settingsOnly": true,
+  "settingsCategory": "即时消息通知",
   "settings": [
     {
       "type": "switch",

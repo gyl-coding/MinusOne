@@ -230,13 +230,7 @@ export function mount(el, ctx) {
       <div class="wx-daily"></div>
       <div class="wx-pills"></div>
     </div>
-    <div class="wx-search" aria-hidden="true">
-      <div class="wx-search-bar">
-        <input type="text" class="wx-search-in" placeholder="输入城市名或经纬度..." autocomplete="off" spellcheck="false" />
-        <button type="button" class="wx-search-x" title="关闭">×</button>
-      </div>
-      <div class="wx-search-list"><div class="wx-search-msg">输入城市名称（如 龙岗）或经纬度搜索</div></div>
-    </div>`);
+  `);
 
   const cityBtn = el.querySelector(".wx-city-btn");
   const cityTxt = el.querySelector(".wx-city-txt");
@@ -252,11 +246,7 @@ export function mount(el, ctx) {
   const hourlyEl = el.querySelector(".wx-hourly");
   const dailyEl = el.querySelector(".wx-daily");
   const pillsEl = el.querySelector(".wx-pills");
-  const searchIn = el.querySelector(".wx-search-in");
-  const searchX = el.querySelector(".wx-search-x");
-  const searchList = el.querySelector(".wx-search-list");
 
-  let searchTimer = null;
   let lastQuery = "";
   let refreshing = false;
   let refreshStartMs = 0;
@@ -312,18 +302,10 @@ export function mount(el, ctx) {
     }
   }
 
-  const closeSearch = () => {
-    el.classList.remove("searching");
-    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
-  };
-
   cityBtn.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing()) return;
-    el.classList.add("searching");
-    searchIn.value = "";
-    searchList.innerHTML = `<div class="wx-search-msg">输入城市名称（如 龙岗）或经纬度搜索</div>`;
-    setTimeout(() => searchIn.focus(), 20);
+      ctx.openSettings?.();
   });
 
   iconBox.addEventListener("click", e => {
@@ -332,56 +314,6 @@ export function mount(el, ctx) {
     startRefreshing();
     ctx.weather?.refresh?.();
   });
-
-  searchX.addEventListener("click", e => {
-    e.stopPropagation();
-    closeSearch();
-  });
-
-  searchIn.addEventListener("keydown", e => {
-    e.stopPropagation();
-    if (e.key === "Escape") closeSearch();
-  });
-
-  searchIn.addEventListener("input", () => {
-    const q = searchIn.value.trim();
-    lastQuery = q;
-    if (searchTimer) clearTimeout(searchTimer);
-    if (!q) {
-      searchList.innerHTML = `<div class="wx-search-msg">输入城市名称（如 龙岗）或经纬度搜索</div>`;
-      return;
-    }
-    searchList.innerHTML = `<div class="wx-search-msg">搜索中...</div>`;
-    searchTimer = setTimeout(() => {
-      ctx.weather?.searchCity?.(q);
-    }, 250);
-  });
-
-  function onCityResults(q, cities) {
-    if (!el.classList.contains("searching")) return;
-    if (lastQuery && q && q.trim() !== lastQuery) return;
-    searchList.innerHTML = "";
-    if (!cities || !cities.length) {
-      searchList.innerHTML = `<div class="wx-search-msg">未找到匹配城市</div>`;
-      return;
-    }
-    for (const c of cities) {
-      const opt = document.createElement("button");
-      opt.type = "button";
-      opt.className = "wx-city-opt";
-      const subParts = [c.adm2, c.adm1].filter(s => s && s !== c.name);
-      const dedupSub = [...new Set(subParts)].join(" · ");
-      opt.innerHTML = `<b>${esc(c.name)}</b><span>${esc(dedupSub || c.country || "")}</span>`;
-      opt.addEventListener("click", ev => {
-        ev.stopPropagation();
-        closeSearch();
-        cityTxt.textContent = (ctx.instance.size === "Large" && c.adm2 && c.adm2 !== c.name) ? `${c.adm2} · ${c.name}` : c.name;
-        startRefreshing();
-        ctx.weather?.selectCity?.({ id: c.id, name: c.name, adm2: c.adm2 || "" });
-      });
-      searchList.appendChild(opt);
-    }
-  }
 
   function renderData(wx, meta) {
     const cityMeta = ctx.weather?.getCityMeta?.() || {};
@@ -500,13 +432,10 @@ export function mount(el, ctx) {
 
   return {
     updateWeather: renderData,
-    onCityResults,
-    closeSearch,
     onResize() {
       renderData(ctx.weather?.getData?.());
     },
     unmount() {
-      closeSearch();
       if (finishTimer) { clearTimeout(finishTimer); finishTimer = null; }
       if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
       if (popTimer) { clearTimeout(popTimer); popTimer = null; }

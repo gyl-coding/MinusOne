@@ -10,5 +10,20 @@
   "defaultSize": "Medium",
   "isProOnly": false,
   "createdAt": "2026-12-18T15:00:05+08:00",
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "阅读与影音",
+  "settings": [
+    {
+      "type": "select",
+      "key": "mode",
+      "label": "阅读类型",
+      "default": "poem",
+      "options": {
+        "poem": "诗词",
+        "quote": "一言",
+        "idiom": "成语"
+      },
+      "cardEditable": true
+    }
+  ]
 }

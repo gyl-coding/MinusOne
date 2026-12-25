@@ -8,7 +8,7 @@ echo        卸载 MinusOne 灵动负一屏
 echo ==================================================
 echo.
 echo 将执行：停止程序、移除开机自启、删除桌面与开始菜单快捷方式。
-echo 个人数据（Data\ 与 Plugins\）不会被删除。
+echo 个人数据（Config\、Data\ 与 Plugins\）不会被删除。
 echo.
 set /p "CONFIRM=确认继续？(Y/N): "
 if /i not "%CONFIRM%"=="Y" (

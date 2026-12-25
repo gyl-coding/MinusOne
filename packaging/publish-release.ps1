@@ -6,7 +6,7 @@
 
     功能：
       1. 严格扫描 Git 跟踪列表，拦截任何密钥、激活文件、个人二维码或本地隐私目录；
-      2. 调用 packaging\pack.ps1 生成最新 dist\MinusOne-Setup-v<版本>-win-x64.exe 与 .zip；
+      2. 调用 packaging\pack.ps1 生成最新 dist\v<版本>\MinusOne-Setup-v<版本>-win-x64.exe 与 .zip；
       3. 将源码分支与版本标签 v<版本> 同步推送至 GitHub 与 Gitee；
       4. 将独立一键安装包 (.exe) 与绿色包 (.zip) 发布至：
          - GitHub Releases（REST API 自动创建 Release 并上传资产）
@@ -126,7 +126,7 @@ if (-not $SkipPack) {
     if ($LASTEXITCODE -ne 0) { throw "pack.ps1 执行失败" }
 }
 
-$dist = Join-Path $root "dist"
+$dist = Join-Path $root "dist\v$version"
 $setupExe = Join-Path $dist "MinusOne-Setup-v$version-win-x64.exe"
 $zipFile  = Join-Path $dist "MinusOne-v$version-win-x64.zip"
 if (-not (Test-Path $setupExe)) { throw "缺少安装程序 EXE：$setupExe" }

@@ -9,5 +9,54 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "时间与效率",
+  "settings": [
+    {
+      "type": "number",
+      "key": "focusMin",
+      "label": "专注时长",
+      "default": 25,
+      "min": 1,
+      "max": 180,
+      "step": 1,
+      "unit": "分钟"
+    },
+    {
+      "type": "number",
+      "key": "shortBreakMin",
+      "label": "短休息",
+      "default": 5,
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "unit": "分钟"
+    },
+    {
+      "type": "number",
+      "key": "longBreakMin",
+      "label": "长休息",
+      "default": 15,
+      "min": 5,
+      "max": 90,
+      "step": 1,
+      "unit": "分钟"
+    },
+    {
+      "type": "number",
+      "key": "rounds",
+      "label": "循环轮数",
+      "default": 4,
+      "min": 1,
+      "max": 8,
+      "step": 1,
+      "unit": "轮"
+    },
+    {
+      "type": "switch",
+      "key": "autoNext",
+      "label": "自动进入下一阶段",
+      "default": false
+    }
+  ]
 }

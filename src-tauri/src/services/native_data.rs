@@ -195,6 +195,8 @@ pub struct NativeDataService {
     is_panel_open: Arc<Mutex<Option<Arc<dyn Fn() -> bool + Send + Sync>>>>,
     smtc_tx: Sender<SmtcCmd>,
     referenced_photos: Mutex<Option<Vec<String>>>,
+    // 设置窗口只复用已生成的缩略图地址，不重复解码原图。
+    photo_previews: Mutex<Vec<(String, String)>>,
     lyrics_req_seq: AtomicU64,
     active_lyrics_sig: Mutex<String>,
     http: reqwest::Client,
@@ -372,6 +374,7 @@ impl NativeDataService {
             is_panel_open,
             smtc_tx,
             referenced_photos: Mutex::new(None),
+            photo_previews: Mutex::new(Vec::new()),
             lyrics_req_seq: AtomicU64::new(0),
             active_lyrics_sig: Mutex::new(String::new()),
             http,
@@ -472,7 +475,6 @@ impl NativeDataService {
         };
 
         let cache_dir = storage.get_plugin_cache_directory("plugin.music");
-        let _ = fs::create_dir_all(&cache_dir);
         let cache_key = if dur_bucket > 0 {
             format!("{}|{}|{}", clean_title, clean_artist, dur_bucket)
         } else {
@@ -590,7 +592,7 @@ impl NativeDataService {
             if let Some((raw_lrc, lines)) =
                 self.fetch_netease_by_id(ncm_id, duration_sec, &all_clean_no_err).await
             {
-                let _ = fs::write(&cache_path_v3, raw_lrc.as_bytes());
+                let _ = crate::storage::atomic_write_bytes(&cache_path_v3, raw_lrc.as_bytes());
                 return Some((lines, None));
             }
         } else if let Some(qq_id) = tid
@@ -600,7 +602,7 @@ impl NativeDataService {
             if let Some((raw_lrc, lines)) =
                 self.fetch_qqmusic_by_track_id(qq_id, duration_sec, &all_clean_no_err).await
             {
-                let _ = fs::write(&cache_path_v3, raw_lrc.as_bytes());
+                let _ = crate::storage::atomic_write_bytes(&cache_path_v3, raw_lrc.as_bytes());
                 return Some((lines, None));
             }
         }
@@ -664,14 +666,14 @@ impl NativeDataService {
 
         if let Some((score, raw_lrc, lines, src_dur)) = best_overall {
             if score >= 62.0 && !lines.is_empty() {
-                let _ = fs::write(&cache_path_v3, raw_lrc.as_bytes());
+                let _ = crate::storage::atomic_write_bytes(&cache_path_v3, raw_lrc.as_bytes());
                 return Some((lines, src_dur));
             }
         }
 
         // Only write 24h negative cache when duration > 5s AND every online source had zero errors
         if duration_sec > 5.0 && all_clean_no_err.load(Ordering::Relaxed) {
-            let _ = fs::write(&cache_path_v3, format!("#NONE|{now_unix}"));
+            let _ = crate::storage::atomic_write_bytes(&cache_path_v3, format!("#NONE|{now_unix}").as_bytes());
         }
 
         Some((Vec::new(), None))
@@ -1350,11 +1352,11 @@ impl NativeDataService {
             );
         }
 
-        let cache_dir = storage.scoped_cache_dir(false, "calendar");
-        let cache_path = cache_dir.join(format!("ics_{}.ics", short_hash(trimmed)));
+        let key = format!("ics_{}.ics", short_hash(trimmed));
+        let read_cache = || storage.read_scoped_cache(true, "plugin.calendar", &key);
 
         if !force {
-            if let Ok(cached) = fs::read_to_string(&cache_path) {
+            if let Some(cached) = read_cache() {
                 let events = parse_ics_events(&cached);
                 if !events.is_empty() {
                     return (
@@ -1371,7 +1373,7 @@ impl NativeDataService {
                 Ok(bytes) if bytes.len() <= 1536 * 1024 => {
                     let text = String::from_utf8_lossy(&bytes).to_string();
                     let events = parse_ics_events(&text);
-                    let _ = fs::write(&cache_path, text.as_bytes());
+                    let _ = storage.write_scoped_cache(true, "plugin.calendar", &key, &text);
                     (
                         true,
                         format!("已同步 {} 条日程", events.len()),
@@ -1382,7 +1384,7 @@ impl NativeDataService {
                 Err(e) => (false, format!("读取日历响应失败：{e}"), Vec::new()),
             },
             _ => {
-                if let Ok(cached) = fs::read_to_string(&cache_path) {
+                if let Some(cached) = read_cache() {
                     let events = parse_ics_events(&cached);
                     (
                         true,
@@ -1424,7 +1426,6 @@ impl NativeDataService {
     }
 
     pub fn list_local_photo_urls(&self, cache_dir: &Path) -> (Vec<String>, Vec<String>) {
-        let _ = fs::create_dir_all(cache_dir);
         let explicit = self.referenced_photos.lock().clone().unwrap_or_default();
         let has_any_valid_explicit = explicit
             .iter()
@@ -1475,7 +1476,16 @@ impl NativeDataService {
         } else {
             Vec::new()
         };
+        *self.photo_previews.lock() = out_files.iter().cloned().zip(urls.iter().cloned()).collect();
         (urls, out_files)
+    }
+
+    pub fn photo_preview_urls(&self, files: &[serde_json::Value]) -> Vec<String> {
+        let previews = self.photo_previews.lock();
+        files.iter().map(|file| {
+            previews.iter().find(|(path, _)| file.as_str() == Some(path.as_str()))
+                .map(|(_, url)| url.clone()).unwrap_or_default()
+        }).collect()
     }
 }
 
@@ -1695,6 +1705,7 @@ fn scan_default_pictures_folder() -> Vec<String> {
 }
 
 fn ensure_photo_thumbnail(src: &Path, cache_dir: &Path) -> Option<String> {
+    fs::create_dir_all(cache_dir).ok()?;
     let full = src.to_string_lossy();
     let mtime_ns = fs::metadata(src)
         .ok()
@@ -2194,6 +2205,18 @@ impl SmtcTimelineTracker {
 #[cfg(test)]
 mod timeline_tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_creates_missing_cache() {
+        let dir = std::env::temp_dir().join(format!("m1-photo-{}", chrono::Utc::now().timestamp_micros()));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("test.png");
+        image::RgbaImage::new(8, 8).save(&source).unwrap();
+        let cache = dir.join("cache");
+        let name = ensure_photo_thumbnail(&source, &cache).unwrap();
+        assert!(cache.join(name).is_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     #[ignore = "需要桌面上有正在运行的系统媒体会话，仅手动检查"]

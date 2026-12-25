@@ -9,5 +9,40 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "快捷操作与工具",
+  "settings": [
+    {
+      "type": "sortableList",
+      "key": "enabledIds",
+      "label": "启用与排序",
+      "default": [
+        "wifi",
+        "bluetooth",
+        "cleanMemory",
+        "systemDark",
+        "mute",
+        "dnd",
+        "lockScreen",
+        "keepAwake",
+        "sleep",
+        "hibernate",
+        "shutdown"
+      ],
+      "options": {
+        "mute": "系统静音",
+        "dnd": "免通知模式",
+        "keepAwake": "防休眠常亮",
+        "wifi": "Wi-Fi",
+        "bluetooth": "蓝牙",
+        "systemDark": "系统深色",
+        "cleanMemory": "清理内存",
+        "lockScreen": "一键锁屏",
+        "sleep": "电脑睡眠",
+        "hibernate": "电脑休眠",
+        "shutdown": "关闭电脑"
+      },
+      "min": 1
+    }
+  ]
 }

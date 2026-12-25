@@ -35,7 +35,6 @@ export function mount(el, ctx) {
   let remSec = totalSec;
   let endUnixMs = 0;
   let iv = null;
-  let configOpen = false;
 
   function phaseDurationSec(p) {
     if (p === "short") return Math.max(1, cfg.shortBreakMin) * 60;
@@ -85,7 +84,6 @@ export function mount(el, ctx) {
             <button type="button" data-min="15">15分</button>
             <button type="button" data-min="25">25分</button>
             <button type="button" data-min="45">45分</button>
-            <button type="button" class="tm-cfg-btn">设置</button>
           </div>
           <div class="tm-actions">
             <button type="button" class="tm-act primary toggle">开始专注</button>
@@ -94,32 +92,7 @@ export function mount(el, ctx) {
           </div>
         </div>
       </div>
-      <div class="tm-large-cfg">
-        <div class="tm-cfg-head">
-          <b>番茄专注与休息设置</b>
-          <button type="button" class="tm-cfg-close">完成</button>
-        </div>
-        <div class="tm-stepper-row">
-          <span>专注时长</span>
-          <div class="tm-step"><button type="button" data-k="focusMin" data-d="-5">−</button><b class="v-focus">25分</b><button type="button" data-k="focusMin" data-d="5">+</button></div>
-        </div>
-        <div class="tm-stepper-row">
-          <span>短休 / 长休</span>
-          <div class="tm-step">
-            <button type="button" data-k="shortBreakMin" data-d="-1">−</button><b class="v-short">5分</b><button type="button" data-k="shortBreakMin" data-d="1">+</button>
-            <em class="tm-sep">/</em>
-            <button type="button" data-k="longBreakMin" data-d="-5">−</button><b class="v-long">15分</b><button type="button" data-k="longBreakMin" data-d="5">+</button>
-          </div>
-        </div>
-        <div class="tm-stepper-row">
-          <span>循环轮数</span>
-          <div class="tm-step"><button type="button" data-k="rounds" data-d="-1">−</button><b class="v-rounds">4轮</b><button type="button" data-k="rounds" data-d="1">+</button></div>
-        </div>
-        <div class="tm-foot-bar">
-          <span>今日已专注 <b class="tm-today-val">0</b> 分钟</span>
-          <button type="button" class="tm-auto-btn">自动下一段：关</button>
-        </div>
-      </div>
+      <div class="tm-summary"><span>今日已专注 <b class="tm-today-val">0</b> 分钟</span><span class="tm-next"></span></div>
     </div>`);
 
   const root = nodes[0];
@@ -129,8 +102,6 @@ export function mount(el, ctx) {
   const phaseTag = root.querySelector(".tm-phase-tag");
   const dotsEl = root.querySelector(".tm-dots");
   const toggleBtn = root.querySelector(".tm-act.toggle");
-  const autoBtn = root.querySelector(".tm-auto-btn");
-  const todayValEl = root.querySelector(".tm-today-val");
 
   function syncHostSchedule() {
     if (running && endUnixMs > Date.now()) {
@@ -146,7 +117,7 @@ export function mount(el, ctx) {
     if (fromCompletedTimer && phase === "focus") {
       // 配置修改作用于下一轮，结算本轮启动时设定的分钟数。
       cfg.todayFocusMin = (cfg.todayFocusMin || 0) + totalSec / 60;
-      ctx.savePluginConfig(cfg);
+      ctx.savePluginConfig({ todayDate: cfg.todayDate, todayFocusMin: cfg.todayFocusMin });
     }
 
     if (phase === "focus") {
@@ -229,17 +200,12 @@ export function mount(el, ctx) {
       return `<i class="${cls}"></i>`;
     }).join("");
 
+    root.querySelector(".tm-today-val").textContent = String(cfg.todayFocusMin);
+    root.querySelector(".tm-next").textContent = cfg.autoNext ? "自动下一段" : "手动下一段";
     root.querySelectorAll(".tm-presets button[data-min]").forEach(b => {
       b.classList.toggle("on", phase === "focus" && Number(b.dataset.min) === cfg.focusMin);
     });
 
-    root.querySelector(".v-focus").textContent = `${cfg.focusMin}分`;
-    root.querySelector(".v-short").textContent = `${cfg.shortBreakMin}分`;
-    root.querySelector(".v-long").textContent = `${cfg.longBreakMin}分`;
-    root.querySelector(".v-rounds").textContent = `${cfg.rounds}轮`;
-    todayValEl.textContent = String(cfg.todayFocusMin || 0);
-    autoBtn.textContent = `自动下一段：${cfg.autoNext ? "开" : "关"}`;
-    autoBtn.classList.toggle("on", !!cfg.autoNext);
   }
 
   root.querySelector(".tm-ring-box").addEventListener("click", e => {
@@ -273,6 +239,7 @@ export function mount(el, ctx) {
     if (ctx.isEditing()) return;
     const minBtn = e.target.closest("button[data-min]");
     if (minBtn) {
+      ctx.setSetting?.("focusMin", Number(minBtn.dataset.min));
       cfg.focusMin = Number(minBtn.dataset.min);
       phase = "focus";
       running = false;
@@ -280,54 +247,15 @@ export function mount(el, ctx) {
       stopTicker();
       totalSec = cfg.focusMin * 60;
       remSec = totalSec;
-      ctx.savePluginConfig(cfg);
       syncHostSchedule();
       paint();
       return;
     }
-    if (e.target.closest(".tm-cfg-btn")) {
-      configOpen = !configOpen;
-      el.classList.toggle("show-cfg", configOpen);
-    }
   });
 
-  root.querySelector(".tm-large-cfg").addEventListener("click", e => {
-    e.stopPropagation();
+  function resetTimer(event) {
     if (ctx.isEditing()) return;
-    const stepBtn = e.target.closest("button[data-k]");
-    if (stepBtn) {
-      const k = stepBtn.dataset.k;
-      const d = Number(stepBtn.dataset.d);
-      if (k === "focusMin") cfg.focusMin = Math.max(1, Math.min(180, cfg.focusMin + d));
-      else if (k === "shortBreakMin") cfg.shortBreakMin = Math.max(1, Math.min(60, cfg.shortBreakMin + d));
-      else if (k === "longBreakMin") cfg.longBreakMin = Math.max(5, Math.min(90, cfg.longBreakMin + d));
-      else if (k === "rounds") {
-        cfg.rounds = Math.max(1, Math.min(8, cfg.rounds + d));
-        if (roundIdx > cfg.rounds) roundIdx = cfg.rounds;
-      }
-      if (!running) {
-        totalSec = phaseDurationSec(phase);
-        remSec = totalSec;
-      }
-      ctx.savePluginConfig(cfg);
-      paint();
-      return;
-    }
-    if (e.target.closest(".tm-auto-btn")) {
-      cfg.autoNext = !cfg.autoNext;
-      ctx.savePluginConfig(cfg);
-      paint();
-      return;
-    }
-    if (e.target.closest(".tm-cfg-close")) {
-      configOpen = false;
-      el.classList.remove("show-cfg");
-    }
-  });
-
-  const onContextMenu = e => {
-    e.preventDefault();
-    if (ctx.isEditing()) return;
+    event.preventDefault();
     running = false;
     endUnixMs = 0;
     stopTicker();
@@ -335,12 +263,19 @@ export function mount(el, ctx) {
     remSec = totalSec;
     syncHostSchedule();
     paint();
-  };
-  el.addEventListener("contextmenu", onContextMenu);
+  }
 
+  el.addEventListener("contextmenu", resetTimer);
   paint();
 
   return {
+    onConfigUpdated(next) {
+      const idle = !running && remSec === totalSec;
+      Object.assign(cfg, next);
+      roundIdx = Math.min(roundIdx, cfg.rounds);
+      if (idle) remSec = totalSec = phaseDurationSec(phase);
+      paint();
+    },
     clockRate: () => running ? "second" : "day",
     tickClock() {
       if (refreshDay()) paint();
@@ -361,9 +296,9 @@ export function mount(el, ctx) {
       stopTicker();
       ctx.scheduleFocusDeadline?.(0, "", "");
       el.removeEventListener("click", onElClick);
-      el.removeEventListener("contextmenu", onContextMenu);
+      el.removeEventListener("contextmenu", resetTimer);
       nodes.forEach(n => n.remove());
-      el.classList.remove("w-timer", "show-cfg");
+      el.classList.remove("w-timer");
     }
   };
 }

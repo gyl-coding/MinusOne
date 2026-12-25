@@ -177,33 +177,23 @@ export function mount(el, ctx) {
     }
   }
 
-  function settings(cfg = ctx.getPluginConfig?.() || {}) {
+  function settings() {
     editing = true;
     view = null;
     gapText = "";
     root.innerHTML = `<div class="au-settings">
-      <header>${t.settings}<button type="button" data-save>${t.done}</button></header>
+      <header>${t.gap}<button type="button" data-save>${t.done}</button></header>
       <div class="au-breakdown"></div>
-      <label><input type="checkbox" name="media" ${cfg.media === false ? "" : "checked"}>${t.media}</label>
-      <label><input type="checkbox" name="calls" ${cfg.calls === false ? "" : "checked"}>${t.calls}</label>
-      <label>${t.ignore}<input type="text" name="ignored" placeholder="${lang === "zh-CN" ? "进程名，逗号分隔" : "chrome, code"}"></label>
     </div>`;
     updateBreakdown(ctx.getAppUsage?.());
-    root.querySelector("[name=ignored]").value = (cfg.ignored || []).join(", ");
   }
 
-  const read = name => root.querySelector("[name=" + name + "]");
   root.addEventListener("click", e => {
     if (preview || ctx.isEditing?.()) return;
     if (e.target.closest(".au-ring")) {
       e.stopPropagation();
       settings();
     } else if (e.target.closest("[data-save]")) {
-      e.stopPropagation();
-      ctx.savePluginConfig({
-        media: read("media").checked, calls: read("calls").checked,
-        ignored: read("ignored").value.split(/[,，;；]/).map(s => s.trim()).filter(Boolean)
-      });
       editing = false;
       last = "";
       render();
@@ -265,7 +255,7 @@ export function mount(el, ctx) {
     const scroll = view?.list?.scrollTop || 0;
     el.dataset.size = size;
     root.className = "au-body au-" + size;
-    const ring = `<button type="button" class="au-ring" aria-label="${t.settings}" title="${t.hint}" style="background:${bg}"></button>`;
+    const ring = `<button type="button" class="au-ring" aria-label="${t.gap}" title="${t.gap}" style="background:${bg}"></button>`;
     const label = `<div class="au-label">${t.today}</div><strong>${used}</strong>`;
     const lit = `<div class="au-lit">${t.screen} ${screen}</div>`;
     const list = slim ? "" : rows.map(([key, s], i) => {
@@ -305,7 +295,7 @@ export function mount(el, ctx) {
     onLanguageChanged(next) {
       translate(next || ctx.getLanguage?.());
       if (editing) {
-        settings({ media: read("media").checked, calls: read("calls").checked, ignored: [read("ignored").value] });
+      settings();
       } else render();
     },
     onResize: render,

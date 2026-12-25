@@ -231,6 +231,7 @@ impl AppCore {
         let startup = StartupService::new();
         let metrics = Arc::new(SystemMetricsService::new());
         let native_data = Arc::new(NativeDataService::new());
+        plugin_settings::weather::restore(&storage, &mut settings);
         let weather = Arc::new(WeatherService::new(storage.clone()));
         let update = UpdateService::new(storage.clone());
         let notify = NotificationService::new();
@@ -1368,21 +1369,22 @@ impl AppCore {
 
     // 独立设置窗口只接收清单中声明的开关，避免传递插件的其他私有配置。
     fn send_plugin_settings(&self) {
-        if self.app.get_webview_window("settings_window").is_none() {
-            return;
+        if self.app.get_webview_window("settings_window").is_some() {
+            self.post_to_settings_window(&json!({"type":"pluginSettings","groups":plugin_settings::groups(self)}));
         }
-        let groups: Vec<_> = self.plugins.settings_groups().into_iter().map(|p| {
-                let cfg = self.storage.load_scoped_config(true, &p.id).unwrap_or_default();
-                let fields: Vec<_> = p.settings.iter().map(|field| json!({
-                    "key": field.key,
-                    "label": field.label,
-                    "requires": field.requires,
-                    "confirmOnEnable": field.confirm_on_enable,
-                    "value": field.value(&cfg)
-                })).collect();
-                json!({"id": p.id, "name": p.name, "settings": fields})
-            }).collect();
-        self.post_to_settings_window(&json!({"type": "pluginSettings", "groups": groups}));
+    }
+
+    // 所有编辑入口共用一次加锁的读改写，成功后才广播实际保存的快照。
+    fn update_plugin(&self, id: &str, update: impl FnOnce(&mut Value) -> bool) -> bool {
+        let _guard = self.plugin_settings_io.lock();
+        let Some(config) = self.storage.update_plugin_config(id, plugin_settings::legacy_scope(id), update) else { return false };
+        plugin_settings::changed(self, id);
+        self.post_to_web(json!({"type":"pluginConfigUpdated","pluginId":id,"config":config}));
+        true
+    }
+
+    fn setting_failed(&self, id: &str) {
+        self.post_to_web(json!({"type":"pluginSettingError","pluginId":id}));
     }
 
     pub fn broadcast_settings_patched(&self) {
@@ -3022,7 +3024,7 @@ impl AppCore {
             "startupEnabled": startup_enabled,
             "plugins": plugins,
             "pluginConfigs": plugin_configs,
-            "pluginSettingsGroups": self.plugins.settings_groups(),
+            "pluginSettingsGroups": plugin_settings::groups(self),
             "widgetConfigs": widget_configs,
             "switches": switches,
             "media": initial_media_val,
@@ -3288,6 +3290,13 @@ impl AppCore {
     }
 
     pub async fn handle_web_message(self: &Arc<Self>, msg: Value) {
+        let msg = if msg["type"] == "pluginAction" {
+            let id = msg["pluginId"].as_str().unwrap_or_default();
+            let key = msg["key"].as_str().unwrap_or_default();
+            if !self.plugins.settings_groups().iter().any(|g| g.id == id && g.settings.iter().any(|f| f.key == key)) { return; }
+            let Some(action) = plugin_settings::action(self, id, key, &msg["value"]) else { self.setting_failed(id); return };
+            action
+        } else { msg };
         let Some(msg_type) = msg.get("type").and_then(Value::as_str) else {
             return;
         };
@@ -4058,65 +4067,21 @@ impl AppCore {
                     self.emit_notification(&title, &body, "focus", false);
                 }
             }
-            "setPluginSwitch" => {
-                let (Some(pid), Some(key), Some(value)) = (
-                    msg["pluginId"].as_str(), msg["key"].as_str(), msg["value"].as_bool()
-                ) else { return };
-                if !self.plugins.declares_switch(pid, key) {
-                    return;
-                }
-                let saved = {
-                    let _guard = self.plugin_settings_io.lock();
-                    self.storage.save_plugin_switch(pid, key, value)
-                };
-                if !saved {
-                    self.post_to_web(json!({"type": "pluginSettingError", "pluginId": pid}));
-                    return;
-                }
-                plugin_settings::changed(self, pid);
-                self.post_to_web(json!({
-                    "type": "pluginSwitchChanged", "pluginId": pid, "key": key, "value": value
-                }));
+            "setPluginSwitch" | "setPluginSetting" => {
+                let (Some(pid), Some(key)) = (msg["pluginId"].as_str(), msg["key"].as_str()) else { return };
+                if !plugin_settings::save(self, pid, key, msg["value"].clone()) { self.setting_failed(pid); }
             }
             "savePluginConfig" => {
-                if let (Some(pid), Some(cfg)) = (
-                    msg.get("pluginId").and_then(Value::as_str),
-                    msg.get("config"),
-                ) {
-                    if self.plugins.settings_only(pid) { return; }
-                    let group = self.plugins.settings_groups().into_iter().find(|g| g.id == pid);
-                    let settings_guard = group.as_ref().map(|_| self.plugin_settings_io.lock());
-                    if let Some(group) = group.filter(|_| plugin_settings::preserve_switches(pid)) {
-                        let saved = self.storage.load_scoped_config(true, pid).unwrap_or_default();
-                        let mut merged = cfg.clone();
-                        if let Some(obj) = merged.as_object_mut() {
-                            for key in group.settings.iter().map(|f| f.key.as_str()) {
-                                obj.remove(key);
-                                if let Some(value) = saved.get(key) { obj.insert(key.into(), value.clone()); }
-                            }
-                            if self.storage.save_scoped_config(true, pid, &merged) {
-                                plugin_settings::changed(self, pid);
-                            }
-                        }
-                    } else if pid == "plugin.reminders" {
-                        let _guard = self.reminder_io.lock();
-                        if self.storage.save_scoped_config(true, pid, cfg) {
-                            self.alarm_wake.notify_one();
-                        }
-                    } else {
-                        let _ = self.storage.save_scoped_config(true, pid, cfg);
-                    }
-                    if settings_guard.is_some() {
-                        drop(settings_guard);
-                        self.send_plugin_settings();
-                    }
-                    if pid == "plugin.appusage" {
-                        self.app_usage.config_changed();
-                    }
-                    if pid == "plugin.photos" {
-                        sync_referenced_photos(&self.native_data, Some(cfg));
-                    }
-                }
+                let (Some(pid), Some(cfg)) = (msg["pluginId"].as_str(), msg.get("config")) else { return };
+                if self.plugins.settings_only(pid) { return; }
+                if let Some(group) = self.plugins.settings_groups().into_iter().find(|g| g.id == pid) {
+                    if !self.update_plugin(pid, |saved| {
+                        plugin_settings::merge_card(&group.settings, saved, cfg, &msg["base"])
+                    }) { self.setting_failed(pid); }
+                } else if pid == "plugin.reminders" {
+                    let _guard = self.reminder_io.lock();
+                    if self.storage.save_scoped_config(true, pid, cfg) { self.alarm_wake.notify_one(); }
+                } else if !self.storage.save_scoped_config(true, pid, cfg) { self.setting_failed(pid); }
             }
             "saveWidgetConfig" => {
                 if let (Some(wt), Some(cfg)) = (
@@ -4304,6 +4269,7 @@ impl AppCore {
                 if let Some(item) = picked {
                     self.post_to_web(json!({
                         "type": "quickLinkPicked",
+                        "request": msg["request"],
                         "item": item
                     }));
                 }
@@ -4342,8 +4308,11 @@ impl AppCore {
                     } else {
                         current = chosen.into_iter().take(24).collect();
                     }
-                    self.native_data
-                        .set_referenced_photo_files(Some(current.clone()));
+                    if !self.update_plugin("plugin.photos", |cfg| { cfg["files"] = json!(current); true }) {
+                        self.setting_failed("plugin.photos");
+                        return;
+                    }
+                    self.native_data.set_referenced_photo_files(Some(current.clone()));
                     let cache_dir = self.storage.get_plugin_cache_directory("plugin.photos");
                     let nd = self.native_data.clone();
                     let (photos, files) = tauri::async_runtime::spawn_blocking(move || {
@@ -4420,12 +4389,11 @@ impl AppCore {
 
                 if let Some(dir) = picked {
                     let dir_str = dir.to_string_lossy().to_string();
+                    if !self.update_plugin("plugin.filedrop", |cfg| { cfg["receiveDir"] = json!(dir_str); true }) {
+                        self.setting_failed("plugin.filedrop");
+                        return;
+                    }
                     self.file_drop.set_receive_directory(&dir);
-                    let _ = self.storage.save_scoped_config(
-                        true,
-                        "plugin.filedrop",
-                        &json!({ "receiveDir": dir_str }),
-                    );
                     self.post_to_web(json!({
                         "type": "fileDropUpdated",
                         "fileDrop": self.file_drop.snapshot()
@@ -4475,6 +4443,8 @@ impl AppCore {
                     .native_data
                     .fetch_calendar_ics(&self.storage, &url, force)
                     .await;
+                if ok && !plugin_settings::calendar::save_events(self, &url, &events) { return; }
+                self.post_to_web(json!({"type":"pluginActionResult", "ok":ok, "message": message}));
                 self.post_to_web(json!({
                     "type": "calendarIcsResult",
                     "url": url,
@@ -4554,7 +4524,7 @@ impl AppCore {
                 self.post_to_web(json!({
                     "type": "pluginsUpdated",
                     "plugins": list,
-                    "pluginSettingsGroups": self.plugins.settings_groups()
+                    "pluginSettingsGroups": plugin_settings::groups(self)
                 }));
             }
             "openPluginsFolder" => {
@@ -4652,13 +4622,24 @@ impl AppCore {
                         .and_then(Value::as_str)
                         .unwrap_or(&name)
                         .to_string();
+                    let mut next = self.state.lock().settings.clone();
+                    next.weather_location_id = id;
+                    next.weather_city_name = name;
+                    next.weather_parent_city = adm2;
+                    if !self.update_plugin("plugin.weather", |cfg| {
+                        plugin_settings::weather::save_city(cfg, &next);
+                        true
+                    }) {
+                        self.setting_failed("plugin.weather");
+                        return;
+                    }
                     {
                         let mut st = self.state.lock();
-                        st.settings.weather_location_id = id;
-                        st.settings.weather_city_name = name;
-                        st.settings.weather_parent_city = adm2;
-                        self.storage.save_json("settings.json", &st.settings);
+                        st.settings.weather_location_id = next.weather_location_id;
+                        st.settings.weather_city_name = next.weather_city_name;
+                        st.settings.weather_parent_city = next.weather_parent_city;
                     }
+                    self.broadcast_settings_patched();
                     self.refresh_weather_in_background(true).await;
                 }
             }

@@ -9,8 +9,39 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
+  "settingsCategory": "时间与效率",
   "settings": [
-    { "type": "switch", "key": "showSeconds", "label": "显示秒数", "default": true }
+    {
+      "type": "switch",
+      "key": "showSeconds",
+      "label": "显示秒数",
+      "default": true
+    },
+    {
+      "type": "slots",
+      "key": "cities",
+      "label": "世界时钟",
+      "default": [
+        "Asia/Tokyo",
+        "Europe/London",
+        "America/New_York",
+        "Australia/Sydney"
+      ],
+      "options": {
+        "Asia/Tokyo": "东京",
+        "Europe/London": "伦敦",
+        "America/New_York": "纽约",
+        "America/Los_Angeles": "洛杉矶",
+        "Europe/Paris": "巴黎",
+        "Europe/Berlin": "柏林",
+        "Asia/Singapore": "新加坡",
+        "Asia/Seoul": "首尔",
+        "Asia/Dubai": "迪拜",
+        "Australia/Sydney": "悉尼",
+        "America/Chicago": "芝加哥",
+        "Asia/Hong_Kong": "香港"
+      }
+    }
   ],
   "webEntry": "widget.js"
 }

@@ -692,12 +692,7 @@ body[data-license="pro"] .st-pro-tag{ display: none; }
 
 #pluginSettings button.st-card{ width: 100%; color: inherit; font: inherit; text-align: left; }
 #pluginSettings .plugin-card{
-  background:var(--bg-card); border:1px solid var(--bd-card); border-radius:14px; overflow:hidden;
-}
-#pluginSettings .plugin-card + .plugin-card{ margin-top:16px; }
-#pluginSettings .plugin-name{
-  margin:0; padding:14px 18px; font-size:15px; font-weight:650; color:var(--text);
-  background:linear-gradient(90deg,var(--accent-bg),transparent 85%);
+  background:var(--bg-card); border:1px solid var(--bd-card); border-radius:12px; overflow:hidden;
 }
 #pluginSettings button.st-card{ border:0; border-radius:0; padding:13px 18px; }
 #pluginSettings button + button{ border-top:1px solid var(--bd-card); }

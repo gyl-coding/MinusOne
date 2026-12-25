@@ -9,5 +9,34 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Medium",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "快捷操作与工具",
+  "settings": [
+    {
+      "type": "folderPicker",
+      "key": "receiveDir",
+      "label": "接收目录",
+      "default": "",
+      "source": {
+        "event": "fileDropUpdated",
+        "object": "fileDrop",
+        "property": "receiveDirectory"
+      }
+    },
+    {
+      "type": "info",
+      "key": "running",
+      "label": "接收状态",
+      "default": "",
+      "source": {
+        "event": "fileDropUpdated",
+        "object": "fileDrop",
+        "property": "isRunning",
+        "labels": {
+          "true": "接收中",
+          "false": "已关闭"
+        }
+      }
+    }
+  ]
 }

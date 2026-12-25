@@ -144,7 +144,6 @@ const CN_DAYS = [
   "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"
 ];
 
-const DEFAULT_CN_ICS_URL = "https://calendars.icloud.com/holidays/cn_zh.ics";
 
 function getSolarTerm(y, m1, d) {
   if (y < 2001 || y > 2099) return "";
@@ -235,7 +234,6 @@ export function mount(el, ctx) {
             <button type="button" class="cal-nav-btn prev">‹</button>
             <button type="button" class="cal-nav-btn today">今</button>
             <button type="button" class="cal-nav-btn next">›</button>
-            <button type="button" class="cal-nav-btn sub" title="订阅日历">订阅</button>
           </div>
           <div class="cal-year"></div>
         </div>
@@ -245,21 +243,6 @@ export function mount(el, ctx) {
       <div class="cal-side">
         <div class="cal-today-lunar"></div>
         <div class="cal-events"></div>
-        <button type="button" class="cal-sub-open">日历订阅 (.ics)</button>
-      </div>
-      <div class="cal-ics-modal">
-        <div class="cal-ics-top">
-          <b>日历与节假日订阅 (.ics)</b>
-          <button type="button" class="cal-ics-x">×</button>
-        </div>
-        <div class="cal-ics-presets">
-          <button type="button" class="cal-preset-btn" data-url="${DEFAULT_CN_ICS_URL}">一键填入中国节假日公开源</button>
-        </div>
-        <div class="cal-ics-row">
-          <input type="text" class="cal-ics-in" placeholder="https://... 标准 .ics 日历订阅地址" spellcheck="false" />
-          <button type="button" class="cal-ics-save">同步</button>
-        </div>
-        <div class="cal-ics-msg">已内置法定节假日（休/班）与农历；可额外订阅公开标准 .ics 日历。</div>
       </div>
     </div>`);
 
@@ -270,9 +253,6 @@ export function mount(el, ctx) {
   const gridEl = root.querySelector(".cal-grid");
   const todayLunarEl = root.querySelector(".cal-today-lunar");
   const eventsEl = root.querySelector(".cal-events");
-  const modalEl = root.querySelector(".cal-ics-modal");
-  const icsIn = root.querySelector(".cal-ics-in");
-  const icsMsg = root.querySelector(".cal-ics-msg");
 
   function buildEventMap() {
     const map = new Map();
@@ -421,12 +401,6 @@ export function mount(el, ctx) {
     }
   }
 
-  const openSubModal = e => {
-    e.stopPropagation();
-    if (ctx.isEditing()) return;
-    icsIn.value = cfg.icsUrl || "";
-    modalEl.classList.add("open");
-  };
 
   root.querySelector(".cal-nav-btn.prev").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths--; render(); });
   root.querySelector(".cal-nav-btn.today").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths = 0; selectedYmd = ""; render(); });
@@ -444,7 +418,6 @@ export function mount(el, ctx) {
     if (targetOffset !== viewOffsetMonths) viewOffsetMonths = targetOffset;
     render();
   });
-  root.querySelector(".cal-nav-btn.sub").addEventListener("click", openSubModal);
   eventsEl.addEventListener("wheel", e => {
     if (ctx.instance.size === "Large" && eventsEl.scrollWidth > eventsEl.clientWidth + 1) {
       let dy = e.deltaY;
@@ -459,43 +432,6 @@ export function mount(el, ctx) {
       }
     }
   }, { passive: false });
-  root.querySelector(".cal-sub-open").addEventListener("click", openSubModal);
-  root.querySelector(".cal-ics-x").addEventListener("click", e => { e.stopPropagation(); modalEl.classList.remove("open"); });
-
-  root.querySelector(".cal-preset-btn").addEventListener("click", e => {
-    e.stopPropagation();
-    icsIn.value = e.currentTarget.dataset.url;
-  });
-
-  root.querySelector(".cal-ics-save").addEventListener("click", e => {
-    e.stopPropagation();
-    const url = icsIn.value.trim();
-    if (!url) {
-      cfg.icsUrl = "";
-      cfg.icsEvents = [];
-      ctx.savePluginConfig(cfg);
-      icsMsg.textContent = "已清除外部订阅，保留内置法定节假日与农历。";
-      render();
-      return;
-    }
-    icsMsg.textContent = "正在同步 .ics 日历订阅...";
-    ctx.syncCalendarIcs?.(url, true);
-  });
-
-  function onCalendarIcsResult(msg) {
-    if (msg.ok) {
-      cfg.icsUrl = msg.url;
-      cfg.icsEvents = msg.events || [];
-      cfg.lastSyncMs = Date.now();
-      ctx.savePluginConfig(cfg);
-      icsMsg.textContent = msg.message || "订阅同步成功";
-      render();
-      setTimeout(() => modalEl.classList.remove("open"), 900);
-    } else {
-      icsMsg.textContent = msg.message || "订阅同步失败";
-    }
-  }
-
   if (cfg.icsUrl && Date.now() - (cfg.lastSyncMs || 0) > 7 * 86400000) {
     ctx.syncCalendarIcs?.(cfg.icsUrl, false);
   }
@@ -515,7 +451,10 @@ export function mount(el, ctx) {
   render();
 
   return {
-    onCalendarIcsResult,
+    onConfigUpdated(next) {
+      Object.assign(cfg, next);
+      render();
+    },
     clockRate: () => "day",
     tickClock,
     onResize: () => render(),

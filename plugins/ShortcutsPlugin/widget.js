@@ -120,28 +120,16 @@ export function mount(el, ctx) {
     ? saved
     : { enabledIds: [...DEFAULT_ENABLED_IDS] };
 
-  let managing = false;
   let pendingConfirmId = "";
   let confirmTimer = null;
 
   const root = document.createElement("div");
   root.className = "sc-wrap";
   root.innerHTML = `
-    <button type="button" class="w-mini-gear sc-gear">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-    </button>
     <div class="sc-grid"></div>
-    <div class="sc-mgr">
-      <div class="sc-mgr-head">
-        <b>选择快捷开关（点击勾选 / ↑前移）</b>
-        <button type="button" class="sc-mgr-done">完成</button>
-      </div>
-      <div class="sc-mgr-list"></div>
-    </div>`;
+    `;
 
   const grid = root.querySelector(".sc-grid");
-  const mgrEl = root.querySelector(".sc-mgr");
-  const mgrList = root.querySelector(".sc-mgr-list");
 
   function render() {
     const sw = ctx.getSwitches?.() || {};
@@ -173,23 +161,6 @@ export function mount(el, ctx) {
       </button>`;
     }).join("");
 
-    if (managing) {
-      const enabledSet = new Set(cfg.enabledIds);
-      const allOrdered = [
-        ...cfg.enabledIds.map(id => ALL_SWITCHES.find(s => s.id === id)).filter(Boolean),
-        ...ALL_SWITCHES.filter(s => !enabledSet.has(s.id))
-      ];
-      mgrList.innerHTML = allOrdered.map(def => {
-        const idx = cfg.enabledIds.indexOf(def.id);
-        const checked = idx >= 0;
-        return `<div class="sc-m-row${checked ? " on" : ""}">
-          <button type="button" class="sc-m-chk" data-toggle="${def.id}">
-            <i>${checked ? "✓" : ""}</i><span>${def.name}</span>
-          </button>
-          ${checked && idx > 0 ? `<button type="button" class="sc-m-up" data-up="${idx}">↑</button>` : ""}
-        </div>`;
-      }).join("");
-    }
   }
 
   grid.addEventListener("click", e => {
@@ -216,52 +187,15 @@ export function mount(el, ctx) {
     ctx.execSystemSwitch?.(actId);
   });
 
-  root.querySelector(".sc-gear").addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing?.()) return;
-    managing = !managing;
-    mgrEl.classList.toggle("open", managing);
-    render();
-  });
-
-  root.querySelector(".sc-mgr-done").addEventListener("click", e => {
-    e.stopPropagation();
-    managing = false;
-    mgrEl.classList.remove("open");
-  });
-
-  mgrList.addEventListener("click", e => {
-    e.stopPropagation();
-    const tog = e.target.closest("button[data-toggle]");
-    if (tog) {
-      const id = tog.dataset.toggle;
-      const idx = cfg.enabledIds.indexOf(id);
-      if (idx >= 0) {
-        if (cfg.enabledIds.length > 1) cfg.enabledIds.splice(idx, 1);
-      } else {
-        cfg.enabledIds.push(id);
-      }
-      ctx.savePluginConfig(cfg);
-      render();
-      return;
-    }
-    const up = e.target.closest("button[data-up]");
-    if (up) {
-      const idx = Number(up.dataset.up);
-      if (idx > 0) {
-        const tmp = cfg.enabledIds[idx - 1];
-        cfg.enabledIds[idx - 1] = cfg.enabledIds[idx];
-        cfg.enabledIds[idx] = tmp;
-        ctx.savePluginConfig(cfg);
-        render();
-      }
-    }
-  });
 
   render();
   el.prepend(root);
 
   return {
+    onConfigUpdated(next) {
+      if (Array.isArray(next.enabledIds)) cfg.enabledIds = next.enabledIds;
+      render();
+    },
     updateTelemetry() {
       render();
     },

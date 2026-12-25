@@ -6,7 +6,7 @@
 - JSON 支持本地格式化、压缩和复制。数字使用 JavaScript 数值精度。
 - 时间戳支持秒、毫秒与本地日期时间互转。编辑日期时间会生成毫秒时间戳。
 - 汇率转换复用财经速览，打开时从 open.er-api.com 或 api.frankfurter.dev 获取汇率，缓存一小时。金额留在本地。显示「参考汇率」时为离线示例值。
-- 大写表展示零到玖，点击复制单个汉字。
+- 大写表支持人民币金额实时转换，最多 16 位整数和 2 位小数，可复制完整结果，也可单独复制零到玖。
 
 作者 [gyl](https://gyl-coding.github.io/gyl_coding/)，可通过 [Issues](https://github.com/gyl-coding/MinusOne/issues) 反馈。
 

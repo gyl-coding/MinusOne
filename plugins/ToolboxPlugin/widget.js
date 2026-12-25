@@ -16,6 +16,36 @@ function localTime(ms) {
   return new Date(ms - d.getTimezoneOffset() * 60000).toISOString().slice(0, 23).replace("T", " ");
 }
 
+const numerals = "零壹贰叁肆伍陆柒捌玖";
+
+// 按四位一组处理整数，角分始终从原字符串读取，避免浮点舍入。
+export function amountInWords(raw) {
+  const text = String(raw).trim().replace(/^[¥￥]\s*/, "");
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(text)) return "";
+  const [digits, fraction = ""] = text.replaceAll(",", "").split(".");
+  const integer = digits.replace(/^0+(?=\d)/, "");
+  if (integer.length > 16) return "";
+  let result = "", zero = false;
+  for (let i = 0; i < integer.length; i++) {
+    const power = integer.length - i - 1;
+    const digit = Number(integer[i]);
+    if (!digit) zero = true;
+    else {
+      if (zero && result) result += "零";
+      result += numerals[digit] + ["", "拾", "佰", "仟"][power % 4];
+      zero = false;
+    }
+    if (power % 4 === 0 && Number(integer.slice(Math.max(0, i - 3), i + 1))) {
+      result += ["", "万", "亿", "万亿"][power / 4];
+    }
+  }
+  if (result) result += "元";
+  const [jiao, fen] = fraction.padEnd(2, "0");
+  if (jiao !== "0") result += numerals[jiao] + "角";
+  if (fen !== "0") result += (result && jiao === "0" ? "零" : "") + numerals[fen] + "分";
+  return !result ? "零元整" : jiao === "0" && fen === "0" ? result + "整" : result;
+}
+
 function mountLocal(name, box, ctx) {
   const copy = (button, text) => {
     ctx.copyText(text);
@@ -23,12 +53,25 @@ function mountLocal(name, box, ctx) {
   };
   if (name === "digits") {
     box.classList.add("tb-digits");
-    [..."零壹贰叁肆伍陆柒捌玖"].forEach((han, n) => {
+    box.innerHTML = `<div class="tb-money"><input aria-label="人民币金额" placeholder="¥ 输入金额" inputmode="decimal" maxlength="32">
+      <button type="button" disabled>复制</button></div>
+      <output aria-live="polite">人民币大写</output><div class="tb-number-grid"></div>`;
+    const input = box.querySelector("input");
+    const result = box.querySelector("output");
+    const clip = box.querySelector("button");
+    input.oninput = () => {
+      const value = amountInWords(input.value);
+      result.textContent = value || (input.value.trim() ? "请输入最多16位整数、2位小数" : "人民币大写");
+      clip.disabled = !value;
+      clip.textContent = "复制";
+    };
+    clip.onclick = () => copy(clip, result.textContent);
+    [...numerals].forEach((han, n) => {
       const b = document.createElement("button");
       b.className = "ql-tile";
       b.innerHTML = `<small>${n}</small><b>${han}</b>`;
       b.onclick = () => ctx.copyText(han);
-      box.append(b);
+      box.lastElementChild.append(b);
     });
     return;
   }

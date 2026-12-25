@@ -42,6 +42,7 @@ packaging/*.local.json
 
 # ---------- 运行时用户数据（含激活记录、便签、天气缓存、日志） ----------
 Data/
+Config/
 settings.json
 license.json
 weather-cache.json

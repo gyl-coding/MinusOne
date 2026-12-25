@@ -10,10 +10,52 @@
   "defaultSize": "Medium",
   "isProOnly": false,
   "webEntry": "widget.js",
+  "settingsCategory": "阅读与影音",
   "settings": [
-    { "type": "switch", "key": "notifyLyrics", "label": "开启通知歌词", "default": false },
-    { "type": "switch", "key": "hideLyricsOnPause", "label": "暂停自动隐藏", "default": true, "requires": "notifyLyrics" },
-    { "type": "switch", "key": "hideDesktopLyrics", "label": "桌面模式隐藏通知歌词", "default": false, "requires": "notifyLyrics" },
-    { "type": "switch", "key": "hideSidebarLyrics", "label": "侧滑模式隐藏通知歌词", "default": false, "requires": "notifyLyrics" }
+    {
+      "type": "switch",
+      "key": "notifyLyrics",
+      "label": "开启通知歌词",
+      "default": false
+    },
+    {
+      "type": "switch",
+      "key": "hideLyricsOnPause",
+      "label": "暂停自动隐藏",
+      "default": true,
+      "requires": "notifyLyrics"
+    },
+    {
+      "type": "switch",
+      "key": "hideDesktopLyrics",
+      "label": "桌面模式隐藏通知歌词",
+      "default": false,
+      "requires": "notifyLyrics"
+    },
+    {
+      "type": "switch",
+      "key": "hideSidebarLyrics",
+      "label": "侧滑模式隐藏通知歌词",
+      "default": false,
+      "requires": "notifyLyrics"
+    },
+    {
+      "type": "switch",
+      "key": "vinylMode",
+      "label": "黑胶唱片封面",
+      "default": true,
+      "cardEditable": true
+    },
+    {
+      "type": "slider",
+      "key": "globalOffsetSec",
+      "label": "全局歌词偏移",
+      "default": 0,
+      "min": -10,
+      "max": 10,
+      "step": 0.5,
+      "unit": "秒",
+      "cardEditable": true
+    }
   ]
 }

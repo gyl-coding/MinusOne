@@ -436,6 +436,11 @@ export function mount(el, ctx) {
   }, REFRESH_TTL);
 
   return {
+    onConfigUpdated(next) {
+      if (!next.mode || next.mode === cfg.mode) return;
+      cfg.mode = next.mode;
+      loadActive(false); render();
+    },
     onResize() {
       render();
     },

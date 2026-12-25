@@ -16,8 +16,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-const FILE: &str = "app-usage.json";
-const ID: &str = "plugin.appusage";
+pub(crate) const FILE: &str = "app-usage.json";
+pub(crate) const ID: &str = "plugin.appusage";
 const DISPLAY: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
 
 #[derive(Clone, Copy, Default)]
@@ -241,6 +241,7 @@ impl State {
 
 fn run(storage: StorageService, rx: mpsc::Receiver<Event>, publish: impl Fn(serde_json::Value)) {
     let mut day = Day::default();
+    let mut can_save = false;
     let mut state = State::default();
     let mut options = Options::default();
     let mut sampler = Sampler::default();
@@ -281,7 +282,10 @@ fn run(storage: StorageService, rx: mpsc::Receiver<Event>, publish: impl Fn(serd
             Some(Event::Enable(on)) if on != state.enabled => {
                 state.enabled = on;
                 if on {
-                    day = storage.load_json(FILE).unwrap_or_default();
+                    let saved_day = storage.load_json(FILE);
+                    can_save = saved_day.is_some() || matches!(storage.json_path(FILE).try_exists(), Ok(false));
+                    if !can_save { crate::log::warn("屏幕时长记录读取失败，已暂停写入以保留原文件"); }
+                    day = saved_day.unwrap_or_default();
                     day.upgrade();
                     options = load_options(&storage);
                 }
@@ -298,7 +302,7 @@ fn run(storage: StorageService, rx: mpsc::Receiver<Event>, publish: impl Fn(serd
         }
         let next = state.running();
         if running && (!next || flush.is_some() || saved.elapsed().as_secs() >= 30)
-            && storage.save_json(FILE, &day) {
+            && can_save && storage.save_json(FILE, &day) {
             saved = now;
         }
         if let Some(tx) = flush {

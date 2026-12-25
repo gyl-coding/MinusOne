@@ -9,5 +9,29 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Medium",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "生活服务",
+  "settings": [
+    {
+      "type": "searchSelect",
+      "key": "city",
+      "label": "当前城市",
+      "default": "",
+      "placeholder": "城市名或经纬度",
+      "source": {
+        "event": "settingsPatched",
+        "object": "settings",
+        "property": "weatherCityName"
+      },
+      "results": {
+        "event": "weatherCities",
+        "list": "cities",
+        "labels": [
+          "adm1",
+          "adm2",
+          "name"
+        ]
+      }
+    }
+  ]
 }

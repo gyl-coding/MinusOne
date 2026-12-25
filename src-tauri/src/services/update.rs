@@ -28,6 +28,9 @@ impl UpdateService {
     pub fn new(storage: StorageService) -> Self {
         let is_supported = !detect_is_msix_packaged();
         let cur_ver = env!("CARGO_PKG_VERSION").to_string();
+        if is_supported {
+            clean_installed_packages(&storage.data_directory().join("Updates"), &cur_ver);
+        }
         let snap = UpdateStateSnapshot {
             is_supported,
             current_version: cur_ver.clone(),
@@ -225,7 +228,6 @@ impl UpdateService {
                 .try_download_from(&dl_client, &url, &target_exe, &best_ver_str)
                 .await
             {
-                clean_older_installers(&updates_dir, &target_exe);
                 *self.ready_exe_path.lock() = Some(target_exe);
                 let mut st = self.state.lock();
                 st.status = "ready".to_string();
@@ -415,17 +417,20 @@ fn is_valid_downloaded_exe(path: &PathBuf) -> bool {
     bytes.len() >= 2 && bytes[0] == 0x4D && bytes[1] == 0x5A
 }
 
-fn clean_older_installers(dir: &PathBuf, keep: &PathBuf) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
+// 以实际启动的版本为准，下载完成并不意味着安装成功。
+fn clean_installed_packages(dir: &std::path::Path, current: &str) {
+    let Some(installed) = parse_semver_strict_line(current) else { return };
+    let Ok(entries) = fs::read_dir(dir) else { return };
     for e in entries.flatten() {
-        let p = e.path();
-        if p != *keep {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with("MinusOne-Setup-") {
-                let _ = fs::remove_file(p);
-            }
+        if !e.file_type().is_ok_and(|t| t.is_file()) { continue; }
+        let name = e.file_name();
+        let Some(version) = name.to_str()
+            .and_then(|s| s.strip_prefix("MinusOne-Setup-v"))
+            .and_then(|s| s.strip_suffix("-win-x64.exe"))
+            .and_then(parse_semver_strict_line) else { continue };
+        let (a, b, c) = version;
+        if version <= installed && name == std::ffi::OsStr::new(&format!("MinusOne-Setup-v{a}.{b}.{c}-win-x64.exe")) {
+            let _ = fs::remove_file(e.path());
         }
     }
 }
@@ -620,6 +625,21 @@ async fn probe_github(client: &reqwest::Client) -> Option<((u32, u32, u32), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_only_installed_packages() {
+        let dir = std::env::temp_dir().join(format!("m1-updates-{}", chrono::Utc::now().timestamp_micros()));
+        fs::create_dir(&dir).unwrap();
+        let files = ["MinusOne-Setup-v1.1.0-win-x64.exe", "MinusOne-Setup-v1.7.1-win-x64.exe",
+            "MinusOne-Setup-v1.8.0-win-x64.exe", "MinusOne-Setup-v1.0.0-win-x64.exe.part",
+            "MinusOne-Setup-custom.exe", "auto_install_guard.json"];
+        for name in files { fs::write(dir.join(name), []).unwrap(); }
+        clean_installed_packages(&dir, "1.7.1");
+        for (i, name) in files.iter().enumerate() {
+            assert_eq!(dir.join(name).exists(), i >= 2);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn failed_install_is_visible_after_reopening_settings() {

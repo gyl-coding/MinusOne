@@ -113,7 +113,6 @@ export function mount(el, ctx) {
   }
   if (typeof cfg.showSeconds !== "boolean") cfg.showSeconds = true;
 
-  let pickingSlot = -1;
   let swRunning = false;
   let swAccumMs = 0;
   let swStartMs = 0;
@@ -121,7 +120,6 @@ export function mount(el, ctx) {
 
   const nodes = mountNodes(el, `
     <div class="clk-wrap">
-      <button type="button" class="clk-sec-toggle${cfg.showSeconds ? " on" : ""}"><i></i><span>秒</span></button>
       <div class="clk-main">
         <div class="clk-dial-box">
           <svg class="clk-dial" viewBox="0 0 80 80">
@@ -156,10 +154,6 @@ export function mount(el, ctx) {
           <button type="button" class="clk-sw-btn reset">清零</button>
         </div>
       </div>
-      <div class="clk-picker">
-        <div class="clk-pick-head"><span>选择世界时钟城市</span><button type="button" class="clk-pick-x">×</button></div>
-        <div class="clk-pick-grid"></div>
-      </div>
     </div>`);
 
   const root = nodes[0];
@@ -171,15 +165,11 @@ export function mount(el, ctx) {
   const mnHand = root.querySelector(".clk-hand.mn");
   const scHand = root.querySelector(".clk-hand.sc");
   const worldsEl = root.querySelector(".clk-worlds");
-  const pickerEl = root.querySelector(".clk-picker");
-  const pickGrid = root.querySelector(".clk-pick-grid");
   const swValEl = root.querySelector(".clk-sw-val");
   const swToggleBtn = root.querySelector(".clk-sw-btn.toggle");
-  const secToggleBtn = root.querySelector(".clk-sec-toggle");
 
   function syncSecondsState() {
     el.dataset.showSec = cfg.showSeconds ? "1" : "0";
-    secToggleBtn.classList.toggle("on", cfg.showSeconds);
   }
 
   function formatWorldCity(now, tzId) {
@@ -259,49 +249,13 @@ export function mount(el, ctx) {
     }
   }
 
-  secToggleBtn.addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing()) return;
-    cfg.showSeconds = !cfg.showSeconds;
-    ctx.clockChanged?.();
-    ctx.savePluginConfig(cfg);
-    syncSecondsState();
-    tickClock();
-  });
   syncSecondsState();
-
-  root.querySelector(".clk-pick-x").addEventListener("click", e => {
-    e.stopPropagation();
-    pickingSlot = -1;
-    pickerEl.classList.remove("open");
-  });
-
-  function openCityPicker(slotIdx) {
-    if (ctx.isEditing()) return;
-    pickingSlot = slotIdx;
-    pickGrid.innerHTML = WORLD_CITIES.map(c =>
-      `<button type="button" class="clk-city-opt${cfg.cities[slotIdx] === c.id ? " on" : ""}" data-tz="${esc(c.id)}">${esc(c.name)}</button>`
-    ).join("");
-    pickerEl.classList.add("open");
-  }
-
-  pickGrid.addEventListener("click", e => {
-    e.stopPropagation();
-    const btn = e.target.closest("button[data-tz]");
-    if (!btn || pickingSlot < 0) return;
-    cfg.cities[pickingSlot] = btn.dataset.tz;
-    ctx.savePluginConfig(cfg);
-    pickingSlot = -1;
-    pickerEl.classList.remove("open");
-    lastMinuteKey = "";
-    tickClock();
-  });
 
   worldsEl.addEventListener("click", e => {
     const row = e.target.closest(".clk-w-item[data-slot]");
     if (!row) return;
     e.stopPropagation();
-    openCityPicker(Number(row.dataset.slot));
+      ctx.openSettings?.();
   });
 
   function renderStopwatch() {
@@ -344,8 +298,8 @@ export function mount(el, ctx) {
     clockRate: () => cfg.showSeconds || ["Medium", "Large"].includes(ctx.instance.size) ? "second" : "minute",
     tickClock,
     onConfigUpdated(next) {
-      if (typeof next.showSeconds !== "boolean") return;
-      cfg.showSeconds = next.showSeconds;
+      if (Array.isArray(next.cities)) cfg.cities = next.cities;
+      cfg.showSeconds = next.showSeconds !== false;
       syncSecondsState();
       ctx.clockChanged?.();
       tickClock();

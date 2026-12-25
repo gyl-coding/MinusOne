@@ -57,21 +57,6 @@ function esc(s) {
     .replace(/'/g, "&#39;");
 }
 
-function parseStockCodeInput(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (!s) return "";
-  if (/^[01]\.\d{6}$/.test(s)) return s;
-  const m = s.match(/^(sh|sz)?(\d{6})$/);
-  if (!m) return "";
-  const prefix = m[1] || "";
-  const code = m[2];
-  if (prefix === "sh") return `1.${code}`;
-  if (prefix === "sz") return `0.${code}`;
-  if (code === "000001") return "1.000001";
-  if (/^[569]/.test(code)) return `1.${code}`;
-  return `0.${code}`;
-}
-
 function secidToTencent(secid) {
   const [mkt, code] = String(secid || "").split(".");
   if (!code) return "";
@@ -161,11 +146,14 @@ export function mount(el, ctx) {
     } catch {}
   }
 
+  let stockRequest = 0;
   async function fetchStocks(force = false) {
+    const request = ++stockRequest;
     if (isPreview) return;
     if (!force) {
       const cached = await readCached("stocks.json");
-      if (cached?.data?.length) {
+      if (request !== stockRequest) return;
+      if (cached?.data?.length && cached.data.map(s => s.secid).join(",") === cfg.secids.join(",")) {
         stocks = cached.data;
         if (Date.now() - (cached.ts || 0) < STOCK_TTL) {
           render();
@@ -180,6 +168,7 @@ export function mount(el, ctx) {
     try {
       const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f3,f4,f12,f13,f14,f15,f16,f17,f18&secids=${encodeURIComponent(listStr)}`;
       const json = await fetchWithTimeout(url);
+      if (request !== stockRequest) return;
       const diff = json?.data?.diff;
       if (Array.isArray(diff) && diff.length) {
         const mapped = diff.map(item => ({
@@ -206,8 +195,10 @@ export function mount(el, ctx) {
       throw new Error("empty");
     } catch {
       try {
+        if (request !== stockRequest) return;
         const q = cfg.secids.map(secidToTencent).filter(Boolean).join(",");
         const txt = await fetchWithTimeout(`https://qt.gtimg.cn/q=${encodeURIComponent(q)}`, true);
+        if (request !== stockRequest) return;
         const rows = [];
         for (const line of txt.split(";")) {
           const m = line.match(/v_(sh|sz)(\d{6})="([^"]+)"/);
@@ -597,12 +588,7 @@ export function mount(el, ctx) {
               <div class="fin-lg-rn"><b>${esc(s.name)}</b><span>${esc(s.code)}</span></div>
               <span class="fin-lg-rp">${fmtNum(s.price)}</span>
               <span class="fin-pill sm ${trendClass(s.pct)}">${fmtSigned(s.pct, "%")}</span>
-              ${stocks.length > 1 ? `<button type="button" class="fin-del-btn" data-del-stock="${esc(s.secid)}" title="移除自选">${ICON_X}</button>` : ""}
             </div>`).join("")}
-        </div>
-        <div class="fin-add-bar">
-          <input type="text" class="fin-in-txt" data-add-stock placeholder="添加代码 如 600519 / 300750" maxlength="10" />
-          <button type="button" class="fin-add-btn" data-act="add-stock" title="加入自选">${ICON_PLUS}</button>
         </div>`;
     } else if (cfg.tab === "fx") {
       const out = convertFx(cfg.fxAmount, cfg.fxBase, cfg.fxTarget);
@@ -679,25 +665,6 @@ export function mount(el, ctx) {
     else fetchOil(force);
   }
 
-  function addStockFromInput() {
-    const input = root.querySelector("input[data-add-stock]");
-    if (!input) return;
-    const secid = parseStockCodeInput(input.value);
-    if (!secid) {
-      statusHint = "代码格式 6 位数字";
-      render();
-      return;
-    }
-    if (!cfg.secids.includes(secid)) {
-      cfg.secids.push(secid);
-      if (cfg.secids.length > 8) cfg.secids = cfg.secids.slice(-8);
-      cfg.activeIdx = cfg.secids.length - 1;
-      persist();
-    }
-    input.value = "";
-    fetchStocks(true);
-  }
-
   root.addEventListener("click", e => {
     if (ctx.isEditing?.()) return;
     if (e.target.closest("input, select")) {
@@ -711,18 +678,6 @@ export function mount(el, ctx) {
       persist();
       render();
       refreshActive(false);
-      return;
-    }
-    const delBtn = e.target.closest("[data-del-stock]");
-    if (delBtn) {
-      e.stopPropagation();
-      const target = delBtn.dataset.delStock;
-      cfg.secids = cfg.secids.filter(x => x !== target);
-      stocks = stocks.filter(x => x.secid !== target);
-      if (!cfg.secids.length) cfg.secids = DEFAULT_SECIDS.slice(0, 1);
-      cfg.activeIdx = 0;
-      persist();
-      render();
       return;
     }
     const pickStock = e.target.closest("[data-pick-stock]");
@@ -777,8 +732,6 @@ export function mount(el, ctx) {
       cfg.fxTarget = tmp;
       persist();
       render();
-    } else if (act === "add-stock") {
-      addStockFromInput();
     }
   });
 
@@ -806,13 +759,6 @@ export function mount(el, ctx) {
     }
   });
 
-  root.addEventListener("keydown", e => {
-    if (ctx.isEditing?.()) return;
-    if (e.target.matches("[data-add-stock]")) {
-      e.stopPropagation();
-      if (e.key === "Enter") addStockFromInput();
-    }
-  });
 
   render();
   if (!isPreview) {
@@ -825,6 +771,14 @@ export function mount(el, ctx) {
   }, STOCK_TTL);
 
   return {
+    onConfigUpdated(next) {
+      const changed = next.secids && JSON.stringify(next.secids) !== JSON.stringify(cfg.secids);
+      const refresh = changed || next.fxBase && next.fxBase !== cfg.fxBase;
+      Object.assign(cfg, next);
+      if (changed) { cfg.activeIdx = 0; fetchStocks(true); }
+      if (refresh && cfg.tab === "fx") refreshActive(true);
+      render();
+    },
     onResize() {
       render();
     },

@@ -45,43 +45,14 @@ export function mount(el, ctx) {
     ? saved
     : { items: PRESET_TOOLS.slice(0, 8).map(x => ({ ...x })) };
 
-  let managing = false;
 
   const root = document.createElement("div");
   root.className = "ql-wrap";
   root.innerHTML = `
-    <button type="button" class="w-mini-gear ql-gear">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-    </button>
     <div class="ql-grid"></div>
-    <div class="ql-mgr" data-no-edit-hold="1">
-      <div class="ql-mgr-head">
-        <b>自定义</b>
-        <div class="ql-mgr-acts">
-          <button type="button" class="ql-pick-btn">选择</button>
-          <button type="button" class="ql-close-btn">完成</button>
-        </div>
-      </div>
-      <div class="ql-url-row">
-        <input type="text" class="ql-in-name" placeholder="名称" maxlength="14" />
-        <input type="text" class="ql-in-url" placeholder="网址 https://... 或程序命令" />
-        <button type="button" class="ql-add-url">添加</button>
-      </div>
-      <div class="ql-mgr-list"></div>
-      <div class="ql-presets"></div>
-    </div>`;
+    `;
 
   const grid = root.querySelector(".ql-grid");
-  const mgrEl = root.querySelector(".ql-mgr");
-  const mgrList = root.querySelector(".ql-mgr-list");
-  const presetsEl = root.querySelector(".ql-presets");
-  const inName = root.querySelector(".ql-in-name");
-  const inUrl = root.querySelector(".ql-in-url");
-
-  function persist() {
-    ctx.savePluginConfig(cfg);
-  }
-
   function renderIcon(item) {
     if (item.iconDataUrl) {
       return `<img class="ql-ico-img" src="${esc(item.iconDataUrl)}" alt="" />`;
@@ -109,22 +80,6 @@ export function mount(el, ctx) {
         </button>`;
     }
 
-    if (managing) {
-      mgrList.innerHTML = cfg.items.map((item, i) => `
-        <div class="ql-m-card" data-idx="${i}" data-no-edit-hold="1" style="--ql-c:${esc(item.color || "#0a84ff")}">
-          <button type="button" class="ql-m-del" data-del="${i}" aria-label="删除">
-            <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3.8 3.8l6.4 6.4M10.2 3.8l-6.4 6.4"/></svg>
-          </button>
-          <div class="ql-m-ico">${renderIcon(item)}</div>
-          <span class="ql-m-name">${esc(item.name)}</span>
-        </div>`).join("");
-
-      const activeTargets = new Set(cfg.items.map(x => String(x.target).toLowerCase()));
-      presetsEl.innerHTML = PRESET_TOOLS
-        .filter(p => !activeTargets.has(p.target.toLowerCase()))
-        .map(p => `<button type="button" class="ql-pre-chip" data-pre="${p.id}">+ ${esc(p.name)}</button>`)
-        .join("");
-    }
   }
 
   grid.addEventListener("click", e => {
@@ -132,9 +87,7 @@ export function mount(el, ctx) {
     if (addTile) {
       e.stopPropagation();
       if (ctx.isEditing?.()) return;
-      managing = true;
-      mgrEl.classList.add("open");
-      render();
+      ctx.openSettings?.();
       return;
     }
     const tile = e.target.closest(".ql-tile[data-idx]");
@@ -145,179 +98,18 @@ export function mount(el, ctx) {
     if (item?.target) ctx.launch(item.target);
   });
 
-  root.querySelector(".ql-gear").addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing?.()) return;
-    managing = !managing;
-    mgrEl.classList.toggle("open", managing);
-    render();
-  });
-
-  root.querySelector(".ql-close-btn").addEventListener("click", e => {
-    e.stopPropagation();
-    managing = false;
-    mgrEl.classList.remove("open");
-  });
-
-  root.querySelector(".ql-pick-btn").addEventListener("click", e => {
-    e.stopPropagation();
-    ctx.pickQuickLink?.();
-  });
-
-  root.querySelector(".ql-add-url").addEventListener("click", e => {
-    e.stopPropagation();
-    const name = inName.value.trim();
-    const target = inUrl.value.trim();
-    if (!name || !target) return;
-    cfg.items.push({ id: "u_" + Date.now(), name, target, color: "#0a84ff", iconKey: "app" });
-    inName.value = "";
-    inUrl.value = "";
-    persist();
-    render();
-  });
-
-  let drag = null;
-
-  function reindexMgrCards() {
-    const cards = mgrList.querySelectorAll(".ql-m-card");
-    cards.forEach((c, idx) => {
-      c.dataset.idx = String(idx);
-      const del = c.querySelector("button[data-del]");
-      if (del) del.dataset.del = String(idx);
-    });
-  }
-
-  function onDragMove(e) {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (!drag.moved) {
-      if (Math.hypot(dx, dy) < 4) return;
-      drag.moved = true;
-      drag.cardEl.classList.add("is-dragging");
-      const ghost = drag.cardEl.cloneNode(true);
-      ghost.classList.remove("is-dragging");
-      ghost.classList.add("is-drag-ghost");
-      ghost.style.width = `${drag.cardW}px`;
-      ghost.style.height = `${drag.cardH}px`;
-      mgrEl.appendChild(ghost);
-      drag.ghostEl = ghost;
-    }
-
-    const mgrRect = mgrEl.getBoundingClientRect();
-    drag.ghostEl.style.left = `${e.clientX - mgrRect.left - drag.offsetX}px`;
-    drag.ghostEl.style.top = `${e.clientY - mgrRect.top - drag.offsetY}px`;
-
-    const listRect = mgrList.getBoundingClientRect();
-    if (e.clientY < listRect.top + 14) mgrList.scrollTop -= 6;
-    else if (e.clientY > listRect.bottom - 14) mgrList.scrollTop += 6;
-
-    const cards = [...mgrList.querySelectorAll(".ql-m-card")];
-    let overIdx = -1;
-    for (let i = 0; i < cards.length; i++) {
-      const r = cards[i].getBoundingClientRect();
-      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-        overIdx = i;
-        break;
-      }
-    }
-    if (overIdx !== -1 && overIdx !== drag.curIdx) {
-      const [movedItem] = cfg.items.splice(drag.curIdx, 1);
-      cfg.items.splice(overIdx, 0, movedItem);
-      const refNode = overIdx > drag.curIdx ? cards[overIdx].nextSibling : cards[overIdx];
-      mgrList.insertBefore(drag.cardEl, refNode);
-      drag.curIdx = overIdx;
-      drag.changed = true;
-      reindexMgrCards();
-    }
-  }
-
-  function finishDrag(e) {
-    if (!drag || (e && e.pointerId !== drag.pointerId)) return;
-    window.removeEventListener("pointermove", onDragMove);
-    window.removeEventListener("pointerup", finishDrag);
-    window.removeEventListener("pointercancel", finishDrag);
-    if (drag.ghostEl) drag.ghostEl.remove();
-    drag.cardEl?.classList.remove("is-dragging");
-    const changed = drag.changed;
-    drag = null;
-    if (changed) {
-      persist();
-      render();
-    }
-  }
-
-  mgrList.addEventListener("pointerdown", e => {
-    if (e.button !== 0) return;
-    if (e.target.closest("button[data-del]")) return;
-    const cardEl = e.target.closest(".ql-m-card[data-idx]");
-    if (!cardEl) return;
-    e.stopPropagation();
-    e.preventDefault();
-    const r = cardEl.getBoundingClientRect();
-    drag = {
-      pointerId: e.pointerId,
-      curIdx: Number(cardEl.dataset.idx),
-      startX: e.clientX,
-      startY: e.clientY,
-      offsetX: e.clientX - r.left,
-      offsetY: e.clientY - r.top,
-      cardW: r.width,
-      cardH: r.height,
-      cardEl,
-      ghostEl: null,
-      moved: false,
-      changed: false
-    };
-    window.addEventListener("pointermove", onDragMove);
-    window.addEventListener("pointerup", finishDrag);
-    window.addEventListener("pointercancel", finishDrag);
-  });
-
-  mgrList.addEventListener("click", e => {
-    e.stopPropagation();
-    const delBtn = e.target.closest("button[data-del]");
-    if (delBtn) {
-      cfg.items.splice(Number(delBtn.dataset.del), 1);
-      persist();
-      render();
-    }
-  });
-
-  presetsEl.addEventListener("click", e => {
-    e.stopPropagation();
-    const chip = e.target.closest("button[data-pre]");
-    if (!chip) return;
-    const found = PRESET_TOOLS.find(p => p.id === chip.dataset.pre);
-    if (found && cfg.items.length < 16) {
-      cfg.items.push({ ...found });
-      persist();
-      render();
-    }
-  });
-
   render();
   el.prepend(root);
 
   return {
+    onConfigUpdated(next) {
+      if (Array.isArray(next.items)) cfg.items = next.items;
+      render();
+    },
     onResize() {
       render();
     },
-    onQuickLinkPicked(picked) {
-      if (!picked || !picked.target) return;
-      cfg.items.push({
-        id: "app_" + Date.now(),
-        name: picked.name || "应用",
-        target: picked.target,
-        iconDataUrl: picked.iconDataUrl || null,
-        color: "#0a84ff",
-        iconKey: "app"
-      });
-      persist();
-      render();
-    },
     unmount() {
-      finishDrag();
       root.remove();
     }
   };

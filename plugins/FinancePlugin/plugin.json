@@ -10,5 +10,100 @@
   "defaultSize": "Medium",
   "isProOnly": false,
   "createdAt": "2026-12-18T15:00:01+08:00",
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "生活服务",
+  "settings": [
+    {
+      "type": "tags",
+      "key": "secids",
+      "label": "自选股",
+      "default": [
+        "1.000001",
+        "0.399001",
+        "0.399006",
+        "1.600519"
+      ],
+      "min": 1,
+      "max": 8,
+      "placeholder": "6 位代码或 sh / sz 前缀"
+    },
+    {
+      "type": "select",
+      "key": "province",
+      "label": "油价地区",
+      "default": "上海",
+      "options": {
+        "北京": "北京",
+        "天津": "天津",
+        "河北": "河北",
+        "山西": "山西",
+        "内蒙古": "内蒙古",
+        "辽宁": "辽宁",
+        "吉林": "吉林",
+        "黑龙江": "黑龙江",
+        "上海": "上海",
+        "江苏": "江苏",
+        "浙江": "浙江",
+        "安徽": "安徽",
+        "福建": "福建",
+        "江西": "江西",
+        "山东": "山东",
+        "河南": "河南",
+        "湖北": "湖北",
+        "湖南": "湖南",
+        "广东": "广东",
+        "广西": "广西",
+        "海南": "海南",
+        "重庆": "重庆",
+        "四川": "四川",
+        "贵州": "贵州",
+        "云南": "云南",
+        "西藏": "西藏",
+        "陕西": "陕西",
+        "甘肃": "甘肃",
+        "青海": "青海",
+        "宁夏": "宁夏",
+        "新疆": "新疆"
+      },
+      "cardEditable": true
+    },
+    {
+      "type": "select",
+      "key": "fxBase",
+      "label": "原币种",
+      "default": "USD",
+      "options": {
+        "CNY": "人民币",
+        "USD": "美元",
+        "EUR": "欧元",
+        "JPY": "日元",
+        "HKD": "港币",
+        "GBP": "英镑",
+        "AUD": "澳元",
+        "CAD": "加元",
+        "SGD": "新元",
+        "KRW": "韩元"
+      },
+      "cardEditable": true
+    },
+    {
+      "type": "select",
+      "key": "fxTarget",
+      "label": "目标币种",
+      "default": "CNY",
+      "options": {
+        "CNY": "人民币",
+        "USD": "美元",
+        "EUR": "欧元",
+        "JPY": "日元",
+        "HKD": "港币",
+        "GBP": "英镑",
+        "AUD": "澳元",
+        "CAD": "加元",
+        "SGD": "新元",
+        "KRW": "韩元"
+      },
+      "cardEditable": true
+    }
+  ]
 }

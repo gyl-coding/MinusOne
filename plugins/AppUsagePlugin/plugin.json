@@ -9,5 +9,27 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Medium",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "时间与效率",
+  "settings": [
+    {
+      "type": "switch",
+      "key": "media",
+      "label": "后台媒体播放",
+      "default": true
+    },
+    {
+      "type": "switch",
+      "key": "calls",
+      "label": "语音通话估算",
+      "default": true
+    },
+    {
+      "type": "tags",
+      "key": "ignored",
+      "label": "忽略应用",
+      "default": [],
+      "placeholder": "进程名，逗号分隔"
+    }
+  ]
 }

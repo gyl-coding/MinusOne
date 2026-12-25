@@ -9,5 +9,36 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Small",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "时间与效率",
+  "settings": [
+    {
+      "type": "url",
+      "key": "icsUrl",
+      "label": "日历订阅地址",
+      "default": "",
+      "placeholder": "https://…",
+      "preset": "https://calendars.icloud.com/holidays/cn_zh.ics",
+      "presetLabel": "中国节假日"
+    },
+    {
+      "type": "action",
+      "key": "sync",
+      "label": "立即同步",
+      "default": null
+    },
+    {
+      "type": "info",
+      "key": "lastSyncMs",
+      "label": "上次同步",
+      "default": 0,
+      "format": "date"
+    },
+    {
+      "type": "action",
+      "key": "clear",
+      "label": "清除订阅",
+      "default": null
+    }
+  ]
 }

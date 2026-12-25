@@ -2,9 +2,9 @@
     MinusOne 一键打包脚本（Tauri / Rust 原生版，输出全部落在 dist\）
 
       dist\MinusOne\                          可运行目录（单文件 MinusOne.exe + Plugins\ + 卸载-MinusOne.bat）
-      dist\安装-MinusOne.bat                  脚本版安装器
-      dist\MinusOne-v<版本>-win-x64.zip       绿色便携分发包（不含 Data\）
-      dist\MinusOne-Setup-v<版本>-win-x64.exe 独立单文件图形化一键安装程序（免 .NET 8 运行库）
+      dist\v<版本>\安装-MinusOne.bat                  脚本版安装器
+      dist\v<版本>\MinusOne-v<版本>-win-x64.zip       绿色便携分发包（不含 Data\）
+      dist\v<版本>\MinusOne-Setup-v<版本>-win-x64.exe 独立单文件图形化一键安装程序（免 .NET 8 运行库）
 
     用法：
       powershell -NoProfile -ExecutionPolicy Bypass -File packaging\pack.ps1
@@ -57,6 +57,9 @@ if (-not $clFound) {
 $tomlText = Get-Content $cargoToml -Raw -Encoding UTF8
 $version = ([regex]'(?m)^version\s*=\s*"([^"]+)"').Match($tomlText).Groups[1].Value
 if (-not $version) { throw "无法从 src-tauri\Cargo.toml 解析版本号" }
+
+$versionDir = Join-Path $dist "v$version"
+if (-not $NoZip) { New-Item -ItemType Directory -Force -Path $versionDir | Out-Null }
 
 # 同步 tauri.conf.json 版本号保持一致
 $tauriConf = Join-Path $tauriDir "tauri.conf.json"
@@ -196,11 +199,12 @@ Write-Step "写入安装与卸载脚本"
 $installSrc = Join-Path $PSScriptRoot "安装-MinusOne.bat"
 $uninstallSrc = Join-Path $PSScriptRoot "卸载-MinusOne.bat"
 
-if (Test-Path $installSrc) {
+if (-not $NoZip -and (Test-Path $installSrc)) {
     $text = Get-Content $installSrc -Raw -Encoding UTF8
     $text = $text -replace 'v\d+\.\d+\.\d+', "v$version"
-    [System.IO.File]::WriteAllText((Join-Path $dist "安装-MinusOne.bat"), $text, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host "    dist\安装-MinusOne.bat" -ForegroundColor Green
+    $text = $text.Replace("win-x64.zip", "$Runtime.zip")
+    [System.IO.File]::WriteAllText((Join-Path $versionDir "安装-MinusOne.bat"), $text, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "    dist\v$version\安装-MinusOne.bat" -ForegroundColor Green
 }
 
 if (Test-Path $uninstallSrc) {
@@ -211,7 +215,7 @@ if (Test-Path $uninstallSrc) {
 # ---------- 压缩包与独立一键安装包 EXE（不含 Data\） ----------
 if (-not $NoZip) {
     Write-Step "生成分发包与独立一键安装程序 (.exe)"
-    $zip = Join-Path $dist ("MinusOne-v{0}-{1}.zip" -f $version, $Runtime)
+    $zip = Join-Path $versionDir ("MinusOne-v{0}-{1}.zip" -f $version, $Runtime)
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipArchive]::new([System.IO.File]::Create($zip), [System.IO.Compression.ZipArchiveMode]::Create)
@@ -230,7 +234,7 @@ if (-not $NoZip) {
     $stubCs = Join-Path $PSScriptRoot "SetupStub.cs"
     $icoPath = Join-Path $tauriDir "icons\MinusOne.ico"
     $manifestPath = Join-Path $tauriDir "app.manifest"
-    $setupExe = Join-Path $dist ("MinusOne-Setup-v{0}-{1}.exe" -f $version, $Runtime)
+    $setupExe = Join-Path $versionDir ("MinusOne-Setup-v{0}-{1}.exe" -f $version, $Runtime)
 
     if ((Test-Path $csc) -and (Test-Path $stubCs)) {
         $verAsmFile = Join-Path $env:TEMP ("MinusOneSetupVer_" + [guid]::NewGuid().ToString("N") + ".cs")
@@ -269,7 +273,9 @@ $exeMb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
 Write-Host ("    主程序   {0} ({1} MB)" -f $exe, $exeMb)
 $pluginCount = @(Get-ChildItem (Join-Path $appOut "Plugins") -Directory -ErrorAction SilentlyContinue).Count
 Write-Host ("    插件     {0} 个" -f $pluginCount)
-Get-ChildItem $dist | Sort-Object Name | ForEach-Object {
+if ($NoZip) { return }
+Write-Host "    分发目录 $versionDir"
+Get-ChildItem $versionDir | Sort-Object Name | ForEach-Object {
     $kind = if ($_.PSIsContainer) { "<DIR>" } else { "{0,7:N1}M" -f ($_.Length / 1MB) }
     Write-Host ("    {0,-34} {1}" -f $_.Name, $kind) -ForegroundColor DarkGray
 }

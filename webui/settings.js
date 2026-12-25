@@ -73,6 +73,10 @@ function postHost(msg) {
 }
 
 function switchTab(tabId) {
+  if (tabId.startsWith("plugins/")) {
+    pluginSettings.reveal(tabId.slice(8));
+    tabId = "plugins";
+  }
   const valid = document.querySelector(`.st-page[data-page="${tabId}"]`) ? tabId : "general";
   document.querySelectorAll(".st-nav-item[data-tab]").forEach(btn => {
     const on = btn.dataset.tab === valid;
@@ -654,6 +658,12 @@ document.getElementById("licInput")?.addEventListener("keydown", e => {
 window.__M1_SETTINGS_DISPATCH__ = msg => {
   if (!msg || typeof msg !== "object") return;
   switch (msg.type) {
+    case "photoFilesPicked":
+    case "pluginActionResult":
+    case "quickLinkPicked":
+    case "weatherCities":
+    case "fileDropUpdated":
+    case "pluginConfigUpdated":
     case "pluginSettings":
     case "pluginSwitchChanged":
     case "pluginSettingError":
@@ -675,6 +685,7 @@ window.__M1_SETTINGS_DISPATCH__ = msg => {
       layoutResetResult(false);
       break;
     case "settingsPatched":
+      pluginSettings.receive(msg);
       if (msg.layoutRestored) layoutResetResult(true);
       if (msg.settings) {
         state.settings = Object.assign({}, state.settings, msg.settings);

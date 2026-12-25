@@ -35,3 +35,169 @@ body[data-theme="light"] .plugin-confirm { background: #fff; }
 .plugin-confirm-actions .plugin-confirm-accept { color: white; background: #0074e8; }
 .plugin-confirm-actions button:hover { filter: brightness(.94); }
 .plugin-confirm-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 两个设置入口共用控件，窄面板内允许换行。 */
+.ps-category + .ps-category { margin-top:26px; }
+.ps-category-title { margin:4px 2px 10px; font-size:14px; font-weight:600; color:var(--text); }
+#pluginSettings .plugin-card { scroll-margin-top:12px; }
+#pluginSettings .plugin-card + .plugin-card { margin-top:9px; }
+#pluginSettings .plugin-name {
+  margin:0; padding:11px 17px 2px; font-size:13px; line-height:19px; font-weight:700;
+  color:var(--text);
+}
+#sheet .ps-category-title { font-size:13px; margin:6px 0 8px; }
+#sheet .ps-category + .ps-category { margin-top:18px; }
+#sheet #pluginSettings .plugin-name { padding:8px 0 2px; font-size:12px; }
+#pluginSettings .plugin-name + .ps-row { border-top:0; }
+#pluginSettings .plugin-name + button.st-card { padding-top:7px; }
+.ps-select { width:min(190px,55%); min-width:0; }
+#sheet .ps-select { width:55%; min-width:0; }
+#pluginSettings .ps-select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.ps-search,.ps-input,.ps-btn {
+  box-sizing:border-box; font:inherit; font-size:13px; color:inherit;
+  background:color-mix(in srgb,currentColor 6%,transparent);
+  border:1px solid color-mix(in srgb,currentColor 9%,transparent);
+  border-radius:8px; padding:7px 9px; min-width:0; max-width:100%; -webkit-app-region:no-drag;
+}
+/* 搜索与导航共用滚动容器，窄窗口可横向浏览分类。 */
+.st-main:has(> [data-page="plugins"].active) { padding-top:0; }
+.st-main > [data-page="plugins"] { padding-top:28px; }
+.ps-toolbar {
+  position:sticky; top:0; z-index:8; padding:8px 0 0; margin:-8px 0 14px;
+  background:var(--bg-main); box-shadow:0 1px var(--bd-card);
+}
+#sheet #secPlugins > .sec-body > .sec-inner { min-width:0; }
+#sheet .ps-toolbar {
+  margin:0 -6px 12px; padding:6px 6px 0; background:var(--sheet-bg);
+  backdrop-filter:blur(24px); border-radius:10px;
+}
+.ps-search-box { position:relative; }
+.ps-search-box::before,.ps-search-box::after {
+  content:""; pointer-events:none; position:absolute; top:50%; color:var(--text-2);
+}
+.ps-search-box::before { left:13px; width:10px; height:10px; margin-top:-8px; border:1.6px solid; border-radius:50%; }
+.ps-search-box::after { left:23px; width:6px; height:1.6px; background:currentColor; transform:translateY(5px) rotate(45deg); }
+.ps-toolbar .ps-search { width:100%; height:36px; padding:0 12px 0 36px; background:var(--bg-card,var(--ctl-chip)); }
+#sheet .ps-search { height:32px; font-size:12px; }
+.ps-nav {
+  display:flex; align-items:stretch; position:relative; overflow-x:auto; scrollbar-width:none;
+  gap:clamp(14px,2vw,26px); padding-top:3px; overscroll-behavior-x:contain;
+}
+.ps-nav:empty { display:none; }
+.ps-tab {
+  position:relative; flex:none; border:0; background:transparent; font:inherit; font-size:13px;
+  padding:11px 1px 12px; color:var(--text-2); cursor:pointer; white-space:nowrap; -webkit-app-region:no-drag;
+}
+.ps-tab:hover,.ps-tab[aria-current] { color:var(--accent); }
+.ps-tab[aria-current] { font-weight:600; }
+.ps-tab[aria-current]::after { content:""; position:absolute; bottom:0; left:0; right:0; height:2px; border-radius:2px; background:currentColor; }
+.ps-tab:focus-visible { outline:1px solid var(--accent); outline-offset:-2px; border-radius:6px; }
+#sheet .ps-tab { font-size:12px; padding-block:8px 10px; }
+#sheet .ps-nav { gap:13px; }
+.ps-category { scroll-margin-top:95px; }
+.ps-row,.ps-line { display:flex; align-items:center; gap:7px; min-width:0; }
+.ps-row { flex-wrap:wrap; padding:11px 17px; font-size:13px; border-top:1px solid color-mix(in srgb,currentColor 7%,transparent); }
+#sheet .ps-row { padding:8px 0; font-size:12px; }
+.ps-label,.ps-grow,.ps-path { flex:1; min-width:0; overflow-wrap:anywhere; }
+.ps-label { min-width:5em; }
+.ps-path { opacity:.8; }
+.ps-row small { flex-basis:100%; }
+.ps-input { flex:1; width:100%; user-select:text; }
+.ps-input[type=number] { flex:0 0 75px; }
+.ps-input[type=range] { min-width:80px; padding:0; accent-color:var(--accent); }
+.ps-input option { color:CanvasText; background:Canvas; }
+.ps-btn { cursor:pointer; white-space:nowrap; }
+.ps-btn:hover { background:color-mix(in srgb,var(--accent) 15%,transparent); }
+.ps-list,.ps-line { width:100%; }
+.ps-list { display:flex; flex-wrap:wrap; gap:6px; }
+.ps-line { padding:3px 0; }
+.ps-fields { display:grid; flex:1; gap:4px; min-width:0; }
+#pluginSettings .ps-sort-row { border-radius:8px; padding:4px 5px; box-sizing:border-box; gap:8px; }
+#pluginSettings .ps-sort-row:hover { background:color-mix(in srgb,currentColor 4%,transparent); }
+.ps-sort-row .ps-grow { font-size:13px; }
+#sheet .ps-sort-row .ps-grow { font-size:12px; }
+.ps-grip {
+  width:24px; min-height:30px; padding:0; align-self:stretch; flex:none; border:0;
+  background:transparent; color:var(--text-2); cursor:grab; user-select:none; touch-action:none;
+  -webkit-app-region:no-drag; display:grid; place-items:center;
+}
+.ps-grip::before {
+  content:""; width:10px; height:15px; pointer-events:none;
+  background:radial-gradient(circle,currentColor 1.25px,transparent 1.4px) 0 0/5px 5px;
+}
+.ps-grip:hover,.ps-grip:active { color:var(--accent); }
+.ps-grip:active { cursor:grabbing; }
+#pluginSettings .ps-dragging { position:relative; z-index:4; background:var(--bg-card,var(--sheet-bg)); box-shadow:0 3px 16px #0003; }
+.ps-before { box-shadow:0 -2px var(--accent); }
+.ps-after { box-shadow:0 2px var(--accent); }
+#pluginSettings .ps-remove { border:0; padding:0; width:25px; height:25px; color:var(--text-2); background:transparent; font-size:17px; }
+#pluginSettings .ps-remove:hover { background:#df424217; color:#db4343; }
+.ps-row[data-control="sortableList"] .ps-list { gap:2px 6px; }
+.ps-row[data-control="sortableList"] .ps-list > button { margin-top:6px; }
+.ps-input:focus-visible,.ps-search:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
+.ps-row[data-control="tags"] .ps-line:not(:last-child) {
+  width:auto; max-width:100%; padding:1px 2px 1px 9px; background:color-mix(in srgb,currentColor 6%,transparent); border-radius:8px;
+}
+.ps-row[inert] { opacity:.5; }
+#pluginSettingsStatus:not(:empty) { position:sticky; bottom:0; background:var(--bg-card); color:var(--text); padding:8px; }
+
+.ps-files {
+  display:grid; width:100%; grid-template-columns:repeat(auto-fill,minmax(min(116px,100%),1fr));
+  gap:12px 10px; margin:5px 0 2px;
+}
+#sheet .ps-files { grid-template-columns:repeat(auto-fill,minmax(min(88px,100%),1fr)); }
+.ps-file { position:relative; min-width:0; }
+.ps-thumb {
+  display:block; width:100%; aspect-ratio:4/3; padding:0; overflow:hidden;
+  border:0; border-radius:9px; background:color-mix(in srgb,currentColor 6%,transparent);
+  font:inherit; font-size:11px; color:var(--text-2); cursor:zoom-in;
+}
+.ps-thumb:disabled,.ps-btn:disabled { cursor:default; opacity:.6; }
+.ps-thumb img { display:block; width:100%; height:100%; object-fit:cover; transition:transform .18s; }
+.ps-thumb:hover img { transform:scale(1.045); }
+#pluginSettings .ps-file > .ps-btn {
+  position:absolute; right:5px; top:5px; padding:3px 7px; border:0; border-radius:6px;
+  font-size:11px; background:#10141db8; color:white; backdrop-filter:blur(8px);
+}
+#pluginSettings .ps-file > .ps-btn:hover { background:#10141ded; }
+.ps-filename { margin:6px 1px 0; font-size:11px; line-height:16px; color:var(--text-2); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ps-preview {
+  position:fixed; inset:0; margin:auto; border:0; border-radius:14px; padding:0;
+  background:#15171b; color:white; box-shadow:0 12px 48px #0004; -webkit-app-region:no-drag;
+}
+.ps-preview::backdrop { background:#10151e99; }
+.ps-preview img { display:block; width:min(80vw,720px); height:min(65vh,640px); object-fit:contain; }
+.ps-preview div { font-size:12px; text-align:center; padding:10px; overflow-wrap:anywhere; }
+.ps-preview .ps-btn { position:absolute; right:10px; top:10px; font-size:20px; line-height:1; background:#0009; border:0; }
+.ps-row[data-control="layouts"] .ps-grow { color:var(--text-2); font-size:12px; }
+.ps-row[data-control="layouts"] select { max-width:190px; }
+
+/* 原生键盘与表单语义不变。支持自定义选择器的 WebView 同时绘制弹出列表。 */
+select:is(.st-select,.sheet-lang-sel) {
+  appearance:none; box-sizing:border-box; padding-inline:12px 34px; border-radius:9px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 6 8 10.5 12.5 6' fill='none' stroke='%23838b9c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position:right 10px center; background-repeat:no-repeat;
+  text-overflow:ellipsis; white-space:nowrap; overflow:hidden;
+}
+select:is(.st-select,.sheet-lang-sel):hover { border-color:color-mix(in srgb,var(--accent) 65%,transparent); }
+@supports (appearance:base-select) {
+  select:is(.st-select,.sheet-lang-sel),select:is(.st-select,.sheet-lang-sel)::picker(select) { appearance:base-select; }
+  select:is(.st-select,.sheet-lang-sel) { align-items:center; padding-right:11px; background-image:none; }
+  select:is(.st-select,.sheet-lang-sel)::picker-icon {
+    content:""; flex:none; width:7px; height:7px; margin:-3px 2px 0 auto;
+    border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); opacity:.65;
+  }
+  select:is(.st-select,.sheet-lang-sel):open::picker-icon { transform:translateY(3px) rotate(225deg); }
+  select:is(.st-select,.sheet-lang-sel)::picker(select) {
+    background:var(--bg-card,var(--sheet-bg)); color:var(--text); backdrop-filter:blur(30px);
+    border:1px solid color-mix(in srgb,currentColor 12%,transparent); padding:5px; border-radius:12px;
+    margin-block:4px; box-shadow:0 8px 26px #0002; max-height:min(320px,50vh); scrollbar-width:thin;
+  }
+  select:is(.st-select,.sheet-lang-sel) option {
+    background:transparent; color:inherit; font:inherit; display:flex; align-items:center;
+    padding:8px 10px; border-radius:7px; cursor:pointer; gap:8px;
+  }
+  select:is(.st-select,.sheet-lang-sel) option:checked { background:color-mix(in srgb,var(--accent) 12%,transparent); color:var(--accent); }
+  select:is(.st-select,.sheet-lang-sel) option:hover { background:color-mix(in srgb,currentColor 9%,transparent); }
+  select:is(.st-select,.sheet-lang-sel) option::checkmark { order:1; margin-left:auto; }
+}

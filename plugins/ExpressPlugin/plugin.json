@@ -10,5 +10,16 @@
   "defaultSize": "Medium",
   "isProOnly": false,
   "createdAt": "2026-12-18T15:00:03+08:00",
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "生活服务",
+  "settings": [
+    {
+      "type": "url",
+      "key": "apiTemplate",
+      "label": "查询接口模板",
+      "default": "",
+      "placeholder": "https://example.com/track?num={num}",
+      "hint": "仅支持 HTTPS，{num} 将替换为运单号。留空停用。"
+    }
+  ]
 }

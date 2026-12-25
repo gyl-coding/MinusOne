@@ -591,6 +591,7 @@ function handleHostMessage(msg) {
       layoutResetResult(false);
       break;
     case "settingsPatched":
+      pluginSettings.receive(msg);
       if (msg.layoutRestored) layoutResetResult(true);
       if (msg.settings) {
         const prevStacking = !!state.settings.widgetStackingEnabled;
@@ -629,6 +630,7 @@ function handleHostMessage(msg) {
       const prevSig = (state.plugins || []).map(p => `${p.id}@${p.version}`).join("|");
       state.plugins = msg.plugins || [];
       state.pluginSettingsGroups = msg.pluginSettingsGroups || [];
+      eachCtrl(syncSettingsGear);
       pluginSettings.render();
       const nextSig = state.plugins.map(p => `${p.id}@${p.version}`).join("|");
       if (state.editing && prevSig !== nextSig) {
@@ -655,6 +657,7 @@ function handleHostMessage(msg) {
       break;
 
     case "weatherCities":
+      pluginSettings.receive(msg);
       eachCtrl(ctrl => ctrl.onCityResults?.(msg.query || "", msg.cities || []));
       break;
 
@@ -712,10 +715,12 @@ function handleHostMessage(msg) {
       break;
 
     case "quickLinkPicked":
-      if (msg.item) eachCtrl(ctrl => ctrl.onQuickLinkPicked?.(msg.item));
+      pluginSettings.receive(msg);
+      if (!msg.request && msg.item) eachCtrl(ctrl => ctrl.onQuickLinkPicked?.(msg.item));
       break;
 
     case "photoFilesPicked":
+      pluginSettings.receive(msg);
       state.photoFiles = Array.isArray(msg.files) ? msg.files : [];
       if (Array.isArray(msg.photos)) state.photos = msg.photos;
       eachCtrl(ctrl => ctrl.onPhotoFilesPicked?.(state.photoFiles, state.photos));
@@ -733,12 +738,16 @@ function handleHostMessage(msg) {
       break;
 
     case "fileDropUpdated":
+      pluginSettings.receive(msg);
       if (msg.fileDrop) {
         state.fileDrop = msg.fileDrop;
         eachCtrl(ctrl => ctrl.onFileDropUpdated?.(state.fileDrop));
       }
       break;
 
+    case "pluginActionResult":
+      pluginSettings.receive(msg);
+      break;
     case "calendarIcsResult":
       eachCtrl(ctrl => ctrl.onCalendarIcsResult?.(msg));
       break;
@@ -757,7 +766,7 @@ function handleHostMessage(msg) {
         if (id === "plugin.music") syncPanelLyrics();
         pluginSettings.receive(msg);
         eachCtrl(ctrl => {
-          if (ctrl.typeId === id) ctrl.onConfigUpdated?.(config);
+          if (ctrl.typeId === id) ctrl.onConfigUpdated?.(structuredClone(config));
         });
       }
       break;
@@ -3187,7 +3196,7 @@ function performStackSuctionDrop(dragEl, dragInst, targetPlacement) {
 function attachCardDrag(el, inst) {
   el.addEventListener("pointerdown", e => {
     if (!state.editing) return;
-    if (e.target.closest(".w-tools, .w-resize-corner")) return;
+    if (e.target.closest(".w-tools, .w-resize-corner, .w-mini-gear")) return;
     if (e.button !== 0) return;
 
     const isExpandedItem = Boolean(inst.stackId && expandedStackId === inst.stackId);
@@ -3560,6 +3569,8 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
 
     if (mounted.get(inst.id) !== ctrl) return;
     const hostCtx = {
+      openSettings: () => openPluginSettings(pluginDesc.id),
+      setSetting: (key, value) => postHost({ type: "setPluginSetting", pluginId: pluginDesc.id, key, value }),
       clockChanged: () => {
         if (!visibleClocks.has(ctrl)) return;
         ctrl.nextTick = 0;
@@ -3607,16 +3618,25 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
         openDir: () => postHost({ type: "fileDropOpenDir" }),
         sendToPeer: fingerprint => postHost({ type: "fileDropSendToPeer", fingerprint })
       },
-      getPluginConfig: () => state.pluginConfigs[pluginDesc.id] || null,
+      getPluginConfig: () => structuredClone(state.pluginConfigs[pluginDesc.id] || null),
       savePluginConfig: data => {
-        state.pluginConfigs[pluginDesc.id] = data;
-        if (pluginDesc.settings?.length) {
-          pluginSettings.render();
-          eachCtrl(other => {
-            if (other !== ctrl && other.typeId === ctrl.typeId) other.onConfigUpdated?.(data);
-          });
+        const pluginId = pluginDesc.id;
+        if (!pluginDesc.settings?.length) {
+          state.pluginConfigs[pluginId] = structuredClone(data);
+          postHost({ type: "savePluginConfig", pluginId, config: data });
+          return;
         }
-        postHost({ type: "savePluginConfig", pluginId: pluginDesc.id, config: data });
+        // 设置页专属字段不随卡片回写。可交互字段附带旧值，宿主在锁内检测冲突。
+        const previous = state.pluginConfigs[pluginId] || {};
+        const config = {}, base = {};
+        for (const [key, value] of Object.entries(data)) {
+          const field = pluginDesc.settings.find(f => f.key === key);
+          if (field && !field.cardEditable) continue;
+          if (JSON.stringify(previous[key] ?? field?.default) === JSON.stringify(value)) continue;
+          config[key] = value;
+          if (field) base[key] = previous[key] ?? null;
+        }
+        if (Object.keys(config).length) postHost({ type: "savePluginConfig", pluginId, config, base });
       },
       readCache: key => requestScopedCache(true, pluginDesc.id, key),
       writeCache: (key, content) => postHost({ type: "writeScopedCache", isPlugin: true, scopeId: pluginDesc.id, key, content }),
@@ -3665,6 +3685,7 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
       };
     }
     const handle = mod.mount(el, hostCtx);
+    syncSettingsGear(ctrl);
     if (!el.querySelector(":scope > .w-tools")) {
       el.appendChild(buildEditTools(inst));
     }
@@ -4296,7 +4317,40 @@ function renderLibrary() {
    ============================================================ */
 // 关闭内嵌弹层和打开独立设置合并为一条消息，避免中间状态触发侧栏下沉。
 let openingStandalone = false;
-function openStandaloneSettings() {
+function openPluginSettings(id) {
+  if (!state.pluginSettingsGroups?.some(g => g.id === id && g.settings?.length)) return;
+  if (state.settings.settingsOpenMode !== "panel") return openStandaloneSettings("plugins/" + id);
+  setSettingsOpen(true);
+  const index = getAccordionSections().findIndex(el => el.dataset.accSec === "plugins");
+  if (index >= 0) applyAccordionActiveIndex(index, false);
+  pluginSettings.reveal(id);
+}
+
+// 设置入口由清单决定，刷新插件时同步增删。
+function syncSettingsGear(ctrl) {
+  const { el, typeId } = ctrl;
+  const existing = el.querySelector(":scope > .w-mini-gear");
+  if (!state.pluginSettingsGroups?.some(g => g.id === typeId && g.settings?.length)) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+  const gear = document.createElement("button");
+  gear.type = "button";
+  gear.className = "w-mini-gear";
+  gear.dataset.noEditHold = "1";
+  gear.title = t("插件设置");
+  gear.setAttribute("aria-label", gear.title);
+  gear.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`;
+  gear.onpointerdown = e => e.stopPropagation();
+  gear.onclick = e => {
+    e.stopPropagation();
+    if (state.editing) openPluginSettings(typeId);
+  };
+  el.append(gear);
+}
+
+function openStandaloneSettings(tab) {
   openingStandalone = true;
   try {
     setEditing(false);
@@ -4305,7 +4359,7 @@ function openStandaloneSettings() {
   } finally {
     openingStandalone = false;
   }
-  postHost({ type: "openStandaloneSettings" });
+  postHost({ type: "openStandaloneSettings", tab });
 }
 
 function pushUiState() {
@@ -5771,6 +5825,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("keydown", e => {
   if (e.defaultPrevented) return;
   if (e.key === "Escape") {
+    if (document.querySelector("dialog[open]")) return;
     if (state.licenseOpen) setLicenseOpen(false);
     else if (state.settingsOpen) setSettingsOpen(false);
     else if (state.editing) setEditing(false);

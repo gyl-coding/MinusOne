@@ -271,24 +271,17 @@ impl WeatherService {
 
 fn cache_path(storage: &StorageService) -> PathBuf {
     storage
-        .scoped_cache_dir(false, "weather")
+        .get_plugin_cache_directory("plugin.weather")
         .join("weather-cache.json")
 }
 
 fn load_cached_weather(storage: &StorageService) -> Option<WeatherSnapshot> {
-    let primary = cache_path(storage);
-    if let Ok(txt) = fs::read_to_string(&primary) {
-        if let Ok(s) = serde_json::from_str::<WeatherSnapshot>(&txt) {
-            return Some(s);
-        }
-    }
-    let legacy = storage.data_directory().join("weather-cache.json");
-    if let Ok(txt) = fs::read_to_string(legacy) {
-        if let Ok(s) = serde_json::from_str::<WeatherSnapshot>(&txt) {
-            return Some(s);
-        }
-    }
-    None
+    [
+        cache_path(storage),
+        storage.legacy_cache_file("weather", "weather-cache.json"),
+        storage.scoped_dir(true, "plugin.weather").join("legacy/weather-cache.json"),
+        storage.data_directory().join("weather-cache.json"),
+    ].into_iter().find_map(|path| serde_json::from_slice(&fs::read(path).ok()?).ok())
 }
 
 fn str_field(v: &Value, key: &str) -> String {

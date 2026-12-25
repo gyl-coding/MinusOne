@@ -36,7 +36,6 @@ export function mount(el, ctx) {
     files: Array.isArray(saved.files) ? saved.files : (ctx.getPhotoFiles?.() || [])
   };
 
-  let configuring = false;
 
   const root = document.createElement("div");
   root.className = "ph-wrap";
@@ -45,26 +44,12 @@ export function mount(el, ctx) {
       <div class="ph-title">回忆</div>
       <div class="ph-sub"></div>
     </div>
-    <button type="button" class="w-mini-gear ph-gear">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-    </button>
-    <div class="ph-toolbar">
-      <button type="button" class="ph-tbtn layout">单图</button>
-      <button type="button" class="ph-tbtn swap">换位</button>
-      <button type="button" class="ph-tbtn done">完成</button>
-    </div>
     <div class="ph-grid"></div>`;
 
-  const subEl = root.querySelector(".ph-sub");
   const gridEl = root.querySelector(".ph-grid");
-  const btnLayout = root.querySelector(".ph-tbtn.layout");
 
   function persist() {
-    ctx.savePluginConfig({
-      layoutBySize: cfg.layoutBySize,
-      offset: cfg.offset,
-      files: cfg.files
-    });
+    ctx.savePluginConfig({ offset: cfg.offset });
   }
 
   function currentLayout() {
@@ -85,8 +70,6 @@ export function mount(el, ctx) {
     const photos = ctx.getPhotos() || [];
     const validCount = photos.filter(Boolean).length;
 
-    el.classList.toggle("is-cfg", configuring);
-    subEl.textContent = configuring ? "点击格子右上角「选择」换图" : "";
 
     if (sz === "Slim") {
       const validPhotos = photos.filter(Boolean);
@@ -104,7 +87,6 @@ export function mount(el, ctx) {
     const lay = currentLayout();
     el.dataset.phLayout = lay;
     gridEl.dataset.layout = lay;
-    btnLayout.textContent = LAYOUT_NAMES[lay] || "单图";
 
     const renderCount = cellCountForLayout(lay);
     const totalSlots = Math.max(renderCount, photos.length, 4);
@@ -117,63 +99,17 @@ export function mount(el, ctx) {
       const style = photoUrl
         ? `background-image:url('${esc(photoUrl)}')`
         : `background-image:${fallback.bg}`;
-      const capHtml = (!photoUrl && idx === 0 && !configuring)
+      const capHtml = (!photoUrl && idx === 0)
         ? `<div class="ph-cap">${esc(fallback.cap)}</div>`
         : "";
-      const pickBtn = configuring
-        ? `<button type="button" class="ph-cell-pick" data-pick-slot="${slotIdx}">选择</button>`
-        : "";
-      return `<div class="ph-cell" data-cell="${idx}" data-slot="${slotIdx}" style="${style}">${pickBtn}${capHtml}</div>`;
+      return `<div class="ph-cell" data-cell="${idx}" data-slot="${slotIdx}" style="${style}">${capHtml}</div>`;
     }).join("");
   }
 
-  root.querySelector(".ph-gear").addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing?.()) return;
-    configuring = true;
-    render();
-  });
-
-  root.querySelector(".ph-tbtn.done").addEventListener("click", e => {
-    e.stopPropagation();
-    configuring = false;
-    render();
-  });
-
-  btnLayout.addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing?.()) return;
-    const sz = ctx.instance.size || "Large";
-    const allowed = LAYOUTS_BY_SIZE[sz] || ["single", "trio-left", "quad"];
-    const cur = currentLayout();
-    const next = allowed[(allowed.indexOf(cur) + 1) % allowed.length];
-    cfg.layoutBySize[sz] = next;
-    persist();
-    render();
-  });
-
-  root.querySelector(".ph-tbtn.swap").addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing?.()) return;
-    cfg.offset = (cfg.offset || 0) + 1;
-    persist();
-    render();
-  });
-
   gridEl.addEventListener("click", e => {
     if (ctx.isEditing?.()) return;
-    const pickBtn = e.target.closest("button[data-pick-slot]");
-    if (pickBtn) {
-      e.stopPropagation();
-      const slotIdx = Number(pickBtn.dataset.pickSlot);
-      if (!Number.isNaN(slotIdx) && slotIdx >= 0) {
-        ctx.pickPhotoFiles?.(false, slotIdx);
-      }
-      return;
-    }
-
     const slimThumb = e.target.closest(".ph-slim-thumb");
-    if (slimThumb && !configuring) {
+    if (slimThumb) {
       e.stopPropagation();
       const photos = ctx.getPhotos() || [];
       if (photos.filter(Boolean).length > 1) {
@@ -185,7 +121,7 @@ export function mount(el, ctx) {
     }
 
     const cell = e.target.closest(".ph-cell[data-cell]");
-    if (!cell || configuring) return;
+    if (!cell) return;
     e.stopPropagation();
     const photos = ctx.getPhotos() || [];
     if (photos.filter(Boolean).length > 1) {
@@ -200,14 +136,14 @@ export function mount(el, ctx) {
   el.prepend(root);
 
   return {
+    onConfigUpdated(next) {
+      Object.assign(cfg, next);
+      render();
+    },
     onResize() {
       render();
     },
     onPhotoFilesPicked(files) {
-      if (Array.isArray(files)) {
-        cfg.files = files;
-        persist();
-      }
       render();
     },
     unmount() {

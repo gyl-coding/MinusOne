@@ -6,7 +6,7 @@
       格式可参考 packaging\store-identity.example.json。
 
     产物（全部输出至 dist\）：
-      dist\MinusOne-v<主.次.修订.0>-x64.msix          可直接上传至 Microsoft Partner Center 的商店包
+      dist\v<主.次.修订>\MinusOne-v<主.次.修订.0>-x64.msix          可直接上传至 Microsoft Partner Center 的商店包
       dist\store-assets\StoreLogo-300x300.png        300x300 商店海报图标
       dist\store-assets\Screenshot-*-1920x1080.png   1920x1080 PNG 商店宣传截图
 
@@ -86,7 +86,8 @@ if ($parts.Length -eq 3) {
 }
 
 Write-Host ""
-Write-Host "MinusOne MSIX v$msixVersion (x64 / Microsoft Store) -> $dist" -ForegroundColor White
+$versionDir = Join-Path $dist ("v" + ($parts[0..2] -join "."))
+Write-Host "MinusOne MSIX v$msixVersion (x64 / Microsoft Store) -> $versionDir" -ForegroundColor White
 
 # ---------- 4. 编译商店版主程序（保留微信赞赏收款码与离线激活流程） ----------
 $stageDir = Join-Path $env:TEMP ("minusone-msix-stage-" + [guid]::NewGuid().ToString("N"))
@@ -161,8 +162,8 @@ try {
     [System.IO.File]::WriteAllText($manifestOut, $manifestXml, (New-Object System.Text.UTF8Encoding($false)))
 
     # ---------- 8. 调用 Windows 原生 AppxPackaging.dll 打包并校验 ----------
-    New-Item -ItemType Directory -Force -Path $dist | Out-Null
-    $msixOut = Join-Path $dist ("MinusOne-v{0}-x64.msix" -f $msixVersion)
+    New-Item -ItemType Directory -Force -Path $versionDir | Out-Null
+    $msixOut = Join-Path $versionDir ("MinusOne-v{0}-x64.msix" -f $msixVersion)
     if (Test-Path $msixOut) { Remove-Item -LiteralPath $msixOut -Force }
 
     & $packerExe pack --stage $stageDir --manifest $manifestOut --out $msixOut

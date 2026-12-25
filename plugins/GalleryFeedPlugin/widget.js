@@ -305,6 +305,11 @@ export function mount(el, ctx) {
   }, AUTO_ROTATE_MS);
 
   return {
+    onConfigUpdated(next) {
+      if (!next.cat || next.cat === cfg.cat) return;
+      cfg.cat = next.cat;
+      poolIndex = 0; refreshImage(false); render();
+    },
     onResize() {
       render();
     },

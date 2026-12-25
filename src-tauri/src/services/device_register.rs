@@ -123,8 +123,8 @@ pub fn spawn_device_register_if_needed(storage: StorageService) {
 }
 
 fn resolve_first_install_time(storage: &StorageService) -> String {
-    let settings_path = storage.data_directory().join("settings.json");
-    if let Ok(meta) = fs::metadata(settings_path) {
+    // 导入的设置可能来自其他设备，首次安装时间以本机数据目录为准。
+    if let Ok(meta) = fs::metadata(storage.data_directory()) {
         if let Ok(created) = meta.created() {
             let dt: DateTime<Local> = created.into();
             if dt.year() >= 2020 && dt <= Local::now() {

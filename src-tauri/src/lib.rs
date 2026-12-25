@@ -29,7 +29,7 @@ use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
 
-pub(crate) const WEBVIEW_BROWSER_ARGS: &str = "--process-per-site --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,TranslateUI";
+pub(crate) const WEBVIEW_BROWSER_ARGS: &str = "--process-per-site --disk-cache-size=16777216 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,TranslateUI";
 
 #[tauri::command]
 async fn host_message(core: State<'_, Arc<AppCore>>, msg: Value) -> Result<(), String> {

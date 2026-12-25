@@ -31,7 +31,6 @@ const ICON_EXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const ICON_PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
 const ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
-const ICON_GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 const ICON_REFRESH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
 
 function esc(s) {
@@ -124,7 +123,6 @@ export function mount(el, ctx) {
   };
   if (!cfg.activeId && cfg.items.length) cfg.activeId = cfg.items[0].id;
 
-  let showSettings = false;
   let toastText = "";
   let toastTimer = null;
   let syncing = false;
@@ -297,17 +295,8 @@ export function mount(el, ctx) {
           ${toastText ? `<span class="exp-toast">${esc(toastText)}</span>` : ""}
           ${cfg.apiTemplate ? `<button type="button" class="exp-ico-btn${syncing ? " is-spin" : ""}" data-act="sync" title="同步接口">${ICON_REFRESH}</button>` : ""}
           <button type="button" class="exp-ico-btn" data-act="open-web" title="打开官网核验">${ICON_EXT}</button>
-          <button type="button" class="exp-ico-btn${showSettings ? " is-on" : ""}" data-act="toggle-set" title="自定义 HTTPS 查询接口">${ICON_GEAR}</button>
         </div>
       </div>
-      ${showSettings ? `
-        <div class="exp-set-box">
-          <div class="exp-set-lbl">可选：个人 HTTPS 查询接口模板（使用 {num} 占位单号）</div>
-          <div class="exp-set-row">
-            <input type="text" class="exp-in" data-in-api value="${esc(cfg.apiTemplate)}" placeholder="https://example.com/track?num={num}" />
-            <button type="button" class="exp-save-btn" data-act="save-api">保存</button>
-          </div>
-        </div>` : `
         <div class="exp-chips">
           ${cfg.items.map(pkg => `
             <div class="exp-chip${pkg.id === active.id ? " is-on" : ""}" data-pick="${esc(pkg.id)}">
@@ -339,7 +328,7 @@ export function mount(el, ctx) {
           <input type="text" class="exp-in num" data-in-num placeholder="输入单号(自动识别)" maxlength="32" />
           <input type="text" class="exp-in note" data-in-note placeholder="备注" maxlength="16" />
           <button type="button" class="exp-add-btn" data-act="add-pkg" title="添加包裹">${ICON_PLUS}</button>
-        </div>`}`;
+        </div>`;
   }
 
   function addPackage() {
@@ -441,19 +430,6 @@ export function mount(el, ctx) {
       ctx.launch?.(url);
     } else if (act === "add-pkg") {
       addPackage();
-    } else if (act === "toggle-set") {
-      showSettings = !showSettings;
-      render();
-    } else if (act === "save-api") {
-      const val = (root.querySelector("[data-in-api]")?.value || "").trim();
-      if (val && !/^https:\/\//i.test(val)) {
-        flashToast("仅支持 https:// 接口");
-        return;
-      }
-      cfg.apiTemplate = val;
-      showSettings = false;
-      persist();
-      flashToast(val ? "接口已保存" : "已清除接口");
     } else if (act === "sync") {
       syncCustomApi(true);
     }
@@ -475,6 +451,10 @@ export function mount(el, ctx) {
   }, SYNC_TTL);
 
   return {
+    onConfigUpdated(next) {
+      if (typeof next.apiTemplate === "string") cfg.apiTemplate = next.apiTemplate;
+      render();
+    },
     onResize() {
       render();
     },

@@ -330,6 +330,11 @@ export function mount(el, ctx) {
   loadSign(cfg.sign);
 
   return {
+    onConfigUpdated(next) {
+      if (!next.sign || next.sign === cfg.sign) return;
+      cfg.sign = next.sign;
+      loadSign(cfg.sign);
+    },
     onResize() {
       render();
     },

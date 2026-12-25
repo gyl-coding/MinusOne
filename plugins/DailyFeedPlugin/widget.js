@@ -405,6 +405,13 @@ export function mount(el, ctx) {
   }, HOT_TTL);
 
   return {
+    onConfigUpdated(next) {
+      if (!next.tab || next.tab === cfg.tab) return;
+      cfg.tab = next.tab;
+      slimIdx = 0;
+      render();
+      loadTab(cfg.tab, false);
+    },
     onLanguageChanged: render,
     onResize() {
       render();

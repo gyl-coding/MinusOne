@@ -9,5 +9,45 @@
   "homepage": "https://gyl-coding.github.io/gyl_coding/",
   "defaultSize": "Large",
   "isProOnly": false,
-  "webEntry": "widget.js"
+  "webEntry": "widget.js",
+  "settingsCategory": "阅读与影音",
+  "settings": [
+    {
+      "type": "filePicker",
+      "key": "files",
+      "label": "照片来源",
+      "default": [],
+      "max": 24,
+      "previewSource": {
+        "event": "photoFilesPicked",
+        "files": "files",
+        "urls": "photos"
+      }
+    },
+    {
+      "type": "layouts",
+      "key": "layoutBySize",
+      "label": "各尺寸布局",
+      "default": {
+        "Small": "single",
+        "Medium": "trio-left",
+        "Large": "trio-left"
+      },
+      "options": {
+        "single": "单图",
+        "trio-left": "一大两小",
+        "quad": "四宫格"
+      },
+      "labels": {
+        "Small": "小号",
+        "Medium": "中号",
+        "Large": "大号"
+      },
+      "order": [
+        "Small",
+        "Medium",
+        "Large"
+      ]
+    }
+  ]
 }
