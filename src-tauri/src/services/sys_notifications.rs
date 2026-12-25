@@ -53,6 +53,7 @@ type CaptureCallback = Arc<dyn Fn(CapturedSystemNotification) -> bool + Send + S
 type AccessCallback = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 pub struct SystemNotificationTakeoverService {
+    tracked_groups: Mutex<std::collections::VecDeque<String>>,
     enabled: Arc<AtomicBool>,
     wake: Arc<(Mutex<u64>, Condvar)>,
     icon_cache: Arc<Mutex<HashMap<String, String>>>,
@@ -63,6 +64,7 @@ pub struct SystemNotificationTakeoverService {
 impl SystemNotificationTakeoverService {
     pub fn new() -> Self {
         Self {
+            tracked_groups: Mutex::default(),
             enabled: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(0), Condvar::new())),
             icon_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -73,6 +75,34 @@ impl SystemNotificationTakeoverService {
 
     pub fn last_status(&self) -> String {
         self.last_access_status.lock().clone()
+    }
+
+    pub fn track_group(&self, key: &str) {
+        let mut groups = self.tracked_groups.lock();
+        groups.retain(|k| k != key);
+        groups.push_front(key.to_owned());
+        groups.truncate(128);
+    }
+
+    pub fn take_foreground_group(&self, target: isize) -> Option<String> {
+        if self.tracked_groups.lock().is_empty() { return None; }
+        let hwnd = HWND(target as _);
+        let mut pid = 0;
+        unsafe {
+            if GetForegroundWindow() != hwnd || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return None;
+            }
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        let id = window_app_id(hwnd).or_else(|| process_app_id(pid))?;
+        self.take_app_group(&id)
+    }
+
+    fn take_app_group(&self, id: &str) -> Option<String> {
+        let key = system_group_key(id);
+        let mut groups = self.tracked_groups.lock();
+        let pos = groups.iter().position(|k| *k == key)?;
+        groups.remove(pos)
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -1041,6 +1071,40 @@ unsafe extern "system" fn enum_window_match_proc(hwnd: HWND, lparam: LPARAM) -> 
     BOOL(1)
 }
 
+pub(crate) fn system_group_key(id: &str) -> String {
+    format!("sysapp:{}", id.trim().to_ascii_lowercase())
+}
+
+// 系统时钟等应用的前台窗口可能属于共享宿主，应用标识应先从窗口本身读取。
+fn window_app_id(hwnd: HWND) -> Option<String> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let id = SHGetPropertyStoreForWindow::<_, IPropertyStore>(hwnd)
+            .and_then(|store| store.GetValue(&PKEY_AppUserModel_ID))
+            .and_then(|value| windows::core::BSTR::try_from(&value))
+            .ok()
+            .map(|s| s.to_string())
+            .filter(|s| !s.trim().is_empty());
+        if initialized { CoUninitialize(); }
+        id
+    }
+}
+
+fn process_app_id(pid: u32) -> Option<String> {
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let result = GetApplicationUserModelId(process, &mut len, windows::core::PWSTR(buf.as_mut_ptr()));
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        if result.is_err() || len <= 1 { return None; }
+        String::from_utf16(buf.get(..len as usize - 1)?).ok()
+    }
+}
+
 pub(crate) fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -1065,6 +1129,46 @@ pub(crate) fn query_process_exe_path(pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opened_app_clears_only_its_exact_notification_group() {
+        let s = SystemNotificationTakeoverService::new();
+        let clock = "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App";
+        let key = system_group_key(clock);
+        s.track_group(&key);
+        s.track_group(&key);
+        s.track_group("sysapp:other");
+        assert!(s.take_app_group("Microsoft.WindowsAlarms_8wekyb3d8bbwe!Other").is_none());
+        assert_eq!(s.take_app_group(&clock.to_uppercase()), Some(key));
+        assert!(s.take_app_group(clock).is_none());
+        assert_eq!(s.take_app_group("Other").as_deref(), Some("sysapp:other"));
+    }
+
+    #[test]
+    #[ignore = "需要真实的时钟宿主窗口，校验窗口标识和通知分组"]
+    fn clock_frame_matches_system_notification() {
+        let handle = std::env::var("M1_CLOCK_FRAME").unwrap().parse::<isize>().unwrap();
+        let id = window_app_id(HWND(handle as _)).unwrap();
+        let key = system_group_key("Microsoft.WindowsAlarms_8wekyb3d8bbwe!App");
+        let s = SystemNotificationTakeoverService::new();
+        let banners = crate::notification::NotificationService::new();
+        let settings = crate::models::AppSettings::create_default();
+        let group = banners.enqueue_rich(&settings, false, "计时结束", "5秒", "sysapp", "时钟",
+            Some(&key), Some(id.clone()), None, 0, true).unwrap();
+        s.track_group(&group);
+        assert!(banners.has_active_banners());
+        let opened = s.take_app_group(&id).unwrap();
+        assert!(banners.remove_group(&opened).is_some());
+        assert!(!banners.has_active_banners());
+        assert!(banners.drain_active_for_absorption().is_empty());
+    }
+
+    #[test]
+    #[ignore = "需要本机已启动 Windows 时钟"]
+    fn running_clock_matches_system_notification() {
+        let pid = std::env::var("M1_CLOCK_PID").unwrap().parse().unwrap();
+        assert_eq!(process_app_id(pid).as_deref(), Some("Microsoft.WindowsAlarms_8wekyb3d8bbwe!App"));
+    }
 
     #[test]
     fn notification_during_scan_skips_wait() {

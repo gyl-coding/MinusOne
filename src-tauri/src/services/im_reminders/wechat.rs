@@ -18,23 +18,27 @@ struct MainWindow {
 unsafe extern "system" fn find_main(hwnd: HWND, param: LPARAM) -> BOOL {
     let search = &mut *(param.0 as *mut MainWindow);
     if super::flash_pid(hwnd.0 as isize) != Some(search.pid) { return BOOL(1); }
+    if let Some(area) = main_area(hwnd) {
+        let rank = (IsWindowVisible(hwnd).as_bool(), hwnd.0 as isize == search.target, area);
+        if search.best.is_none_or(|(old, _)| rank > old) { search.best = Some((rank, hwnd)); }
+    }
+    BOOL(1)
+}
+
+unsafe fn main_area(hwnd: HWND) -> Option<i64> {
     let mut title = [0u16; 16];
     let n = GetWindowTextW(hwnd, &mut title) as usize;
     if !matches!(String::from_utf16_lossy(&title[..n]).as_str(), "微信" | "WeChat" | "Weixin") {
-        return BOOL(1);
+        return None;
     }
     let mut placement = WINDOWPLACEMENT {
         length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
     };
-    if GetWindowPlacement(hwnd, &mut placement).is_err() { return BOOL(1); }
+    GetWindowPlacement(hwnd, &mut placement).ok()?;
     let r = placement.rcNormalPosition;
     let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if w >= 500 && h >= 300 {
-        let rank = (IsWindowVisible(hwnd).as_bool(), hwnd.0 as isize == search.target, w as i64 * h as i64);
-        if search.best.is_none_or(|(old, _)| rank > old) { search.best = Some((rank, hwnd)); }
-    }
-    BOOL(1)
+    (w >= 500 && h >= 300).then_some(w as i64 * h as i64)
 }
 
 fn main_window(target: isize, pid: u32) -> Option<HWND> {
@@ -44,7 +48,7 @@ fn main_window(target: isize, pid: u32) -> Option<HWND> {
     search.best.map(|(_, hwnd)| hwnd)
 }
 
-fn started(pid: u32) -> Option<u64> {
+pub(super) fn started(pid: u32) -> Option<u64> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut time = FILETIME::default();
@@ -61,13 +65,32 @@ pub fn instance_id(target: isize, pid: u32) -> String {
     format!("plugin.wechat:{pid}:{hwnd}:{}", started(pid).unwrap_or_default())
 }
 
-fn parse_instance(id: &str) -> Option<(u32, isize, u64)> {
+pub(super) fn parse_instance(id: &str) -> Option<(u32, isize, u64)> {
     let (pid, rest) = id.strip_prefix("plugin.wechat:")?.split_once(':')?;
     let (hwnd, time) = rest.split_once(':')?;
     let pid = pid.parse::<u32>().ok()?;
     let hwnd = hwnd.parse::<isize>().ok()?;
     let time = time.parse::<u64>().ok()?;
     (pid != 0 && time != 0).then_some((pid, hwnd, time))
+}
+
+// 无进程标识的系统通知只有在单开时才能安全归属，托盘隐藏的主窗口也要计入。
+pub(super) fn only_instance(pid: u32) -> bool {
+    struct Search { pid: u32, found: bool, other: bool, owners: std::collections::HashMap<u32, bool> }
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
+        let search = &mut *(param.0 as *mut Search);
+        let Some(owner) = super::flash_pid(hwnd.0 as isize) else { return BOOL(1) };
+        let wechat = *search.owners.entry(owner).or_insert_with(|| owner == search.pid ||
+            crate::services::sys_notifications::query_process_exe_path(owner)
+                .is_some_and(|p| p.file_stem().and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("wechat") || s.eq_ignore_ascii_case("weixin"))));
+        if !wechat || main_area(hwnd).is_none() { return BOOL(1); }
+        if owner == search.pid { search.found = true; } else { search.other = true; }
+        BOOL(1)
+    }
+    let mut search = Search { pid, found: false, other: false, owners: Default::default() };
+    (unsafe { EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize)).is_ok() })
+        && search.found && !search.other
 }
 
 fn resolve_instance(id: &str) -> Option<HWND> {
@@ -149,6 +172,19 @@ mod tests {
         unsafe {
             assert!(IsWindowVisible(restored).as_bool());
             assert_eq!(super::super::flash_pid(restored.0 as isize), Some(pid));
+        }
+    }
+
+    #[test]
+    #[ignore = "需要两个已运行的微信实例，只验证进程和窗口归属"]
+    fn distinguish_running_instances() {
+        let ids = std::env::var("M1_WECHAT_PIDS").unwrap();
+        let pids: Vec<u32> = ids.split(',').map(|p| p.parse().unwrap()).collect();
+        assert!(pids.len() >= 2);
+        for pid in pids {
+            let id = instance_id(0, pid);
+            assert!(resolve_instance(&id).is_some());
+            assert!(!only_instance(pid));
         }
     }
 

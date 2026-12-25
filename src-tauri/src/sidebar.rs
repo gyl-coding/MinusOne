@@ -149,6 +149,8 @@ pub struct AppCore {
     #[cfg(feature = "im-reminders")]
     im: Mutex<im_reminders::Reminders>,
     #[cfg(feature = "im-reminders")]
+    im_flash_ready: parking_lot::Condvar,
+    #[cfg(feature = "im-reminders")]
     ding_active: tokio::sync::watch::Sender<bool>,
     reminder_io: Mutex<()>,
     desktop_changed: tokio::sync::Notify,
@@ -349,6 +351,8 @@ impl AppCore {
             plugin_settings_io: Mutex::new(()),
             #[cfg(feature = "im-reminders")]
             im: Mutex::default(),
+            #[cfg(feature = "im-reminders")]
+            im_flash_ready: parking_lot::Condvar::new(),
             #[cfg(feature = "im-reminders")]
             ding_active: tokio::sync::watch::channel(false).0,
             reminder_io: Mutex::new(()),
@@ -906,15 +910,67 @@ impl AppCore {
     async fn handle_im_flash(self: Arc<Self>, target: isize, pid: u32) {
         let Some(path) = crate::services::sys_notifications::query_process_exe_path(pid) else { return };
         let Some((i, time)) = self.im.lock().schedule(&path, pid) else { return };
+        if im_reminders::PLUGINS[i].id == "plugin.wechat" {
+            self.im_flash_ready.notify_one();
+        }
         // 短暂等待同源系统通知，避免与任务栏闪烁重复提醒。
         tokio::time::sleep(std::time::Duration::from_millis(550)).await;
-        if self.im.lock().finish(i, pid, time) {
+        let ready = self.im.lock().finish(i, pid, time);
+        if ready {
             let p = &im_reminders::PLUGINS[i];
             let icon = crate::services::native_data::extract_file_icon_png_data_url(&path);
             let id = if p.id == "plugin.wechat" { im_reminders::instance_id(target, pid) } else { p.id.to_owned() };
-            self.emit_rich_notification(p.name, "有新消息", p.id, Some(p.name),
-                Some(&id), Some(id.clone()), icon, Utc::now().timestamp_millis(), false);
+            if self.emit_rich_notification(p.name, "有新消息", p.id, Some(p.name),
+                Some(&id), Some(id.clone()), icon, Utc::now().timestamp_millis(), false) {
+                self.track_im_notification(i, &id);
+            }
         }
+    }
+
+    #[cfg(feature = "im-reminders")]
+    fn track_im_notification(self: &Arc<Self>, i: usize, key: &str) {
+        self.im.lock().track(i, key);
+        // 系统通知或图标提取可能晚于前台切换，投递后再核对一次。
+        let target = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize };
+        self.check_notification_foreground(target);
+    }
+
+    fn track_system_notification(self: &Arc<Self>, _id: &str, _name: &str, key: &str) {
+        #[cfg(feature = "im-reminders")]
+        if let Some(i) = im_reminders::identify(_id, _name) {
+            self.track_im_notification(i, key);
+            return;
+        }
+        self.sys_notify.track_group(key);
+        let target = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize };
+        self.check_notification_foreground(target);
+    }
+
+    fn check_notification_foreground(self: &Arc<Self>, target: isize) {
+        if target == 0 { return; }
+        let app = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut keys = Vec::new();
+            if let Some(key) = app.sys_notify.take_foreground_group(target) { keys.push(key); }
+            #[cfg(feature = "im-reminders")]
+            if app.im.lock().watching() {
+                if let Some((i, pid)) = im_reminders::foreground_source(target) {
+                    let check_single = app.im.lock().needs_single_check(i);
+                    let (started, single) = im_reminders::foreground_identity(i, pid, check_single);
+                    keys.extend(app.im.lock().opened(i, pid, started, single));
+                }
+            }
+            if keys.is_empty() { return; }
+            app.state.lock().pending_notifications.retain(|msg| {
+                !keys.iter().any(|key| msg["groupKey"].as_str() == Some(key.as_str()))
+            });
+            let mut changed = false;
+            for key in keys {
+                changed |= app.notify.remove_group(&key).is_some();
+                app.post_to_web(json!({"type": "clearNotificationGroup", "key": key}));
+            }
+            if changed { app.sync_notify_overlay(None); }
+        });
     }
 
     fn notification_filter(&self, _id: &str, _name: &str) -> Option<bool> {
@@ -932,15 +988,23 @@ impl AppCore {
             if let Some(i) = im.source(&item.app_id, &item.app_name) {
                 if !item.is_new { return false; }
                 let p = &im_reminders::PLUGINS[i];
+                // 系统通知可能先于闪烁到达。仅在通知采集线程短暂等待，同时释放锁。
+                if p.id == "plugin.wechat" && !im.has_pending(i) {
+                    self.im_flash_ready.wait_for(&mut im, Duration::from_millis(180));
+                    if im.source(&item.app_id, &item.app_name) != Some(i) { return false; }
+                }
                 let source_pid = im.toast(i);
                 drop(im);
                 let instance = source_pid.filter(|_| p.id == "plugin.wechat")
                     .map(|pid| im_reminders::instance_id(0, pid));
-                return self.emit_rich_notification(
-                    p.name, "有新消息", p.id, Some(p.name), Some(instance.as_deref().unwrap_or(p.id)),
+                let key = instance.as_deref().unwrap_or(p.id);
+                let delivered = self.emit_rich_notification(
+                    p.name, "有新消息", p.id, Some(p.name), Some(key),
                     Some(instance.clone().unwrap_or(item.app_id)), item.app_icon,
                     item.created_unix_ms, false,
                 );
+                if delivered { self.track_im_notification(i, key); }
+                return delivered;
             }
         }
         let game_mode = {
@@ -950,12 +1014,14 @@ impl AppCore {
             }
             st.settings.game_mode_enabled
         };
-        let group_key = format!("sysapp:{}", item.app_id.trim().to_ascii_lowercase());
+        let group_key = crate::services::sys_notifications::system_group_key(&item.app_id);
         if item.is_new && !(game_mode && is_fullscreen_game_running()) {
-            return self.emit_rich_notification(
+            let delivered = self.emit_rich_notification(
                 &item.title, &item.body, "sysapp", Some(&item.app_name), Some(&group_key),
-                Some(item.app_id), item.app_icon, item.created_unix_ms, false,
+                Some(item.app_id.clone()), item.app_icon, item.created_unix_ms, false,
             );
+            if delivered { self.track_system_notification(&item.app_id, &item.app_name, &group_key); }
+            return delivered;
         }
 
         // 历史消息和游戏免打扰期间的消息只进入侧栏。
@@ -971,6 +1037,7 @@ impl AppCore {
             "createdAt": item.created_unix_ms,
             "silent": true
         }));
+        self.track_system_notification(&item.app_id, &item.app_name, &group_key);
         false
     }
 
@@ -4842,12 +4909,15 @@ thread_local! {
 }
 
 unsafe extern "system" fn desktop_event(
-    _: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32,
+    _: HWINEVENTHOOK, _event: u32, _hwnd: HWND, _: i32, _: i32, _: u32, _: u32,
 ) {
     DESKTOP_HOOKS.with(|slot| {
         if let Some(core) = slot.borrow().0.upgrade() {
             core.desktop_changed.notify_one();
             core.wake_window_checks();
+            if _event == windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND {
+                core.check_notification_foreground(_hwnd.0 as isize);
+            }
         }
     });
 }

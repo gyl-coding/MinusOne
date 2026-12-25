@@ -25,7 +25,7 @@ pub const PLUGINS: [Plugin; 6] = [
     Plugin { id: "plugin.feishu", name: "飞书", executables: &[] },
 ];
 
-fn identify(id: &str, name: &str) -> Option<usize> {
+pub(crate) fn identify(id: &str, name: &str) -> Option<usize> {
     // QQ 和 Telegram 不按任意片段匹配，避免误收 QQ 音乐、浏览器站点等通知。
     if let Some(i) = PLUGINS.iter().position(|p| p.id == id) { return Some(i); }
     PLUGINS.iter().position(|p| match p.id {
@@ -67,12 +67,51 @@ struct Client {
 #[derive(Default)]
 pub struct Reminders {
     clients: [Client; PLUGINS.len()],
+    // 横幅转入侧栏后仍沿用原分组键。只记录来源和键，不保存消息内容。
+    groups: std::collections::VecDeque<(usize, String)>,
     message: u32,
     taskbar: u32,
     registered: bool,
 }
 
 impl Reminders {
+    pub fn track(&mut self, i: usize, key: &str) {
+        self.groups.retain(|(_, k)| k != key);
+        self.groups.push_front((i, key.to_owned()));
+        self.groups.truncate(128);
+    }
+
+    pub fn watching(&self) -> bool {
+        !self.groups.is_empty() || self.clients.iter().any(|c| !c.pending.is_empty())
+    }
+
+    pub fn has_pending(&self, i: usize) -> bool {
+        !self.clients[i].pending.is_empty()
+    }
+
+    pub fn needs_single_check(&self, i: usize) -> bool {
+        self.groups.iter().any(|(owner, k)| *owner == i && !k.starts_with("plugin.wechat:"))
+    }
+
+    pub fn opened(&mut self, i: usize, pid: u32, started: Option<u64>, single: bool) -> Vec<String> {
+        let client = &mut self.clients[i];
+        client.pending.remove(&pid);
+        client.last.remove(&pid);
+        if single { client.last.remove(&0); }
+        let mut keys = Vec::new();
+        self.groups.retain(|(owner, key)| {
+            if *owner != i { return true; }
+            let matches = if key.starts_with("plugin.wechat:") {
+                wechat::parse_instance(key).is_some_and(|(p, _, time)| p == pid && Some(time) == started)
+            } else {
+                single
+            };
+            if matches { keys.push(key.clone()); }
+            !matches
+        });
+        keys
+    }
+
     pub fn configure(&mut self, storage: &StorageService, plugins: &WidgetPluginManager, hwnd: HWND, active: bool) {
         for (p, client) in PLUGINS.iter().zip(&mut self.clients) {
             if !active || !plugins.settings_only(p.id) || !plugins.declares_switch(p.id, "enabled") {
@@ -167,6 +206,34 @@ pub fn flash_pid(target: isize) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
+pub fn foreground_source(target: isize) -> Option<(usize, u32)> {
+    let hwnd = HWND(target as _);
+    unsafe {
+        if hwnd.0.is_null() || GetForegroundWindow() != hwnd || IsIconic(hwnd).as_bool()
+            || !IsWindowVisible(hwnd).as_bool()
+            || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW).0 != 0 {
+            return None;
+        }
+    }
+    let pid = flash_pid(target)?;
+    let path = crate::services::sys_notifications::query_process_exe_path(pid)?;
+    let exe = path.file_stem()?.to_str()?;
+    let i = PLUGINS.iter().position(|p| match p.id {
+        "plugin.wecom" => exe.eq_ignore_ascii_case("WXWork") || exe.eq_ignore_ascii_case("WeCom"),
+        "plugin.feishu" => exe.eq_ignore_ascii_case("Feishu") || exe.eq_ignore_ascii_case("Lark"),
+        _ => p.executables.iter().any(|s| exe.eq_ignore_ascii_case(s)),
+    })?;
+    Some((i, pid))
+}
+
+pub fn foreground_identity(i: usize, pid: u32, check_single: bool) -> (Option<u64>, bool) {
+    if PLUGINS[i].id == "plugin.wechat" {
+        (wechat::started(pid), check_single && wechat::only_instance(pid))
+    } else {
+        (None, true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +243,41 @@ mod tests {
         assert_eq!(activation("plugin.wechat", ""), Some(("Weixin", "weixin://")));
         assert_eq!(activation("plugin.dingtalk", ""), Some(("DingTalk", "dingtalk://")));
         assert_eq!(activation("unrelated", "其他"), None);
+    }
+
+    #[test]
+    fn foreground_clears_only_matching_wechat_and_cancels_delayed_flash() {
+        let mut r = Reminders::default();
+        let wx = identify("plugin.wechat", "").unwrap();
+        let qq = identify("plugin.qq", "").unwrap();
+        r.clients[wx].enabled = true;
+        let (_, time) = r.schedule(Path::new("Weixin.exe"), 11).unwrap();
+        let (_, other) = r.schedule(Path::new("Weixin.exe"), 22).unwrap();
+        for key in ["plugin.wechat:11:101:33", "plugin.wechat:11:102:33", "plugin.wechat:22:201:44",
+                    "plugin.wechat", "sysapp:tencent.weixin"] {
+            r.track(wx, key);
+        }
+        r.track(qq, "plugin.qq");
+        assert!(r.opened(wx, 99, Some(33), false).is_empty());
+        assert!(r.has_pending(wx));
+        assert_eq!(r.opened(wx, 11, Some(33), false), ["plugin.wechat:11:102:33", "plugin.wechat:11:101:33"]);
+        assert!(!r.finish(wx, 11, time));
+        assert!(r.finish(wx, 22, other));
+        assert!(r.needs_single_check(wx));
+        assert_eq!(r.opened(wx, 22, Some(44), false), ["plugin.wechat:22:201:44"]);
+        assert_eq!(r.opened(wx, 11, Some(33), true), ["sysapp:tencent.weixin", "plugin.wechat"]);
+        assert_eq!(r.opened(qq, 12, None, true), ["plugin.qq"]);
+        assert!(!r.watching());
+    }
+
+    #[test]
+    fn stale_process_id_does_not_clear_restarted_wechat() {
+        let mut r = Reminders::default();
+        let wx = identify("plugin.wechat", "").unwrap();
+        r.track(wx, "plugin.wechat:11:101:33");
+        assert!(r.opened(wx, 11, Some(99), true).is_empty());
+        assert!(r.opened(wx, 11, None, true).is_empty());
+        assert!(r.watching());
     }
 
     #[test]
