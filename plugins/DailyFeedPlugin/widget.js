@@ -140,7 +140,7 @@ export function mount(el, ctx) {
     const meta = TABS.find(t => t.key === tabKey) || TABS[0];
     const cacheKey = `feed_${tabKey}.json`;
 
-    const official = tabKey === "baidu" || tabKey === "ithome";
+    const official = tabKey === "baidu" || tabKey === "ithome" || tabKey === "zhihu";
     const version = official ? 4 : 3;
     const fresh = entry => entry?.version === version && Date.now() - entry.ts < meta.ttl;
     if (!force && fresh(cacheMap.get(tabKey))) {
@@ -197,7 +197,7 @@ export function mount(el, ctx) {
           }
         }
       } else {
-        // 微博和知乎优先取较长的实时榜，主源不可用时沿用聚合接口。
+        // 微博沿用原有顺序，知乎在两个聚合接口之前优先请求官方榜单。
         const sources = [async () => (await fetchJson(`https://uapis.cn/api/v1/misc/hotboard?type=${encodeURIComponent(tabKey)}`))?.list];
         if (tabKey === "weibo" || tabKey === "zhihu") {
           sources.unshift(async () => (await fetchJson(`https://60s.b23.run/v2/${tabKey}`))?.data);

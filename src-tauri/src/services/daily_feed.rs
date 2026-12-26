@@ -4,6 +4,7 @@ use std::{collections::HashSet, sync::Arc};
 
 const BAIDU: &str = "https://top.baidu.com/api/board?platform=pc&tab=realtime";
 const ITHOME: &str = "https://api.ithome.com/json/newslist/rank";
+const ZHIHU: &str = "https://api.zhihu.com/topstory/hot-lists/total?limit=100";
 const BOARDS: [(&str, &str); 4] = [
     ("channel48rank", "48小时榜"),
     ("channelweekhotrank", "周热榜"),
@@ -21,20 +22,41 @@ pub async fn official_hotboard(
 }
 
 async fn fetch(client: &reqwest::Client, channel: &str) -> Result<Vec<Value>, String> {
-    let url = match channel {
-        "baidu" => BAIDU,
-        "ithome" => ITHOME,
+    let (url, parse): (&str, fn(&Value) -> Vec<Value>) = match channel {
+        "baidu" => (BAIDU, baidu),
+        "ithome" => (ITHOME, ithome),
+        "zhihu" => (ZHIHU, zhihu),
         _ => return Err("不支持的热榜频道".into()),
     };
     let response = client.get(url).send().await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.to_string())?;
     let data = response.json::<Value>().await.map_err(|e| e.to_string())?;
-    let items = if channel == "baidu" { baidu(&data) } else { ithome(&data) };
+    let items = parse(&data);
     if items.is_empty() {
         return Err("官方热榜暂无可用条目".into());
     }
     Ok(items)
+}
+
+fn zhihu(data: &Value) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    let Some(rows) = data["data"].as_array() else { return items };
+    for row in rows {
+        let target = &row["target"];
+        if target["type"] != "question" { continue; }
+        let Some(title) = target["title"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        // 问题 ID 可能超过 JavaScript 的安全整数范围，直接在 Rust 中拼出网页链接。
+        let id = target["id"].as_u64().or_else(|| target["id"].as_str()?.parse().ok());
+        let Some(id) = id.filter(|id| *id > 0 && seen.insert(*id)) else { continue };
+        items.push(json!({
+            "title": title,
+            "url": format!("https://www.zhihu.com/question/{id}"),
+            "hot_value_desc": row["detail_text"].as_str().unwrap_or_default()
+        }));
+    }
+    items
 }
 
 fn baidu(data: &Value) -> Vec<Value> {
@@ -80,6 +102,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zhihu_preserves_order_and_large_question_ids() {
+        let rows = zhihu(&json!({"data":[
+            {"target":{"type":"question","id":2119833953964253442_u64,"title":" 甲 "},"detail_text":"1094 万热度"},
+            {"target":{"type":"question","id":"2119833953964253442","title":"重复"}},
+            {"target":{"type":"article","id":1,"title":"非问题"}},
+            {"target":{"type":"question","id":2,"title":" "}},
+            {"target":{"type":"question","id":"2","title":"乙"}},
+            {"target":{"type":"question","id":0,"title":"无效"}}
+        ]}));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["title"], "甲");
+        assert_eq!(rows[0]["url"], "https://www.zhihu.com/question/2119833953964253442");
+        assert_eq!(rows[0]["hot_value_desc"], "1094 万热度");
+        assert_eq!(rows[1]["url"], "https://www.zhihu.com/question/2");
+        assert!(zhihu(&json!({"data":null})).is_empty());
+    }
+
+    #[test]
     fn baidu_keeps_all_terms_in_order() {
         let mut rows: Vec<_> = (1..=50).map(|i| json!({"word": format!("词条{i}"), "hotScore": i})).collect();
         rows.push(json!({"word":" 词条1 "}));
@@ -107,10 +147,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "需要访问百度和 IT之家官方接口"]
+    #[ignore = "需要访问知乎、百度和 IT之家官方接口"]
     async fn live_official_boards() {
         let service = super::super::native_data::NativeDataService::new();
-        for channel in ["baidu", "ithome"] {
+        for channel in ["zhihu", "baidu", "ithome"] {
             let items = fetch(&service.http, channel).await.unwrap();
             let urls: HashSet<_> = items.iter().filter_map(|v| v["url"].as_str()).collect();
             println!("{channel} 条目={} 不同链接={}", items.len(), urls.len());
