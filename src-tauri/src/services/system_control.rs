@@ -29,7 +29,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendNotifyMessageW, HWND_BROADCAST, WM_SETTINGCHANGE,
+    SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -438,18 +438,25 @@ fn set_system_dark_mode(dark: bool) -> bool {
         let bytes = val.to_le_bytes();
         for name in ["AppsUseLightTheme\0", "SystemUsesLightTheme\0"] {
             let vn: Vec<u16> = name.encode_utf16().collect();
-            let _ = RegSetValueExW(hkey, PCWSTR(vn.as_ptr()), 0, REG_DWORD, Some(&bytes));
+            if RegSetValueExW(hkey, PCWSTR(vn.as_ptr()), 0, REG_DWORD, Some(&bytes)).is_err() {
+                let _ = RegCloseKey(hkey);
+                return false;
+            }
         }
         let _ = RegCloseKey(hkey);
 
         let topic: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
-        let _ = SendNotifyMessageW(
+        // 消息携带字符串指针，须同步广播，并限制无响应窗口的等待时间。
+        SendMessageTimeoutW(
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
             WPARAM(0),
             LPARAM(topic.as_ptr() as isize),
-        );
-        true
+            SMTO_ABORTIFHUNG,
+            1000,
+            None,
+        )
+        .0 != 0
     }
 }
 
