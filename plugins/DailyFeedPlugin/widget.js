@@ -250,7 +250,7 @@ export function mount(el, ctx) {
       box.insertAdjacentHTML("beforeend", list.slice(start, count).map((item, offset) => {
         const i = start + offset;
         return `
-          <button type="button" class="feed-row" data-open-idx="${i}" title="${esc(itemTitle(item))}">
+          <button type="button" class="feed-row" data-open-idx="${i}">
             <span class="feed-rank r${i + 1}">${i + 1}</span>
             <span class="feed-title">${esc(item.title)}</span>
             ${size !== "Small" && item.meta ? `<span class="feed-meta">${esc(item.meta)}</span>` : ""}
@@ -273,11 +273,6 @@ export function mount(el, ctx) {
       }
     }, { passive: true });
     return fillViewport;
-  }
-
-  function itemTitle(item) {
-    const source = cfg.tab === "ithome" && item.meta ? (ctx.t?.(item.meta) || item.meta) : "";
-    return source ? `${source} · ${item.title}` : item.title;
   }
 
   let renderedTab;
@@ -308,7 +303,7 @@ export function mount(el, ctx) {
         <div class="feed-slim${stamp ? " has-time" : ""}" data-wheel-active="1">
           <button type="button" class="feed-slim-badge" data-act="cycle-tab" title="点击切换榜单">${ICON_FLAME}<span>${esc(tabMeta.short)}</span></button>
           ${stamp}
-          <div class="feed-slim-txt" data-open-idx="${idx}" title="${esc(itemTitle(top))}">${esc(top.title)}</div>
+          <div class="feed-slim-txt" data-open-idx="${idx}">${esc(top.title)}</div>
           <button type="button" class="feed-ico-btn" data-act="next-slim" title="下一条">${ICON_NEXT}</button>
         </div>`;
       return;
