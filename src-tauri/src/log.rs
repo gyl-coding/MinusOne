@@ -82,6 +82,10 @@ pub fn file_path() -> Option<PathBuf> {
     state().lock().path.clone()
 }
 
+pub fn info(msg: impl AsRef<str>) {
+    write_entry("INFO ", msg.as_ref());
+}
+
 pub fn warn(msg: impl AsRef<str>) {
     write_entry("WARN ", msg.as_ref());
 }

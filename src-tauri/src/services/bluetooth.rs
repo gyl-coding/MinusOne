@@ -4,7 +4,7 @@ use parking_lot::Mutex;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID, PCWSTR};
@@ -18,8 +18,8 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
 use windows::Devices::Bluetooth::{
     BluetoothCacheMode, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice,
 };
-use windows::Devices::Enumeration::DeviceInformation;
-use windows::Foundation::{IReference, PropertyValue, TimeSpan, TypedEventHandler};
+use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationUpdate, DeviceWatcher};
+use windows::Foundation::{IReference, PropertyValue, TypedEventHandler};
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW,
@@ -40,7 +40,7 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
@@ -96,40 +96,92 @@ impl SplitBleReading {
 }
 
 const MIN_BLE_RSSI: i16 = -78;
-const BLE_PUSH_SECONDS: u64 = 3;
+const SPLIT_TTL_MS: i64 = 60_000;
 
+#[derive(Default)]
 struct BtInner {
     ble_readings: HashMap<String, SplitBleReading>,
     first_seen_ms: HashMap<String, i64>,
+    connected: Vec<BluetoothBatteryItem>,
     cached_list: Vec<BluetoothBatteryItem>,
     last_refresh: Option<Instant>,
-    last_live_push: Option<Instant>,
-    watcher: Option<BluetoothLEAdvertisementWatcher>,
 }
+
+#[derive(Default)]
+struct BtWatchers {
+    watcher: Option<BluetoothLEAdvertisementWatcher>,
+    connections: Vec<DeviceWatcher>,
+}
+
+type ChangeHandler = Arc<dyn Fn(Vec<BluetoothBatteryItem>) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct BluetoothBatteryService {
     inner: Arc<Mutex<BtInner>>,
-    on_changed: Arc<Mutex<Option<Arc<dyn Fn(Vec<BluetoothBatteryItem>) + Send + Sync>>>>,
-    refresh_in_flight: Arc<AtomicBool>,
+    on_changed: Arc<Mutex<Option<ChangeHandler>>>,
+    scan: SyncSender<()>,
+    _watchers: Arc<BtWatchers>,
 }
 
 impl BluetoothBatteryService {
     pub fn new() -> Self {
-        let svc = Self {
-            inner: Arc::new(Mutex::new(BtInner {
-                ble_readings: HashMap::new(),
-                first_seen_ms: HashMap::new(),
-                cached_list: Vec::new(),
-                last_refresh: None,
-                last_live_push: None,
-                watcher: None,
-            })),
-            on_changed: Arc::new(Mutex::new(None)),
-            refresh_in_flight: Arc::new(AtomicBool::new(false)),
+        let inner = Arc::new(Mutex::new(BtInner::default()));
+        let on_changed = Arc::new(Mutex::new(None::<ChangeHandler>));
+        // 通道只存唤醒信号，数据始终从最新快照读取。扫描中到达的事件保留一次补扫。
+        let (scan, scans) = sync_channel(1);
+        let (publish, updates) = sync_channel(1);
+        let state = inner.clone();
+        let notify = publish.clone();
+        if let Err(e) = std::thread::Builder::new().name("m1-bt-refresh".into()).spawn(move || {
+            let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            while scans.recv().is_ok() {
+                let connected = Self::enumerate_connected();
+                let mut st = state.lock();
+                st.connected = connected;
+                st.last_refresh = Some(Instant::now());
+                drop(st);
+                let _ = notify.try_send(());
+            }
+            if initialized { unsafe { CoUninitialize() }; }
+        }) {
+            crate::log::warn(format!("蓝牙电量扫描线程启动失败：{e}"));
+        }
+
+        // 分耳更新和过期不等待慢速 GATT/HID 查询，也不依赖面板可见性。
+        let state = inner.clone();
+        let changed = on_changed.clone();
+        if let Err(e) = std::thread::Builder::new().name("m1-bt-publish".into()).spawn(move || {
+            let mut next = None;
+            loop {
+                match next {
+                    Some(delay) => match updates.recv_timeout(delay) {
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) | Ok(()) => {}
+                    },
+                    None => if updates.recv().is_err() { break; },
+                }
+                let (list, delay) = state.lock().compose(Utc::now().timestamp_millis());
+                next = delay;
+                let cb = changed.lock().clone();
+                if let (Some(cb), Some(list)) = (cb, list) { cb(list); }
+            }
+        }) {
+            crate::log::warn(format!("蓝牙电量推送线程启动失败：{e}"));
+        }
+
+        let mut watchers = BtWatchers::default();
+        watchers.watcher = match Self::try_start_watcher(true, &inner, &publish)
+            .or_else(|_| Self::try_start_watcher(false, &inner, &publish)) {
+            Ok(w) => Some(w),
+            Err(e) => { crate::log::warn(format!("蓝牙电量广播监听失败：{e}")); None }
         };
-        svc.start_passive_ble_watcher();
-        svc
+        for le in [false, true] {
+            match Self::watch_connections(le, &inner, &scan, &publish) {
+                Ok(w) => watchers.connections.push(w),
+                Err(e) => crate::log::warn(format!("蓝牙连接监听失败，LE={le}，保留定时刷新：{e}")),
+            }
+        }
+        Self { inner, on_changed, scan, _watchers: Arc::new(watchers) }
     }
 
     pub fn set_on_changed(&self, cb: impl Fn(Vec<BluetoothBatteryItem>) + Send + Sync + 'static) {
@@ -150,56 +202,74 @@ impl BluetoothBatteryService {
         if !stale {
             return;
         }
-        self.spawn_background_refresh();
+        let _ = self.scan.try_send(());
     }
 
-    fn spawn_background_refresh(&self) {
-        if self
-            .refresh_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        let svc = self.clone();
-        let _ = std::thread::Builder::new()
-            .name("m1-bt-refresh".to_string())
-            .spawn(move || {
-                let list = svc.get_connected_batteries(true);
-                svc.refresh_in_flight.store(false, Ordering::Release);
-                if let Some(cb) = svc.on_changed.lock().clone() {
-                    cb(list);
+    fn watch_connections(
+        le: bool, inner: &Arc<Mutex<BtInner>>, scan: &SyncSender<()>, publish: &SyncSender<()>,
+    ) -> windows::core::Result<DeviceWatcher> {
+        let connected = BluetoothConnectionStatus::Connected;
+        let selector = if le {
+            BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(connected)?
+        } else {
+            BluetoothDevice::GetDeviceSelectorFromConnectionStatus(connected)?
+        };
+        let watcher = DeviceInformation::CreateWatcherAqsFilter(&selector)?;
+        let headsets = Arc::new(Mutex::new(HashMap::new()));
+        let devices = headsets.clone();
+        let wake = scan.clone();
+        watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, info| {
+            if let Some(info) = info {
+                if let (Ok(id), Ok(name)) = (info.Id(), info.Name()) {
+                    let name = name.to_string_lossy();
+                    if classify_device_kind(&name) == "headset" {
+                        devices.lock().insert(id.to_string_lossy(), detect_brand_by_name(&name));
+                    }
                 }
-            });
+            }
+            crate::log::info(format!("蓝牙电量：发现已连接设备，LE={le}，请求刷新"));
+            let _ = wake.try_send(());
+            Ok(())
+        }))?;
+        let state = inner.clone();
+        let wake = scan.clone();
+        let notify = publish.clone();
+        watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, info| {
+            let brand = info.as_ref().and_then(|i| i.Id().ok())
+                .and_then(|id| headsets.lock().remove(&id.to_string_lossy()));
+            if let Some(brand) = brand.as_deref() {
+                let mut st = state.lock();
+                st.ble_readings.remove(brand);
+                if brand != "Apple" { st.ble_readings.remove("FastPair"); }
+                let _ = notify.try_send(());
+            }
+            crate::log::info(format!("蓝牙电量：设备断开，LE={le}，耳机={}，请求刷新", brand.is_some()));
+            let _ = wake.try_send(());
+            Ok(())
+        }))?;
+        watcher.Start()?;
+        Ok(watcher)
     }
 
-    fn start_passive_ble_watcher(&self) {
-        // 优先由系统过滤弱信号和重复广播，旧驱动不支持时使用原来的默认监听。
-        if self.try_start_watcher(true).is_err() {
-            let _ = self.try_start_watcher(false);
-        }
-    }
-
-    fn try_start_watcher(&self, filtered: bool) -> windows::core::Result<()> {
+    fn try_start_watcher(
+        filtered: bool, inner: &Arc<Mutex<BtInner>>, publish: &SyncSender<()>,
+    ) -> windows::core::Result<BluetoothLEAdvertisementWatcher> {
         let watcher = BluetoothLEAdvertisementWatcher::new()?;
         watcher.SetScanningMode(BluetoothLEScanningMode::Passive)?;
         if filtered {
             let filter = watcher.SignalStrengthFilter()?;
             let threshold: IReference<i16> = PropertyValue::CreateInt16(MIN_BLE_RSSI)?.cast()?;
-            // WinRT 用 100 纳秒表示一个时间单位。
-            let interval: IReference<TimeSpan> = PropertyValue::CreateTimeSpan(TimeSpan {
-                Duration: BLE_PUSH_SECONDS as i64 * 10_000_000,
-            })?.cast()?;
+            // 保留弱信号过滤，不能用采样窗口跳过单次摘戴广播。
             filter.SetInRangeThresholdInDBm(&threshold)?;
-            filter.SetSamplingInterval(&interval)?;
         }
-        let svc = self.clone();
+        let state = inner.clone();
+        let notify = publish.clone();
         let handler = TypedEventHandler::<
             BluetoothLEAdvertisementWatcher,
             BluetoothLEAdvertisementReceivedEventArgs,
         >::new(move |_, args| {
             if let Some(a) = args {
-                svc.on_ble_advertisement(a);
+                Self::on_ble_advertisement(a, &state, &notify);
             }
             Ok(())
         });
@@ -208,11 +278,12 @@ impl BluetoothBatteryService {
             let _ = watcher.RemoveReceived(token);
             return Err(err);
         }
-        self.inner.lock().watcher = Some(watcher);
-        Ok(())
+        Ok(watcher)
     }
 
-    fn on_ble_advertisement(&self, args: &BluetoothLEAdvertisementReceivedEventArgs) {
+    fn on_ble_advertisement(
+        args: &BluetoothLEAdvertisementReceivedEventArgs, inner: &Mutex<BtInner>, publish: &SyncSender<()>,
+    ) {
         let rssi = args.RawSignalStrengthInDBm().unwrap_or(-100);
         if rssi < MIN_BLE_RSSI {
             return;
@@ -264,62 +335,17 @@ impl BluetoothBatteryService {
             return;
         };
 
-        let should_push = {
-            let mut st = self.inner.lock();
-            let changed = st
-                .ble_readings
-                .get(&reading.brand)
-                .map(|old| {
-                    old.left != reading.left
-                        || old.right != reading.right
-                        || old.case_pct != reading.case_pct
-                        || old.left_charging != reading.left_charging
-                        || old.right_charging != reading.right_charging
-                        || old.case_charging != reading.case_charging
-                })
-                .unwrap_or(true);
-            st.ble_readings
-                .insert(reading.brand.clone(), reading);
-
-            if changed
-                && st
-                    .last_live_push
-                    .map(|t| t.elapsed() >= Duration::from_secs(BLE_PUSH_SECONDS))
-                    .unwrap_or(true)
-            {
-                st.last_live_push = Some(Instant::now());
-                true
-            } else {
-                false
-            }
-        };
-
-        if should_push {
-            self.spawn_background_refresh();
+        if inner.lock().record(reading) {
+            let _ = publish.try_send(());
         }
     }
 
-    pub fn get_connected_batteries(&self, force: bool) -> Vec<BluetoothBatteryItem> {
-        if !force {
-            let st = self.inner.lock();
-            if let Some(last) = st.last_refresh {
-                if last.elapsed() < Duration::from_secs(15) {
-                    return st.cached_list.clone();
-                }
-            }
-        }
-
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-
-        let now_ms = Utc::now().timestamp_millis();
-        let ble_map = self.inner.lock().ble_readings.clone();
+    fn enumerate_connected() -> Vec<BluetoothBatteryItem> {
         let pnp_batteries = read_pnp_bluetooth_batteries();
 
         let mut results: Vec<BluetoothBatteryItem> = Vec::new();
         let mut seen_ids: HashSet<String> = HashSet::new();
-        let mut matched_ble_brands: HashSet<String> = HashSet::new();
+
 
         // 1) Connected Classic Bluetooth devices
         if let Ok(sel) = BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
@@ -354,25 +380,7 @@ impl BluetoothBatteryService {
                         let brand = detect_brand_by_name(&name);
                         let kind = classify_device_kind(&name);
 
-                        let ble_split = find_fresh_ble_for_device(&ble_map, &brand, &kind, now_ms);
-                        if let Some(sp) = ble_split {
-                            matched_ble_brands.insert(sp.brand.clone());
-                            results.push(BluetoothBatteryItem {
-                                id: mac,
-                                name,
-                                battery_percent: sp.main_percent(),
-                                kind,
-                                detail: sp.format_detail(),
-                                is_pending: false,
-                                left_percent: sp.left,
-                                right_percent: sp.right,
-                                case_percent: sp.case_pct,
-                                left_charging: sp.left_charging,
-                                right_charging: sp.right_charging,
-                                case_charging: sp.case_charging,
-                                brand: sp.brand.clone(),
-                            });
-                        } else if let Some(&pct) = pnp_batteries.get(&mac) {
+                        if let Some(&pct) = pnp_batteries.get(&mac) {
                             results.push(BluetoothBatteryItem {
                                 id: mac,
                                 name,
@@ -388,7 +396,7 @@ impl BluetoothBatteryService {
                                 case_charging: false,
                                 brand,
                             });
-                        } else if brand == "Apple" {
+                        } else if kind == "headset" || brand == "Apple" {
                             results.push(BluetoothBatteryItem {
                                 id: mac,
                                 name,
@@ -452,7 +460,7 @@ impl BluetoothBatteryService {
                                 left_charging: false,
                                 right_charging: false,
                                 case_charging: false,
-                                brand: "Standard".to_string(),
+                                brand: detect_brand_by_name(&raw_name),
                             });
                         }
                     }
@@ -465,9 +473,55 @@ impl BluetoothBatteryService {
             results.push(logi);
         }
 
-        // 4) Near-field BLE headset beacons seen within last 90s (lid just opened before audio link)
-        for (brand, sp) in &ble_map {
-            if !matched_ble_brands.contains(brand) && (now_ms - sp.seen_unix_ms) <= 90_000 {
+        results
+    }
+}
+
+impl BtInner {
+    fn record(&mut self, reading: SplitBleReading) -> bool {
+        let changed = self.ble_readings.get(&reading.brand).map_or(true, |old| {
+            old.left != reading.left || old.right != reading.right || old.case_pct != reading.case_pct
+                || old.left_charging != reading.left_charging || old.right_charging != reading.right_charging
+                || old.case_charging != reading.case_charging || old.model_name != reading.model_name
+                || reading.seen_unix_ms - old.seen_unix_ms >= SPLIT_TTL_MS
+        });
+        if changed {
+            crate::log::info(format!("蓝牙电量：收到 {} 分耳广播，{}", reading.brand, reading.format_detail()));
+        }
+        self.ble_readings.insert(reading.brand.clone(), reading);
+        changed
+    }
+
+    fn compose(&mut self, now_ms: i64) -> (Option<Vec<BluetoothBatteryItem>>, Option<Duration>) {
+        let before = self.ble_readings.len();
+        self.ble_readings.retain(|_, r| (0..SPLIT_TTL_MS).contains(&(now_ms - r.seen_unix_ms)));
+        if before != self.ble_readings.len() {
+            crate::log::info("蓝牙电量：分耳广播缓存过期，恢复系统电量或等待同步");
+        }
+        let next = self.ble_readings.values()
+            .map(|r| Duration::from_millis((SPLIT_TTL_MS - (now_ms - r.seen_unix_ms)) as u64)).min();
+        let mut results = self.connected.clone();
+        let mut matched_ble_brands = HashSet::new();
+        for item in &mut results {
+            if item.kind != "headset" { continue; }
+            let Some(sp) = self.ble_readings.get(&item.brand).or_else(|| {
+                if item.brand == "Apple" { None } else { self.ble_readings.get("FastPair") }
+            }) else { continue; };
+            matched_ble_brands.insert(sp.brand.clone());
+            item.battery_percent = sp.main_percent();
+            item.detail = sp.format_detail();
+            item.is_pending = false;
+            item.left_percent = sp.left;
+            item.right_percent = sp.right;
+            item.case_percent = sp.case_pct;
+            item.left_charging = sp.left_charging;
+            item.right_charging = sp.right_charging;
+            item.case_charging = sp.case_charging;
+            item.brand = sp.brand.clone();
+        }
+        // 保留刚开盖、尚未建立音频连接时的近场电量。
+        for (brand, sp) in &self.ble_readings {
+            if !matched_ble_brands.contains(brand) {
                 results.push(BluetoothBatteryItem {
                     id: format!("BLE_{brand}"),
                     name: sp.model_name.clone(),
@@ -486,18 +540,15 @@ impl BluetoothBatteryService {
             }
         }
 
-        // Track connection discovery time so newly connected devices appear first (newest -> oldest)
-        let seen_order: HashMap<String, i64> = {
-            let mut st = self.inner.lock();
-            let active_ids: HashSet<String> = results.iter().map(|d| d.id.clone()).collect();
-            st.first_seen_ms.retain(|id, _| active_ids.contains(id));
-            for (idx, d) in results.iter().enumerate() {
-                st.first_seen_ms
-                    .entry(d.id.clone())
-                    .or_insert_with(|| now_ms + idx as i64);
-            }
-            st.first_seen_ms.clone()
-        };
+        // 新连接的设备优先展示。
+        let seen_order = &mut self.first_seen_ms;
+        let active_ids: HashSet<String> = results.iter().map(|d| d.id.clone()).collect();
+        seen_order.retain(|id, _| active_ids.contains(id));
+        for (idx, d) in results.iter().enumerate() {
+            seen_order
+                .entry(d.id.clone())
+                .or_insert_with(|| now_ms + idx as i64);
+        }
 
         results.sort_by(|a, b| {
             let ta = seen_order.get(&a.id).copied().unwrap_or(0);
@@ -508,23 +559,28 @@ impl BluetoothBatteryService {
         });
         results.truncate(8);
 
-        {
-            let mut st = self.inner.lock();
-            st.cached_list = results.clone();
-            st.last_refresh = Some(Instant::now());
+        if self.cached_list == results {
+            return (None, next);
         }
-        results
+        for item in results.iter().filter(|i| i.kind == "headset" && !self.cached_list.contains(i)) {
+            let source = if let Some(sp) = self.ble_readings.get(&item.brand) {
+                format!("分耳广播缓存，距今 {} 毫秒", now_ms - sp.seen_unix_ms)
+            } else if item.is_pending {
+                "等待同步".to_string()
+            } else {
+                "系统电量".to_string()
+            };
+            crate::log::info(format!("蓝牙电量：耳机显示来源={source}"));
+        }
+        self.cached_list = results.clone();
+        (Some(results), next)
     }
 }
 
-// 注意：BluetoothBatteryService 是可 Clone 的句柄（遥测循环、后台刷新线程、BLE 回调各持一份），
-// 绝不能在句柄的 Drop 里停止 watcher —— 否则任何一个克隆被释放都会：
-//   1) 持有 inner 锁调用 watcher.Stop()，而 Stop() 会等待正在执行的 Received 回调，
-//      回调又在等 inner 锁 → 永久死锁，遥测/快捷开关/托盘/右滑全部卡死；
-//   2) 即使不死锁也会把被动 BLE 监听停掉，导致 AirPods 等耳机电量再也收不到。
-// 因此只在最后一个引用释放（BtInner 析构）时停止，且不在持锁状态下调用。
-impl Drop for BtInner {
+// 监听器只由服务句柄持有，回调不反向持有监听器。最后一个句柄释放时无锁停止。
+impl Drop for BtWatchers {
     fn drop(&mut self) {
+        for w in &self.connections { let _ = w.Stop(); }
         if let Some(w) = self.watcher.take() {
             let _ = w.Stop();
         }
@@ -707,28 +763,6 @@ fn decode_3byte_battery(
     } else {
         Some((l, lc, r, rc, c, cc))
     }
-}
-
-fn find_fresh_ble_for_device<'a>(
-    ble_map: &'a HashMap<String, SplitBleReading>,
-    brand: &str,
-    kind: &str,
-    now_ms: i64,
-) -> Option<&'a SplitBleReading> {
-    const MAX_AGE_MS: i64 = 6 * 3600 * 1000;
-    if let Some(sp) = ble_map.get(brand) {
-        if now_ms - sp.seen_unix_ms <= MAX_AGE_MS {
-            return Some(sp);
-        }
-    }
-    if brand != "Apple" && kind == "headset" {
-        if let Some(sp) = ble_map.get("FastPair") {
-            if now_ms - sp.seen_unix_ms <= MAX_AGE_MS {
-                return Some(sp);
-            }
-        }
-    }
-    None
 }
 
 fn read_pnp_bluetooth_batteries() -> HashMap<String, i32> {
@@ -1327,5 +1361,75 @@ fn classify_device_kind(name: &str) -> String {
         "headset".to_string()
     } else {
         "device".to_string()
+    }
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    fn report(at: i64, ears: u8, case: u8) -> SplitBleReading {
+        let mut r = parse_manufacturer_ble(0x004c, &[7, 0, 0, 0x14, 0x20, 0x20, ears, case], -45).unwrap();
+        r.seen_unix_ms = at;
+        r
+    }
+
+    #[test]
+    fn right_ear_replaces_left_within_sampling_window() {
+        let mut st = BtInner::default();
+        assert!(st.record(report(0, 0x8f, 0x20)));
+        let left = st.compose(0).0.unwrap();
+        assert_eq!((left[0].left_percent, left[0].case_percent), (Some(80), Some(0)));
+        assert!(left[0].left_charging);
+        assert!(st.record(report(50, 0xf7, 0x0f)));
+        let right = st.compose(50).0.unwrap();
+        assert_eq!((right[0].left_percent, right[0].right_percent, right[0].case_percent), (None, Some(70), None));
+        assert!(!right[0].left_charging);
+    }
+
+    #[test]
+    fn repeated_reports_extend_expiry_without_duplicate_pushes() {
+        let mut st = BtInner::default();
+        st.record(report(0, 0xf7, 0x0f));
+        let (_, next) = st.compose(0);
+        assert_eq!(next, Some(Duration::from_secs(60)));
+        assert!(!st.record(report(5000, 0xf7, 0x0f)));
+        assert_eq!(st.compose(60000), (None, Some(Duration::from_secs(5))));
+        assert_eq!(st.compose(65000), (Some(vec![]), None));
+        assert!(st.record(report(65001, 0xf7, 0x0f)));
+    }
+
+    #[test]
+    fn scan_completion_uses_latest_report_then_restores_system_battery() {
+        let mut st = BtInner::default();
+        st.record(report(0, 0x8f, 0x20));
+        let mut system = st.compose(0).0.unwrap().remove(0);
+        system.id = "connected".into();
+        system.left_percent = None;
+        system.left_charging = false;
+        system.case_percent = None;
+        system.battery_percent = 51;
+        system.detail = "蓝牙已连接".into();
+        st.record(report(1, 0xf6, 0x0f));
+        st.record(report(2, 0xf5, 0x0f));
+        st.connected = vec![system.clone()];
+        let list = st.compose(3).0.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].right_percent, Some(50));
+        assert_eq!(st.compose(60002).0.unwrap(), vec![system]);
+    }
+
+    #[test]
+    #[ignore = "需 Windows 蓝牙适配器，手动验证监听器启动"]
+    fn live_watchers() {
+        let svc = BluetoothBatteryService::new();
+        assert_eq!(svc._watchers.connections.len(), 2);
+        assert!(svc._watchers.watcher.is_some());
+        svc.refresh_async_if_stale(0);
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(100));
+            if svc.inner.lock().last_refresh.is_some() { return; }
+        }
+        panic!("设备扫描未在 10 秒内完成");
     }
 }
