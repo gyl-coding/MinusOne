@@ -199,7 +199,7 @@ pub struct NativeDataService {
     photo_previews: Mutex<Vec<(String, String)>>,
     lyrics_req_seq: AtomicU64,
     active_lyrics_sig: Mutex<String>,
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
 }
 
 impl NativeDataService {

@@ -3579,6 +3579,10 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
       setVisibleInterval: (fn, period) => visibleInterval(ctrl, fn, period),
       instance: inst,
       getAppUsage: pluginDesc.id === "plugin.appusage" ? () => state.appUsage : undefined,
+      getOfficialHotboard: pluginDesc.id === "plugin.dailyfeed" ? channel => {
+        const invoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+        return invoke?.("official_hotboard", { channel });
+      } : undefined,
       isEditing: () => state.editing,
       getLanguage: () => getLanguage(),
       t: text => t(text),

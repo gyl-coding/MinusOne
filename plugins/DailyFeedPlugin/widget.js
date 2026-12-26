@@ -140,7 +140,9 @@ export function mount(el, ctx) {
     const meta = TABS.find(t => t.key === tabKey) || TABS[0];
     const cacheKey = `feed_${tabKey}.json`;
 
-    const fresh = entry => entry?.version === 3 && Date.now() - entry.ts < meta.ttl;
+    const official = tabKey === "baidu" || tabKey === "ithome";
+    const version = official ? 4 : 3;
+    const fresh = entry => entry?.version === version && Date.now() - entry.ts < meta.ttl;
     if (!force && fresh(cacheMap.get(tabKey))) {
       render();
       return;
@@ -196,20 +198,25 @@ export function mount(el, ctx) {
         }
       } else {
         // 微博和知乎优先取较长的实时榜，主源不可用时沿用聚合接口。
-        const sources = [`https://uapis.cn/api/v1/misc/hotboard?type=${encodeURIComponent(tabKey)}`];
-        if (tabKey === "weibo" || tabKey === "zhihu") sources.unshift(`https://60s.b23.run/v2/${tabKey}`);
-        for (const source of sources) {
+        const sources = [async () => (await fetchJson(`https://uapis.cn/api/v1/misc/hotboard?type=${encodeURIComponent(tabKey)}`))?.list];
+        if (tabKey === "weibo" || tabKey === "zhihu") {
+          sources.unshift(async () => (await fetchJson(`https://60s.b23.run/v2/${tabKey}`))?.data);
+        }
+        if (official && ctx.getOfficialHotboard) {
+          sources.unshift(() => ctx.getOfficialHotboard(tabKey));
+        }
+        for (const loadRows of sources) {
           if (unmounted) return;
           try {
-            const json = await fetchJson(source);
-            const rows = json?.list ?? json?.data;
+            const rows = await loadRows();
+            if (unmounted) return;
             if (!Array.isArray(rows)) continue;
             items = rows.map(it => {
               const title = String(it?.title || "").trim();
               const link = it?.url || it?.link || "";
               const url = /^https:\/\//i.test(link) ? link : tabKey === "baidu"
                 ? `https://www.baidu.com/s?wd=${encodeURIComponent(title)}` : "";
-              return { title, meta: fmtHot(it?.hot_value || it?.hot_value_desc || it?.hot), url };
+              return { title, meta: it?.source || fmtHot(it?.hot_value || it?.hot_value_desc || it?.hot), url };
             }).filter(it => it.title);
             if (items.length) break;
           } catch {
@@ -219,7 +226,7 @@ export function mount(el, ctx) {
       }
 
       if (items.length) {
-        const entry = { version: 3, ts: Date.now(), items };
+        const entry = { version, ts: Date.now(), items };
         cacheMap.set(tabKey, entry);
         try { ctx.writeCache(cacheKey, JSON.stringify(entry)); } catch {}
       }
@@ -243,7 +250,7 @@ export function mount(el, ctx) {
       box.insertAdjacentHTML("beforeend", list.slice(start, count).map((item, offset) => {
         const i = start + offset;
         return `
-          <button type="button" class="feed-row" data-open-idx="${i}">
+          <button type="button" class="feed-row" data-open-idx="${i}" title="${esc(itemTitle(item))}">
             <span class="feed-rank r${i + 1}">${i + 1}</span>
             <span class="feed-title">${esc(item.title)}</span>
             ${size !== "Small" && item.meta ? `<span class="feed-meta">${esc(item.meta)}</span>` : ""}
@@ -266,6 +273,11 @@ export function mount(el, ctx) {
       }
     }, { passive: true });
     return fillViewport;
+  }
+
+  function itemTitle(item) {
+    const source = cfg.tab === "ithome" && item.meta ? (ctx.t?.(item.meta) || item.meta) : "";
+    return source ? `${source} · ${item.title}` : item.title;
   }
 
   let renderedTab;
@@ -296,7 +308,7 @@ export function mount(el, ctx) {
         <div class="feed-slim${stamp ? " has-time" : ""}" data-wheel-active="1">
           <button type="button" class="feed-slim-badge" data-act="cycle-tab" title="点击切换榜单">${ICON_FLAME}<span>${esc(tabMeta.short)}</span></button>
           ${stamp}
-          <div class="feed-slim-txt" data-open-idx="${idx}" title="${esc(top.title)}">${esc(top.title)}</div>
+          <div class="feed-slim-txt" data-open-idx="${idx}" title="${esc(itemTitle(top))}">${esc(top.title)}</div>
           <button type="button" class="feed-ico-btn" data-act="next-slim" title="下一条">${ICON_NEXT}</button>
         </div>`;
       return;

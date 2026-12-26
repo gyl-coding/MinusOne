@@ -140,7 +140,9 @@ pub fn run_app(start_minimized: bool, is_offscreen_render: bool, activate_event_
     let plugins_for_protocol = plugins.clone();
 
     let builder = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![host_message, edited_capture, capture_image_data])
+        .invoke_handler(tauri::generate_handler![
+            host_message, edited_capture, capture_image_data, services::daily_feed::official_hotboard
+        ])
         .register_uri_scheme_protocol("m1asset", move |ctx, request| {
             serve_m1_asset(
                 ctx.app_handle(),

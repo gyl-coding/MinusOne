@@ -9,7 +9,9 @@
 - 小、中、大列表会自动补到可滚动，接近底部时继续追加，直到显示完本次接口返回的全部条目。各平台榜单长度不同，不拼接往期内容。
 - **是否联网**：是（热榜 ≥20 分钟缓存，历史今天 ≥6 小时缓存，隐藏休眠态零请求，断网自动回退缓存）。
 - **HTTPS 数据来源**：
-  - `https://uapis.cn`（百度热搜、B 站、IT 之家及微博、知乎备用源）
+  - Rust 宿主请求 [百度实时热搜](https://top.baidu.com/api/board?platform=pc&tab=realtime)，按官方顺序展示全部词条。
+  - Rust 宿主请求 [IT之家排行榜](https://api.ithome.com/json/newslist/rank)，依次合并 48 小时榜、周热榜、月热榜、周评论榜。按文章 ID 去重，保留首次出现的来源和位置。中、大尺寸直接显示来源，细、小尺寸悬停查看。
+  - `https://uapis.cn`（B 站，以及百度热搜、IT之家、微博、知乎的备用源）
   - `https://60s.b23.run`（微博、知乎、历史上的今天）
   - `https://baike.baidu.com`（历史上的今天备用源）
 - **配置与缓存**：默认频道存于 `Data\Plugins\plugin.dailyfeed\config.json`，榜单缓存存于 `cache\` 子目录。
