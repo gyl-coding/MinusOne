@@ -5995,7 +5995,8 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 .tb-money button{border:0;border-radius:7px;padding:0 7px;background:var(--accent);color:white;white-space:nowrap;font-size:11px;cursor:pointer}
 .tb-money button:disabled{opacity:.55}
 .tb-digits output{line-height:1.4;font-weight:600;user-select:text;flex:none}
-.tb-number-grid{ flex:1 0 55px;gap:3px;display:grid; grid-template:repeat(2,minmax(0,1fr))/repeat(5,minmax(0,1fr)); }
+.tb-number-grid{ flex:1 0 auto;gap:3px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-auto-rows:minmax(min-content,1fr); }
+.tb-number-grid .ql-tile{ padding:2px 0;gap:1px;line-height:1.15; }
 .tb-digits small{ color:var(--text-2); }
 .tb-digits b{ font-size:15px; }
 .tb-fx{ margin:auto; width:100%; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:6px; }

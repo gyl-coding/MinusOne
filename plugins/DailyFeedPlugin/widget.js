@@ -6,7 +6,7 @@ const TABS = [
   { key: "weibo", label: "微博", short: "微博", ttl: HOT_TTL },
   { key: "zhihu", label: "知乎", short: "知乎", ttl: HOT_TTL },
   { key: "bilibili", label: "B站", short: "B站", ttl: HOT_TTL },
-  { key: "ithome", label: "IT之家", short: "科技", ttl: HOT_TTL },
+  { key: "ithome", label: "IT之家", short: "IT之家", ttl: HOT_TTL },
   { key: "60s", label: "60秒", short: "60秒", ttl: DAILY_TTL },
   { key: "history", label: "历史今天", short: "历史", ttl: DAILY_TTL }
 ];
@@ -129,6 +129,9 @@ export function mount(el, ctx) {
   function currentList() {
     const entry = cacheMap.get(cfg.tab);
     if (entry?.items?.length) return entry.items;
+    if (cfg.tab === "60s" && !isPreview) {
+      return [{ title: loading ? "加载中…" : "简报加载失败，点击重试", retry: true }];
+    }
     return FALLBACK_FEEDS[cfg.tab] || FALLBACK_FEEDS.weibo;
   }
 
@@ -163,14 +166,23 @@ export function mount(el, ctx) {
     try {
       let items = [];
       if (tabKey === "60s") {
-        const json = await fetchJson("https://60s.viki.moe/v2/60s");
-        const arr = json?.data?.news;
-        if (Array.isArray(arr) && arr.length) {
-          items = arr.map((line, i) => ({
-            title: String(line).replace(/^\d+[、.\s]+/, "").trim(),
-            meta: `${i + 1}`,
-            url: ""
-          }));
+        const date = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+        for (const url of [
+          "https://60s.b23.run/v2/60s",
+          `https://raw.githubusercontent.com/vikiboss/60s-static-host/main/static/60s/${date}.json`
+        ]) {
+          if (unmounted) return;
+          try {
+            const json = await fetchJson(url);
+            const news = json?.data?.news ?? json?.news;
+            if (!Array.isArray(news)) continue;
+            items = news.filter(line => typeof line === "string")
+              .map(line => line.replace(/^\d+[、.\s]+/, "").trim())
+              .filter(Boolean).map(title => ({ title }));
+            if (items.length) break;
+          } catch {
+            // 接口不可用时尝试当天的静态简报，全部失败则保留缓存。
+          }
         }
       } else if (tabKey === "history") {
         try {
@@ -306,11 +318,10 @@ export function mount(el, ctx) {
     }
 
     if (sz === "Medium") {
-      const medTabs = TABS.filter(t => ["weibo", "zhihu", "bilibili", "ithome", "history"].includes(t.key));
       root.innerHTML = `
         <div class="feed-head">
           <div class="feed-tabs">
-            ${medTabs.map(t => `<button type="button" class="feed-tab${t.key === cfg.tab ? " is-on" : ""}" data-tab="${t.key}">${esc(t.short)}</button>`).join("")}
+            ${TABS.map(t => `<button type="button" class="feed-tab${t.key === cfg.tab ? " is-on" : ""}" data-tab="${t.key}">${esc(t.short)}</button>`).join("")}
           </div>
           <div class="feed-head-r">
             ${status}
@@ -367,8 +378,13 @@ export function mount(el, ctx) {
       const idx = Number(openEl.dataset.openIdx) || 0;
       const item = currentList()[idx];
       if (!item) return;
-      if (item.url && /^https:\/\//i.test(item.url)) {
+      if (item.retry) {
+        if (!loading) loadTab(cfg.tab, true);
+      } else if (item.url && /^https:\/\//i.test(item.url)) {
         ctx.launch?.(item.url);
+      } else if (cfg.tab === "60s") {
+        // 简报只有整期链接，按标题查找单条新闻，也兼容旧缓存。
+        ctx.launch?.(`https://www.baidu.com/s?wd=${encodeURIComponent(item.title)}`);
       } else {
         ctx.copyText?.(item.title);
         flashToast("已复制");

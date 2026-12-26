@@ -20,7 +20,7 @@ const numerals = "零壹贰叁肆伍陆柒捌玖";
 
 // 按四位一组处理整数，角分始终从原字符串读取，避免浮点舍入。
 export function amountInWords(raw) {
-  const text = String(raw).trim().replace(/^[¥￥]\s*/, "");
+  const text = String(raw).trim().replace(/^[¥￥]\s*|\s*[¥￥]$/, "");
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(text)) return "";
   const [digits, fraction = ""] = text.replaceAll(",", "").split(".");
   const integer = digits.replace(/^0+(?=\d)/, "");
@@ -66,7 +66,12 @@ function mountLocal(name, box, ctx) {
       clip.textContent = "复制";
     };
     clip.onclick = () => copy(clip, result.textContent);
-    [...numerals].forEach((han, n) => {
+    const entries = [
+      ...[...numerals].map((han, n) => [n, han]),
+      ["个", "个"], ["十", "拾"], ["百", "佰"], ["千", "仟"], ["万", "万"],
+      [".", "点"], ["￥", "元"], ["0.1", "角"], ["0.01", "分"], ["整数", "整"]
+    ];
+    entries.forEach(([n, han]) => {
       const b = document.createElement("button");
       b.className = "ql-tile";
       b.innerHTML = `<small>${n}</small><b>${han}</b>`;
