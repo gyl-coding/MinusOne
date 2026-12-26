@@ -17,6 +17,7 @@ use windows::Win32::System::SystemInformation::{
 };
 
 const FILE_NAME: &str = "device-register.json";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const ENDPOINT: &str = "https://xindong.cloud/timetable/api/device/register";
 const DISPLAY_DEVICE_MIRRORING_DRIVER: u32 = 0x00000008;
 
@@ -30,6 +31,10 @@ struct DeviceRegisterState {
     #[serde(default)]
     registered: bool,
     #[serde(default)]
+    registered_version: String,
+    #[serde(default)]
+    last_attempt_version: String,
+    #[serde(default)]
     remote_id: Option<String>,
     #[serde(default)]
     last_attempt_utc_ms: i64,
@@ -37,10 +42,43 @@ struct DeviceRegisterState {
     last_result: Option<String>,
 }
 
+impl DeviceRegisterState {
+    fn needs_registration(&self) -> bool {
+        !self.registered || self.registered_version != APP_VERSION
+    }
+
+    fn retry_pending(&self, now_ms: i64) -> bool {
+        // 新版本首次上报不受上一版本重试间隔的影响。
+        self.last_attempt_version == APP_VERSION
+            && self.last_attempt_utc_ms > 0
+            && (0..86_400_000).contains(&(now_ms - self.last_attempt_utc_ms))
+    }
+
+    fn accept_response(&mut self, body: &Value) -> bool {
+        if !matches!(body.get("code").and_then(Value::as_i64), Some(0 | 200)) {
+            return false;
+        }
+        let Some(data) = body.get("data").and_then(Value::as_object) else {
+            return false;
+        };
+        self.registered = true;
+        self.registered_version = APP_VERSION.to_owned();
+        if let Some(id) = data.get("id").filter(|id| !id.is_null()) {
+            self.remote_id = Some(match id {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            });
+        }
+        let created = data.get("created").and_then(Value::as_bool).unwrap_or(false);
+        self.last_result = Some(if created { "created" } else { "already_exists" }.to_owned());
+        true
+    }
+}
+
 pub fn spawn_device_register_if_needed(storage: StorageService) {
     tauri::async_runtime::spawn(async move {
         let mut st: DeviceRegisterState = storage.load_json(FILE_NAME).unwrap_or_default();
-        if st.registered {
+        if !st.needs_registration() {
             return;
         }
 
@@ -60,58 +98,35 @@ pub fn spawn_device_register_if_needed(storage: StorageService) {
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         let client = reqwest::Client::builder()
-            .user_agent(format!("MinusOne/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("MinusOne/{APP_VERSION}"))
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();
 
         loop {
             let now_ms = Utc::now().timestamp_millis();
-            if st.last_attempt_utc_ms > 0 && (now_ms - st.last_attempt_utc_ms) < 24 * 3600 * 1000 {
+            if st.retry_pending(now_ms) {
                 tokio::time::sleep(Duration::from_secs(3600)).await;
                 continue;
             }
 
             st.last_attempt_utc_ms = now_ms;
+            st.last_attempt_version = APP_VERSION.to_owned();
             let dev_id: String = st.device_id.chars().take(128).collect();
             let payload = json!({
                 "deviceId": dev_id,
                 "firstInstallTime": st.first_install_time,
                 "activated": 1,
                 "osVersion": read_os_version(),
-                "appVersion": env!("CARGO_PKG_VERSION")
+                "appVersion": APP_VERSION
             });
 
             if let Ok(resp) = client.post(ENDPOINT).json(&payload).send().await {
-                if let Ok(body) = resp.json::<Value>().await {
-                    let ok_code = matches!(
-                        body.get("code").and_then(Value::as_i64),
-                        Some(0 | 200)
-                    );
-                    if ok_code && body.get("data").is_some() {
-                        let data = &body["data"];
-                        st.registered = true;
-                        st.remote_id = data
-                            .get("id")
-                            .map(|v| match v {
-                                Value::String(s) => s.clone(),
-                                other => other.to_string(),
-                            });
-                        let created = data
-                            .get("created")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        st.last_result = Some(
-                            if created {
-                                "created"
-                            } else {
-                                "already_exists"
-                            }
-                            .to_string(),
-                        );
-                        storage.save_json(FILE_NAME, &st);
-                        return;
-                    }
+                if resp.status().is_success()
+                    && resp.json::<Value>().await.is_ok_and(|body| st.accept_response(&body))
+                {
+                    storage.save_json(FILE_NAME, &st);
+                    return;
                 }
             }
 
@@ -120,6 +135,57 @@ pub fn spawn_device_register_if_needed(storage: StorageService) {
             tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_device_refreshes_once_and_preserves_identity() {
+        let mut state: DeviceRegisterState = serde_json::from_value(json!({
+            "registered": true, "deviceId": "test", "remoteId": "42",
+            "firstInstallTime": "2025-01-01 00:00:00", "lastAttemptUtcMs": 100
+        })).unwrap();
+        assert!(state.needs_registration());
+        assert!(!state.retry_pending(101));
+        assert!(state.accept_response(&json!({"code": 200, "data": {"created": false}})));
+        let saved: DeviceRegisterState =
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        assert!(!saved.needs_registration());
+        assert_eq!(saved.device_id, "test");
+        assert_eq!(saved.remote_id.as_deref(), Some("42"));
+        assert_eq!(saved.first_install_time, "2025-01-01 00:00:00");
+    }
+
+    #[test]
+    fn failed_refresh_keeps_previous_success_and_limits_retries() {
+        let mut state = DeviceRegisterState {
+            registered: true,
+            registered_version: "old".into(),
+            last_attempt_version: "old".into(),
+            last_attempt_utc_ms: 100,
+            ..Default::default()
+        };
+        assert!(state.needs_registration());
+        assert!(!state.retry_pending(101));
+        state.last_attempt_version = APP_VERSION.into();
+        assert!(!state.accept_response(&json!({"code": 500, "data": {}})));
+        assert!(!state.accept_response(&json!({"code": 200, "data": null})));
+        assert_eq!(state.registered_version, "old");
+        assert!(state.needs_registration());
+        assert!(state.retry_pending(101));
+        assert!(!state.retry_pending(86_400_100));
+    }
+
+    #[test]
+    fn new_device_records_successful_version() {
+        let mut state = DeviceRegisterState::default();
+        assert!(state.needs_registration());
+        assert!(state.accept_response(&json!({"code": 0, "data": {"created": true, "id": 42}})));
+        assert_eq!(state.remote_id.as_deref(), Some("42"));
+        assert!(!state.needs_registration());
+    }
 }
 
 fn resolve_first_install_time(storage: &StorageService) -> String {
