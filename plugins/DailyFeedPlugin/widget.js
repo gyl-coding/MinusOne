@@ -1,4 +1,4 @@
-// 今日热榜插件：微博/知乎/B站/IT之家热榜 + 60秒简报 + 历史上的今天（HTTPS + >=20min 缓存 + 隐藏态停网）
+// 今日热榜插件：微博/知乎/B站/IT之家热榜 + 百度热搜 + 历史上的今天（HTTPS + >=20min 缓存 + 隐藏态停网）
 const HOT_TTL = 20 * 60 * 1000;
 const DAILY_TTL = 6 * 60 * 60 * 1000;
 
@@ -7,7 +7,7 @@ const TABS = [
   { key: "zhihu", label: "知乎", short: "知乎", ttl: HOT_TTL },
   { key: "bilibili", label: "B站", short: "B站", ttl: HOT_TTL },
   { key: "ithome", label: "IT之家", short: "IT之家", ttl: HOT_TTL },
-  { key: "60s", label: "60秒", short: "60秒", ttl: DAILY_TTL },
+  { key: "baidu", label: "百度热搜", short: "百度热搜", ttl: HOT_TTL },
   { key: "history", label: "历史今天", short: "历史", ttl: DAILY_TTL }
 ];
 
@@ -29,9 +29,8 @@ const FALLBACK_FEEDS = {
     { title: "桌面端性能与低内存优化实战盘点", meta: "科技", url: "" },
     { title: "开源生态持续活跃，跨平台框架迎来新版本", meta: "资讯", url: "" }
   ],
-  "60s": [
-    { title: "每天 60 秒读懂世界：保持专注，轻装前行", meta: "简报", url: "" },
-    { title: "早起一杯温水，合理规划今日三件核心要事", meta: "贴士", url: "" }
+  baidu: [
+    { title: "百度热搜", meta: "", url: "https://top.baidu.com/board?tab=realtime" }
   ],
   history: [
     { title: "历史上的今天：人类探索科技与文明的重要里程碑", meta: "历史", url: "" },
@@ -82,13 +81,14 @@ export function mount(el, ctx) {
 
   const isPreview = Boolean(el.closest(".lib-prev-stage")) || String(ctx.instance?.id || "").startsWith("prev");
   const saved = ctx.getPluginConfig() || {};
-  const cfg = {
-    tab: TABS.some(t => t.key === saved.tab) ? saved.tab : "weibo"
-  };
+  const normalizeTab = key => key === "60s" ? "baidu" : TABS.some(t => t.key === key) ? key : "weibo";
+  const cfg = { tab: normalizeTab(saved.tab) };
+  if (!isPreview && saved.tab === "60s") ctx.savePluginConfig({ tab: cfg.tab });
 
   const cacheMap = new Map();
   let slimIdx = 0;
-  let loading = false;
+  const loadingTabs = new Set();
+  const failedTabs = new Set();
   let toastText = "";
   let toastTimer = null;
   let unmounted = false;
@@ -129,30 +129,33 @@ export function mount(el, ctx) {
   function currentList() {
     const entry = cacheMap.get(cfg.tab);
     if (entry?.items?.length) return entry.items;
-    if (cfg.tab === "60s" && !isPreview) {
-      return [{ title: loading ? "加载中…" : "简报加载失败，点击重试", retry: true }];
+    if (!isPreview) {
+      return [{ title: failedTabs.has(cfg.tab) ? "榜单加载失败，点击重试" : "加载中…", retry: true }];
     }
     return FALLBACK_FEEDS[cfg.tab] || FALLBACK_FEEDS.weibo;
   }
 
   async function loadTab(tabKey, force = false) {
-    if (isPreview) return;
+    if (isPreview || unmounted || loadingTabs.has(tabKey)) return;
     const meta = TABS.find(t => t.key === tabKey) || TABS[0];
     const cacheKey = `feed_${tabKey}.json`;
 
+    const fresh = entry => entry?.version === 3 && Date.now() - entry.ts < meta.ttl;
+    if (!force && fresh(cacheMap.get(tabKey))) {
+      render();
+      return;
+    }
+    loadingTabs.add(tabKey);
+    failedTabs.delete(tabKey);
     if (!force) {
-      const mem = cacheMap.get(tabKey);
-      if (mem && Date.now() - mem.ts < meta.ttl) {
-        render();
-        return;
-      }
       try {
         const raw = await ctx.readCache(cacheKey);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed?.items?.length) {
+          if (Array.isArray(parsed?.items) && parsed.items.length) {
             cacheMap.set(tabKey, parsed);
-            if (parsed.version === 2 && Date.now() - (parsed.ts || 0) < meta.ttl) {
+            if (fresh(parsed)) {
+              loadingTabs.delete(tabKey);
               if (!unmounted) render();
               return;
             }
@@ -161,32 +164,13 @@ export function mount(el, ctx) {
       } catch {}
     }
 
-    loading = true;
+    if (unmounted) return;
     render();
     try {
       let items = [];
-      if (tabKey === "60s") {
-        const date = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
-        for (const url of [
-          "https://60s.b23.run/v2/60s",
-          `https://raw.githubusercontent.com/vikiboss/60s-static-host/main/static/60s/${date}.json`
-        ]) {
-          if (unmounted) return;
-          try {
-            const json = await fetchJson(url);
-            const news = json?.data?.news ?? json?.news;
-            if (!Array.isArray(news)) continue;
-            items = news.filter(line => typeof line === "string")
-              .map(line => line.replace(/^\d+[、.\s]+/, "").trim())
-              .filter(Boolean).map(title => ({ title }));
-            if (items.length) break;
-          } catch {
-            // 接口不可用时尝试当天的静态简报，全部失败则保留缓存。
-          }
-        }
-      } else if (tabKey === "history") {
+      if (tabKey === "history") {
         try {
-          const json = await fetchJson("https://60s.viki.moe/v2/today_in_history");
+          const json = await fetchJson("https://60s.b23.run/v2/today_in_history");
           const arr = json?.data?.items;
           if (Array.isArray(arr) && arr.length) {
             items = arr.map(it => ({
@@ -195,7 +179,8 @@ export function mount(el, ctx) {
               url: /^https:\/\//i.test(it.link || "") ? it.link : ""
             })).filter(x => x.title);
           }
-        } catch {
+        } catch {}
+        if (!items.length && !unmounted) {
           const now = new Date();
           const mm = String(now.getMonth() + 1).padStart(2, "0");
           const dd = String(now.getDate()).padStart(2, "0");
@@ -210,26 +195,39 @@ export function mount(el, ctx) {
           }
         }
       } else {
-        const json = await fetchJson(`https://uapis.cn/api/v1/misc/hotboard?type=${encodeURIComponent(tabKey)}`);
-        const arr = json?.list;
-        if (Array.isArray(arr) && arr.length) {
-          items = arr.map(it => ({
-            title: String(it.title || "").trim(),
-            meta: fmtHot(it.hot_value || it.hot || ""),
-            url: /^https:\/\//i.test(it.url || "") ? it.url : ""
-          })).filter(x => x.title);
+        // 微博和知乎优先取较长的实时榜，主源不可用时沿用聚合接口。
+        const sources = [`https://uapis.cn/api/v1/misc/hotboard?type=${encodeURIComponent(tabKey)}`];
+        if (tabKey === "weibo" || tabKey === "zhihu") sources.unshift(`https://60s.b23.run/v2/${tabKey}`);
+        for (const source of sources) {
+          if (unmounted) return;
+          try {
+            const json = await fetchJson(source);
+            const rows = json?.list ?? json?.data;
+            if (!Array.isArray(rows)) continue;
+            items = rows.map(it => {
+              const title = String(it?.title || "").trim();
+              const link = it?.url || it?.link || "";
+              const url = /^https:\/\//i.test(link) ? link : tabKey === "baidu"
+                ? `https://www.baidu.com/s?wd=${encodeURIComponent(title)}` : "";
+              return { title, meta: fmtHot(it?.hot_value || it?.hot_value_desc || it?.hot), url };
+            }).filter(it => it.title);
+            if (items.length) break;
+          } catch {
+            // 继续尝试备用源，全部失败时保留最近成功的缓存。
+          }
         }
       }
 
       if (items.length) {
-        const entry = { version: 2, ts: Date.now(), items };
+        const entry = { version: 3, ts: Date.now(), items };
         cacheMap.set(tabKey, entry);
         try { ctx.writeCache(cacheKey, JSON.stringify(entry)); } catch {}
       }
     } catch {
-      // Keep cache or fallback silently
+      // 读取失败时保留已有缓存。
     } finally {
-      loading = false;
+      loadingTabs.delete(tabKey);
+      if (!cacheMap.has(tabKey)) failedTabs.add(tabKey);
       if (!unmounted) render();
     }
   }
@@ -283,6 +281,7 @@ export function mount(el, ctx) {
     fillList = null;
     const sz = ctx.instance.size || "Large";
     el.dataset.size = sz;
+    const loading = loadingTabs.has(cfg.tab);
     const list = currentList();
     const tabMeta = TABS.find(t => t.key === cfg.tab) || TABS[0];
     // 各频道独立读取最近一次成功更新的时间，离线或刷新失败时不改写。
@@ -379,12 +378,9 @@ export function mount(el, ctx) {
       const item = currentList()[idx];
       if (!item) return;
       if (item.retry) {
-        if (!loading) loadTab(cfg.tab, true);
+        loadTab(cfg.tab, true);
       } else if (item.url && /^https:\/\//i.test(item.url)) {
         ctx.launch?.(item.url);
-      } else if (cfg.tab === "60s") {
-        // 简报只有整期链接，按标题查找单条新闻，也兼容旧缓存。
-        ctx.launch?.(`https://www.baidu.com/s?wd=${encodeURIComponent(item.title)}`);
       } else {
         ctx.copyText?.(item.title);
         flashToast("已复制");
@@ -422,8 +418,9 @@ export function mount(el, ctx) {
 
   return {
     onConfigUpdated(next) {
-      if (!next.tab || next.tab === cfg.tab) return;
-      cfg.tab = next.tab;
+      const tab = normalizeTab(next.tab);
+      if (!next.tab || tab === cfg.tab) return;
+      cfg.tab = tab;
       slimIdx = 0;
       render();
       loadTab(cfg.tab, false);

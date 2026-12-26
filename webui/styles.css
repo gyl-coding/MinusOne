@@ -5632,7 +5632,7 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 .w-feed .feed-slim.has-time .feed-time{ grid-area:1 / 2; justify-self:end; }
 .w-feed .feed-slim.has-time .feed-ico-btn{ grid-area:1 / 3; }
 .w-feed[data-size="Small"] .feed-tab-cycle{ padding-inline:4px; gap:2px; white-space:nowrap; }
-.w-feed .feed-head.lg .feed-tab{ padding-inline:4px; }
+.w-feed .feed-head .feed-tab{ padding-inline:3px; }
 .w-feed .feed-tabs{ overflow-x:auto; scrollbar-width:none; }
 .w-feed .feed-list{ flex:1; min-height:0; overflow-y:auto; overscroll-behavior-y:contain; display:flex; flex-direction:column; gap:3px; }
 .w-feed .feed-list .feed-row{ flex:none; }

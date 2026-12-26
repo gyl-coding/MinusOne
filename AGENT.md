@@ -351,7 +351,7 @@ MinusOne 追求极致轻量（整包仅约 7 MB），插件静态资源必须严
 │   ├── ClockPlugin\                      # 时钟（数字/表盘/世界时钟/秒表）
 │   ├── ColorPickerPlugin\                # 屏幕取色（放大镜预览 + HEX/RGB 复制）
 │   ├── CountdownPlugin\                  # 倒数日（纯离线倒数/纪念日 + 每年重复 + 到期通知）
-│   ├── DailyFeedPlugin\                  # 今日热榜（微博/知乎/B站/IT之家/60秒/历史今天）
+│   ├── DailyFeedPlugin\                  # 今日热榜（微博/知乎/B站/IT之家/百度热搜/历史今天）
 │   ├── DailyQuotePlugin\                 # 每日一读（古诗词/一言金句/离线成语词典）
 │   ├── ExpressPlugin\                    # 快递追踪（15家快递单号识别/多包裹时间轴/官网核验）
 │   ├── FileDropPlugin\                   # 局域网快传（LocalSend v2 + 手机浏览器直传）

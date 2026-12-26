@@ -1,8 +1,8 @@
 {
   "id": "plugin.dailyfeed",
   "name": "今日热榜",
-  "description": "微博/知乎/B站/IT之家实时热榜、每日60秒简报与历史上的今天，支持缓存与一键直达阅读",
-  "version": "1.0.0",
+  "description": "微博/知乎/B站/IT之家实时热榜、百度热搜与历史上的今天，支持缓存与一键直达阅读",
+  "version": "1.1.0",
   "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
@@ -23,7 +23,7 @@
         "zhihu": "知乎",
         "bilibili": "B站",
         "ithome": "IT之家",
-        "60s": "60秒",
+        "baidu": "百度热搜",
         "history": "历史今天"
       },
       "cardEditable": true
