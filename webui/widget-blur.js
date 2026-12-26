@@ -77,7 +77,8 @@ export function bindWidgetBackground(state, postHost, apply) {
 // 只向系统合成器传递可见卡片和按钮的物理像素坐标。静止时不轮询。
 export function trackBlurRegions(panel, viewport, grid, postHost) {
   const groupPills = ".ntf-group.is-expanded:not(.is-closing) .ntf-grp-bar:not(.is-fading) :is(.ntf-grp-name, .ntf-grp-btn)";
-  const surfaces = `:scope > .widget:not(.is-stack-hidden), .board-actions .ba-btn:not(.primary), .ntf-clear-all-btn, ${groupPills}`;
+  // 小组件由 WebView 自行合成，原生模糊只覆盖操作按钮和通知控件。
+  const surfaces = `.board-actions .ba-btn:not(.primary), .ntf-clear-all-btn, ${groupPills}`;
   const tracked = ".widget, .board-actions, .ba-btn, .ntf-host, .ntf-clear-bar, .ntf-clear-all-btn, .ntf-groups-viewport, .ntf-group, .ntf-expand-box, .ntf-expand-inner, .ntf-grp-bar, .ntf-grp-btn";
   let level = 0, frame = 0, last = "", animateUntil = 0;
   let scrollRange = null, offsetY = 0;
@@ -100,15 +101,11 @@ export function trackBlurRegions(panel, viewport, grid, postHost) {
     scrollRange = null;
     const rects = [];
     if (level && document.body.dataset.widgetGlass === "1") {
-      // 桌面卡片由自身绘制模糊壁纸，侧滑以及无壁纸时继续走原生背景画刷。
-      const cachedDesktop = document.body.dataset.desktopResting === "1" &&
-        document.body.dataset.desktopTexture === "1";
       const clip = viewport.getBoundingClientRect();
       // 下一张卡片进入或离开视口前，所有普通卡片共享同一个垂直位移。
       let min = -Infinity, max = Infinity;
       let movable = performance.now() >= animateUntil;
       for (const el of grid.querySelectorAll(surfaces)) {
-        if (cachedDesktop && el.classList.contains("widget")) continue;
         // 自动隐藏和清除通知时，透明度动画施加在按钮的父容器上。
         if (el.matches("button") && getComputedStyle(el.parentElement).opacity === "0") continue;
         const b = el.getBoundingClientRect();

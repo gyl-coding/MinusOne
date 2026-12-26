@@ -329,15 +329,29 @@ impl NotificationSubscription {
     fn on_ui_thread(app: &tauri::AppHandle, wake: Arc<(Mutex<u64>, Condvar)>) -> Option<Self> {
         // 只把事件注册交给窗口线程，通知枚举和图标处理仍在工作线程。
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        app.run_on_main_thread(move || {
-            let sub = UserNotificationListener::Current().ok()
+        let warn = |reason: String| {
+            let package = if crate::storage::detect_is_msix_packaged() { "MSIX" } else { "非打包应用" };
+            crate::log::warn(format!(
+                "通知事件注册失败：{reason}；应用={package}，通知访问权限=已允许，改用 500 毫秒轮询"
+            ));
+        };
+        if let Err(err) = app.run_on_main_thread(move || {
+            let sub = UserNotificationListener::Current()
+                .map_err(|e| format!("UI 线程获取监听器失败：{e}"))
                 .and_then(|listener| Self::attach(&listener, wake));
             let _ = tx.send(sub);
-        }).ok()?;
-        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+        }) {
+            warn(format!("投递到 UI 线程失败：{err}"));
+            return None;
+        }
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(sub)) => Some(sub),
+            Ok(Err(reason)) => { warn(reason); None }
+            Err(err) => { warn(format!("等待 UI 线程返回失败（限时 2 秒）：{err}")); None }
+        }
     }
 
-    fn attach(listener: &UserNotificationListener, wake: Arc<(Mutex<u64>, Condvar)>) -> Option<Self> {
+    fn attach(listener: &UserNotificationListener, wake: Arc<(Mutex<u64>, Condvar)>) -> Result<Self, String> {
         let handler = TypedEventHandler::<UserNotificationListener, UserNotificationChangedEventArgs>::new(
             move |_, _| {
                 let mut seq = wake.0.lock();
@@ -346,13 +360,9 @@ impl NotificationSubscription {
                 Ok(())
             },
         );
-        match listener.NotificationChanged(&handler) {
-            Ok(token) => Some(Self(listener.clone(), token)),
-            Err(err) => {
-                crate::log::warn(format!("通知事件注册失败，使用 500 毫秒轮询：{:08X}", err.code().0));
-                None
-            }
-        }
+        listener.NotificationChanged(&handler)
+            .map(|token| Self(listener.clone(), token))
+            .map_err(|e| format!("UI 线程 UserNotificationListener.NotificationChanged：{e}"))
     }
 }
 

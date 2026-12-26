@@ -136,10 +136,10 @@ body[data-widget-transparent="1"][data-over-app="1"][data-theme="light"]{
   --widget-bd:  var(--glass-edge);
 }
 
-/* 卡片内嵌壁纸模糊层（::before，仅直接位于桌面壁纸上方 data-over-app != "1" 时启用）：
+/* 小组件在两种模式下共用壁纸层，通知仅在桌面壁纸上方启用：
    由 app.js 在加载壁纸时一次性通过离屏 Canvas 预烘焙出毛玻璃位图（--wallpaper-blur-dark / --wallpaper-blur-light），
    日常每秒时钟/系统监控重绘与上下滚动时零实时 Gaussian Blur 着色器开销（0% 空闲 GPU）。 */
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"] .panel .widget::before,
+body[data-wallpaper="1"][data-widget-glass="1"] .panel .widget::before,
 body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"] .panel .ntf-card::before{
   content: "";
   position: absolute;
@@ -155,13 +155,13 @@ body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"] .
     calc(var(--wall-y, 0px) - var(--wy, 0px) + var(--scroll-y, 0px));
   opacity: var(--wall-blur-op, .46);
 }
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"][data-theme="light"] .panel .widget::before,
+body[data-wallpaper="1"][data-widget-glass="1"][data-theme="light"] .panel .widget::before,
 body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-theme="light"] .panel .ntf-card::before{
   background-image: var(--wallpaper-blur-light, var(--wallpaper, none));
   opacity: var(--wall-blur-op, .22);
 }
-/* 虚拟桌面切换时，窗口快照不一定带有系统模糊层。将桌面卡片与壁纸合成在同一帧。 */
-body[data-desktop-resting="1"][data-desktop-texture="1"][data-desktop-blur="1"][data-widget-glass="1"] .panel .widget::before{
+/* 桌面和侧滑均在卡片内合成同一张中性壁纸，避免原生背景在窗口切换时变黑。 */
+body[data-wallpaper="1"][data-desktop-texture="1"][data-desktop-blur="1"][data-widget-glass="1"] .panel .widget::before{
   content:"";
   position:absolute;
   inset:0;
@@ -175,7 +175,7 @@ body[data-desktop-resting="1"][data-desktop-texture="1"][data-desktop-blur="1"][
   opacity:var(--desktop-blur-mix);
 }
 /* 离屏 Canvas 异常降级兜底：仅当未预烘焙成功时回退 CSS filter */
-body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"] .panel .widget::before,
+body.wall-unbaked[data-wallpaper="1"][data-widget-glass="1"] .panel .widget::before,
 body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"] .panel .ntf-card::before{
   --bleed: 48px;
   inset: calc(-1 * var(--bleed));
@@ -184,9 +184,12 @@ body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-trans
     calc(var(--wall-y, 0px) - var(--wy, 0px) + var(--scroll-y, 0px) + var(--bleed));
   filter: blur(26px) saturate(1.75) brightness(.92);
 }
-body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"][data-theme="light"] .panel .widget::before,
+body.wall-unbaked[data-wallpaper="1"][data-widget-glass="1"][data-theme="light"] .panel .widget::before,
 body.wall-unbaked:not([data-over-app="1"])[data-wallpaper="1"][data-widget-transparent="1"][data-theme="light"] .panel .ntf-card::before{
   filter: blur(28px) saturate(1.35) brightness(1.36);
+}
+body.wall-unbaked[data-wallpaper="1"][data-widget-glass="1"] .panel .widget::before{
+  opacity:var(--desktop-blur-mix);
 }
 /* 关闭小组件玻璃效果时，通知和操作按钮仍使用各自的原有样式。 */
 body[data-widget-glass="0"] :is(.widget,.stk-lip){
@@ -195,11 +198,15 @@ body[data-widget-glass="0"] :is(.widget,.stk-lip){
 }
 
 body[data-widget-glass="1"] :is(.widget,.stk-lip){
+  --widget-bd: rgba(255,255,255,.22);
   --glass-bg: var(--card-glass-bg);
   --widget-bg: var(--card-glass-bg);
   --glass-strength: var(--card-glass-strength);
   --glass-sheen: var(--card-glass-sheen);
   --wall-blur-op: var(--card-wall-blur-op);
+}
+body[data-widget-glass="1"][data-theme="light"] :is(.widget,.stk-lip){
+  --widget-bd: rgba(255,255,255,.75);
 }
 body[data-widget-glass="0"] .widget:not(:hover){
   box-shadow: inset 0 0 0 .75px var(--widget-bd), 0 4px 14px rgba(0,0,0,.08);
@@ -4785,7 +4792,7 @@ body[data-theme="light"] .stk-lip{
 body[data-widget-glass="1"] .stk-lip{
   background-image: var(--glass-sheen);
 }
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"] .panel .stk-lip::before{
+body[data-wallpaper="1"][data-widget-glass="1"] .panel .stk-lip::before{
   content: "";
   position: absolute;
   inset: 0;
@@ -4800,7 +4807,7 @@ body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"] .panel 
     calc(var(--wall-y, 0px) - var(--lip-wy, 0px) + var(--scroll-y, 0px));
   opacity: var(--wall-blur-op, .46);
 }
-body:not([data-over-app="1"])[data-wallpaper="1"][data-widget-glass="1"][data-theme="light"] .panel .stk-lip::before{
+body[data-wallpaper="1"][data-widget-glass="1"][data-theme="light"] .panel .stk-lip::before{
   background-image: var(--wallpaper-blur-light, var(--wallpaper, none));
   opacity: var(--wall-blur-op, .22);
 }

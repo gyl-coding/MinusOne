@@ -1404,8 +1404,8 @@ panelBody?.addEventListener("scroll", () => {
 
   updateExpandedNotificationStickyAndFade();
   if (bottomBarPeekShown) syncDockAvoidOffset();
-  // 仅桌面壁纸层使用该偏移，浮在应用上方时避免让整个组件树重新计算样式。
-  if (document.body.dataset.overApp !== "1" && (document.body.dataset.widgetGlass === "1" || state.settings.widgetTransparency > 0)) {
+  // 侧滑浮在其他应用上方时也要保持壁纸与滚动位置对齐。
+  if (document.body.dataset.widgetGlass === "1" || (document.body.dataset.overApp !== "1" && state.settings.widgetTransparency > 0)) {
     panelBody.style.setProperty("--scroll-y", `${panelBody.scrollTop}px`);
   }
 

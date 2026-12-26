@@ -152,11 +152,17 @@ pub fn update(hwnd: isize, level: i32, rects: &[[f32;5]]) {
         let mut slot = cell.borrow_mut();
         let rects = if level == 0 { &[][..] } else { rects };
         if rects.is_empty() && slot.is_none() { return; }
-        let layer = slot.get_or_insert_with(|| Layer::new(HWND(hwnd as _)));
+        let layer = slot.get_or_insert_with(|| {
+            let result = Layer::new(HWND(hwnd as _));
+            if let Err(err) = &result {
+                crate::log::warn(format!("原生模糊初始化失败：强度={level}，区域数={}，{err}", rects.len()));
+            }
+            result
+        });
         if let Ok(layer) = layer {
             if let Err(err) = layer.sync(level, rects) {
                 let _ = layer.root.Children().and_then(|v| v.RemoveAll());
-                eprintln!("小组件背景模糊不可用: {err}");
+                crate::log::warn(format!("原生模糊同步失败：强度={level}，区域数={}，{err}", rects.len()));
                 *slot = Some(Err(err));
             }
         }
