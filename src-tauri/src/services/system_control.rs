@@ -447,7 +447,7 @@ fn set_system_dark_mode(dark: bool) -> bool {
 
         let topic: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
         // 消息携带字符串指针，须同步广播，并限制无响应窗口的等待时间。
-        SendMessageTimeoutW(
+        let notified = SendMessageTimeoutW(
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
             WPARAM(0),
@@ -456,7 +456,9 @@ fn set_system_dark_mode(dark: bool) -> bool {
             1000,
             None,
         )
-        .0 != 0
+        .0 != 0;
+        super::explorer_theme::after_switch(dark);
+        notified
     }
 }
 

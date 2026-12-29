@@ -4,6 +4,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod daily_feed;
 pub mod device_register;
+mod explorer_theme;
 pub mod file_drop;
 pub mod lyrics_native;
 pub mod metrics;
