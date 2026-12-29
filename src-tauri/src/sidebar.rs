@@ -5139,6 +5139,10 @@ fn prepare_reminder(
     next: &mut Option<i64>,
     changed: &mut bool,
 ) -> bool {
+    // 删除后仅保留历史记录，不再调度或重置重复提醒。
+    if obj.get("deleted").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
     let done = obj.get("done").and_then(Value::as_bool).unwrap_or(false);
     let notified = obj.get("notified").and_then(Value::as_bool).unwrap_or(false);
     let Some(days) = obj.get("repeatDays").and_then(Value::as_array).filter(|v| !v.is_empty()) else {
@@ -5167,6 +5171,7 @@ fn prepare_reminder(
     if done && obj.get("doneDate").and_then(Value::as_str) != Some(&stamp) {
         obj.insert("done".into(), Value::Bool(false));
         obj.remove("doneDate");
+        obj.remove("completedAt");
         *changed = true;
     }
     !obj.get("done").and_then(Value::as_bool).unwrap_or(false)
@@ -5180,8 +5185,22 @@ mod deadline_tests {
     use tokio::time::timeout;
 
     #[test]
+    fn deleted_reminders_never_notify_or_reset() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        for mut item in [
+            json!({"deleted":true, "done":false}),
+            json!({"deleted":true, "done":true, "repeatDays":[1], "doneDate":"2026-12-14"}),
+        ] {
+            let mut next = None;
+            let mut changed = false;
+            assert!(!prepare_reminder(item.as_object_mut().unwrap(), today, &mut next, &mut changed));
+            assert!(next.is_none() && !changed);
+        }
+    }
+
+    #[test]
     fn weekly_reminder_resets_only_on_selected_days() {
-        let mut item = json!({"done":true,"doneDate":"2026-12-21","notified":true,
+        let mut item = json!({"done":true,"doneDate":"2026-12-21","completedAt":123,"notified":true,
             "notifiedDate":"2026-12-21","repeatDays":[1,3]});
         let obj = item.as_object_mut().unwrap();
         let monday = chrono::NaiveDate::from_ymd_opt(2026,12,21).unwrap();
@@ -5191,6 +5210,7 @@ mod deadline_tests {
             assert_eq!(prepare_reminder(obj, monday + chrono::Days::new(n), &mut next, &mut changed), n == 2);
             assert!(next.is_some());
             assert_eq!(changed, n == 2);
+            assert_eq!(obj.contains_key("completedAt"), n != 2);
         }
         let wed = monday + chrono::Days::new(2);
         obj.insert("repeatFrom".into(), json!("2026-12-24"));

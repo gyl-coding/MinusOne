@@ -2346,6 +2346,9 @@ body[data-theme="light"] .mu-hist-row{ background: rgba(0,0,0,.035); }
 .rm-item.done .rm-txt{ text-decoration: line-through; }
 .rm-item.done .box{ background: var(--accent); border-color: var(--accent); }
 .rm-item.done .box svg{ opacity: 1; color: #fff; }
+.rm-item.deleted{ cursor: default; color: var(--text-3); }
+.rm-item.deleted .rm-txt{ text-decoration: line-through; }
+.rm-deleted-label{ flex: none; font-size: 9.5px; }
 .rm-item .time{
   flex: none; font-size: 9.5px; color: var(--accent); font-variant-numeric: tabular-nums;
   background: var(--ctl-chip); padding: 1px 5px; border-radius: 5px;
@@ -2405,13 +2408,12 @@ body[data-theme="light"] .mu-hist-row{ background: rgba(0,0,0,.035); }
 .w-remind[data-size="Slim"] .rm-del,
 .w-remind[data-size="Slim"] .rm-item .time{ display: none !important; }
 .w-remind[data-size="Slim"] .rm-wrap{ justify-content: center; }
-.w-remind[data-size="Slim"] .rm-list{ gap: 4px; overflow: hidden; justify-content: center; }
+.w-remind[data-size="Slim"] .rm-list{ gap: 4px; justify-content: safe center; }
 .w-remind[data-size="Slim"] .rm-item{ font-size: 11px; }
 
 .w-remind[data-size="Small"] .rm-count,
 .w-remind[data-size="Small"] .rm-del,
 .w-remind[data-size="Small"] .rm-item .time{ display: none !important; }
-.w-remind[data-size="Small"] .rm-list{ overflow: hidden; }
 
 .w-remind[data-size="Medium"] .rm-add-bar,
 .w-remind[data-size="Large"] .rm-add-bar{ display: flex; }

@@ -22,6 +22,17 @@ function repeatLabel(days) {
   return "周" + days.map(day => weekdays[day-1]).join("、");
 }
 
+// 旧版新增时将毫秒时间写入 ID，只有重复提醒可能记录了完成日期。
+function orderedItems(items) {
+  return items.map((item, idx) => {
+    const group = item.deleted ? 2 : item.done ? 1 : 0;
+    const stamp = group === 2 ? item.deletedAt
+      : group === 1 ? item.completedAt ?? Date.parse(item.doneDate || "")
+      : item.createdAt ?? Number(/^r_(\d{13})$/.exec(item.id)?.[1]);
+    return { item, idx, group, stamp: Number.isFinite(stamp) ? stamp : 0 };
+  }).sort((a, b) => a.group - b.group || b.stamp - a.stamp || a.idx - b.idx);
+}
+
 export function mount(el, ctx) {
   el.classList.add("w-remind");
 
@@ -34,7 +45,7 @@ export function mount(el, ctx) {
     } catch {}
     saved = {
       items: Array.isArray(legacy) && legacy.length
-        ? legacy.map((x, i) => ({ id: x.id || `r_${i}`, text: x.text || "", due: x.due || (/^\d{1,2}:\d{2}$/.test(x.time || "") ? x.time : ""), done: !!x.done, notified: !!x.notified }))
+        ? legacy.map((x, i) => ({ ...x, id: x.id || `r_${i}`, text: x.text || "", due: x.due || (/^\d{1,2}:\d{2}$/.test(x.time || "") ? x.time : ""), done: !!x.done, notified: !!x.notified }))
         : DEFAULT_ITEMS.map(x => ({ ...x }))
     };
   }
@@ -168,18 +179,10 @@ export function mount(el, ctx) {
   }
 
   function render() {
-    const sz = ctx.instance.size || "Medium";
-    const pendingCount = cfg.items.filter(x => !x.done).length;
-    countEl.textContent = pendingCount > 0 ? `${pendingCount} 项待办` : "全部完成";
-
-    // Sort active items first in Slim/Small so users see actionable reminders
-    let displayItems = cfg.items.map((item, idx) => ({ item, idx }));
-    if (sz === "Slim") {
-      displayItems = displayItems.filter(x => !x.item.done).slice(0, 2);
-      if (!displayItems.length) displayItems = cfg.items.slice(0, 1).map((item, idx) => ({ item, idx }));
-    } else if (sz === "Small") {
-      displayItems = displayItems.slice(0, 3);
-    }
+    const displayItems = orderedItems(cfg.items);
+    const pendingCount = displayItems.filter(x => x.group === 0).length;
+    countEl.textContent = pendingCount ? `${pendingCount} 项待办`
+      : displayItems.some(x => x.group === 1) ? "全部完成" : "暂无待办";
 
     if (!displayItems.length) {
       listEl.innerHTML = `<div class="rm-empty">暂无提醒事项</div>`;
@@ -187,6 +190,11 @@ export function mount(el, ctx) {
     }
 
     listEl.innerHTML = displayItems.map(({ item, idx }) => {
+      if (item.deleted) {
+        return `<div class="rm-item deleted" title="已删除：${esc(item.text)}">
+          <span class="rm-txt">${esc(item.text)}</span><span class="rm-deleted-label">已删除</span>
+        </div>`;
+      }
       const dueTxt = [repeatLabel(item.repeatDays), item.due || item.time].filter(Boolean).join(" ");
       return `
         <div class="rm-item${item.done ? " done" : ""}" data-idx="${idx}" title="${esc(item.text)}${dueTxt ? ` (${esc(dueTxt)})` : ""}">
@@ -202,11 +210,13 @@ export function mount(el, ctx) {
     const text = inTxt.value.trim();
     if (!text) return;
     if (repeatDays.length && !due) return openPicker(timeBtn);
-    const start = new Date();
+    const createdAt = Date.now();
+    const start = new Date(createdAt);
     // 今天已过的重复时刻从下一次开始，避免刚保存就补发。
     if (due < pad(start.getHours()) + ":" + pad(start.getMinutes())) start.setDate(start.getDate()+1);
     cfg.items.unshift({
-      id: "r_" + Date.now(),
+      id: "r_" + createdAt,
+      createdAt,
       text,
       due,
       ...(repeatDays.length ? { repeatDays, repeatFrom: localDate(start) } : {}),
@@ -219,6 +229,7 @@ export function mount(el, ctx) {
     updateTools();
     persist();
     render();
+    listEl.scrollTop = 0;
   }
 
   root.querySelector(".rm-add-btn").addEventListener("click", e => {
@@ -240,7 +251,12 @@ export function mount(el, ctx) {
     const delBtn = e.target.closest("button[data-del]");
     if (delBtn) {
       e.stopPropagation();
-      cfg.items.splice(Number(delBtn.dataset.del), 1);
+      const item = cfg.items[Number(delBtn.dataset.del)];
+      if (!item || item.deleted) return;
+      item.deleted = true;
+      item.deletedAt = Date.now();
+      item.done = false;
+      delete item.doneDate;
       persist();
       render();
       return;
@@ -249,8 +265,10 @@ export function mount(el, ctx) {
     if (!row) return;
     e.stopPropagation();
     const item = cfg.items[Number(row.dataset.idx)];
-    if (!item) return;
+    if (!item || item.deleted) return;
     item.done = !item.done;
+    if (item.done) item.completedAt = Date.now();
+    else delete item.completedAt;
     if (item.repeatDays?.length) {
       if (item.done) item.doneDate = localDate(new Date());
       else delete item.doneDate;
