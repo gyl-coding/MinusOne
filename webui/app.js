@@ -4534,8 +4534,9 @@ function applyWallpaperVars(w, iw, ih, baked) {
   }
   s.setProperty("--wall-w", `${bw}px`);
   s.setProperty("--wall-h", `${bh}px`);
-  s.setProperty("--wall-x", `${-(w.x + offX)}px`);
-  s.setProperty("--wall-y", `${-(w.y + offY)}px`);
+  // 居中偏移是壁纸左上角的屏幕坐标，减去面板原点即为面板内坐标。
+  s.setProperty("--wall-x", `${offX - w.x}px`);
+  s.setProperty("--wall-y", `${offY - w.y}px`);
   s.setProperty("--wall-repeat", repeat);
   document.body.dataset.wallpaper = "1";
 }
