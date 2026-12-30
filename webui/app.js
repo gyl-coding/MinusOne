@@ -3,6 +3,7 @@ import { syncNotifyPosition } from "./notify-position.js";
 import { glassBackground } from "./glass.js";
 import { bindWidgetBackground, trackBlurRegions } from "./widget-blur.js";
 import { createPluginSettings } from "./plugin-settings.js";
+import { createAgendaEditor, indexAgenda } from "./agenda.js";
 import {
   getLanguage,
   setLanguage,
@@ -334,7 +335,7 @@ function isCurrentMedia(media) {
 function saveReminders(config) {
   const pluginId = "plugin.reminders";
   if (!Array.isArray(config?.items)) return;
-  postHost({ type: "savePluginConfig", pluginId, config });
+  postHost({ type: "savePluginConfig", pluginId, config, baseItems: state.pluginConfigs[pluginId]?.items ?? null });
   handleHostMessage({ type: "pluginConfigUpdated", pluginId, config: structuredClone(config) });
 }
 
@@ -762,9 +763,6 @@ function handleHostMessage(msg) {
       break;
 
     case "pluginSettingError":
-      if (msg.pluginId === "plugin.reminders") {
-        eachCtrl(ctrl => ctrl.onReminderSaveError?.());
-      }
       pluginSettings.receive(msg);
       break;
     case "pluginSwitchChanged":
@@ -3582,7 +3580,7 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
 
     if (mounted.get(inst.id) !== ctrl) return;
     const hostCtx = {
-      openSettings: () => openPluginSettings(pluginDesc.id),
+      openSettings: path => openPluginSettings(pluginDesc.id, path),
       setSetting: (key, value) => postHost({ type: "setPluginSetting", pluginId: pluginDesc.id, key, value }),
       clockChanged: () => {
         if (!visibleClocks.has(ctrl)) return;
@@ -3636,10 +3634,8 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
         sendToPeer: fingerprint => postHost({ type: "fileDropSendToPeer", fingerprint })
       },
       getPluginConfig: () => structuredClone(state.pluginConfigs[pluginDesc.id] || null),
-      ...(pluginDesc.id === "plugin.calendar" && {
-        getReminders: () => structuredClone(state.pluginConfigs["plugin.reminders"]?.items || []),
-        saveReminders: items => saveReminders({ ...state.pluginConfigs["plugin.reminders"], items })
-      }),
+      getAgenda: pluginDesc.id === "plugin.calendar"
+        ? () => indexAgenda(structuredClone(state.pluginConfigs["plugin.reminders"]?.items)) : undefined,
       savePluginConfig: data => {
         const pluginId = pluginDesc.id;
         if (pluginId === "plugin.reminders") return saveReminders(data);
@@ -3735,7 +3731,6 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
       ctrl.onFileDropUpdated = handle.onFileDropUpdated;
       ctrl.onConfigUpdated = handle.onConfigUpdated;
       ctrl.onRemindersUpdated = handle.onRemindersUpdated;
-      ctrl.onReminderSaveError = handle.onReminderSaveError;
       ctrl.onLanguageChanged = handle.onLanguageChanged;
       ctrl.tickClock = handle.tickClock;
       ctrl.clockRate = handle.clockRate;
@@ -4341,13 +4336,14 @@ function renderLibrary() {
    ============================================================ */
 // 关闭内嵌弹层和打开独立设置合并为一条消息，避免中间状态触发侧栏下沉。
 let openingStandalone = false;
-function openPluginSettings(id) {
+function openPluginSettings(id, path) {
   if (!state.pluginSettingsGroups?.some(g => g.id === id && g.settings?.length)) return;
-  if (state.settings.settingsOpenMode !== "panel") return openStandaloneSettings("plugins/" + id);
+  const target = typeof path === "string" && path ? id + "/" + path : id;
+  if (state.settings.settingsOpenMode !== "panel") return openStandaloneSettings("plugins/" + target);
   setSettingsOpen(true);
   const index = getAccordionSections().findIndex(el => el.dataset.accSec === "plugins");
   if (index >= 0) applyAccordionActiveIndex(index, false);
-  pluginSettings.reveal(id);
+  pluginSettings.reveal(target);
 }
 
 // 设置入口由清单决定，刷新插件时同步增删。
@@ -5112,7 +5108,7 @@ document.querySelectorAll("#secAbout [data-project]").forEach(button => {
 document.getElementById("btnAuthor").addEventListener("click", () => {
   postHost({ type: "launch", target: "https://gyl-coding.github.io/gyl_coding/" });
 });
-const pluginSettings = createPluginSettings(postHost, state);
+const pluginSettings = createPluginSettings(postHost, state, [createAgendaEditor()]);
 
 const widgetBlurRegions = trackBlurRegions(panel, panelBody, gridWrap, postHost);
 const syncWidgetBackground = bindWidgetBackground(state, postHost, profile => {

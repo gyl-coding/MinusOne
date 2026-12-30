@@ -1,7 +1,7 @@
 import { getPluginLocalizedMeta, t } from "./i18n.js";
 
 // 只渲染清单中的字段，不导入插件脚本。两种设置入口共用相同的消息协议。
-export function createPluginSettings(postHost, panelState = null) {
+export function createPluginSettings(postHost, panelState = null, editors = []) {
   const host = document.getElementById("pluginSettings");
   const status = document.getElementById("pluginSettingsStatus");
   let groups = [];
@@ -373,7 +373,10 @@ export function createPluginSettings(postHost, panelState = null) {
       row.append(line);
       if (field.preset) row.append(button(field.presetLabel, () => { node.value = field.preset; commit(); }));
     }
-    if (type === "action") row.append(button(label, () => send("pluginAction")));
+    if (type === "action") {
+      const editor = editors.find(e => e.pluginId === id && e.key === key);
+      row.append(editor ? editor.mount(value, action) : button(label, () => send("pluginAction")));
+    }
     if (type === "info") row.append(element("span", "", field.format === "date" ? (value ? new Date(value).toLocaleString() : "—") : String(value)));
     if (type === "slots" || type === "layouts") {
       const arr = Array.isArray(field.default);
@@ -458,15 +461,22 @@ export function createPluginSettings(postHost, panelState = null) {
     if (pendingId && list().length) reveal(pendingId);
   }
 
-  function reveal(id) {
-    if (!list().length) { pendingId = id; return; }
+  function reveal(path) {
+    if (!list().length) { pendingId = path; return; }
+    const [id, key, ...args] = path.split("/");
     pendingId = null;
     search.value = "";
     render();
-    requestAnimationFrame(() => jump([...host.querySelectorAll(".plugin-card")].find(el => el.dataset.plugin === id)));
+    const editor = editors.find(e => e.pluginId === id && e.key === key);
+    editor?.reveal(args);
+    requestAnimationFrame(() => {
+      jump([...host.querySelectorAll(".plugin-card")].find(el => el.dataset.plugin === id));
+      editor?.focus();
+    });
   }
 
   function receive(msg) {
+    for (const editor of editors) editor.receive(msg);
     if (msg.type === "pluginSettingError") {
       status.textContent = t("插件设置保存失败");
       render(msg.pluginId);

@@ -1,4 +1,4 @@
-// 日历直接读写提醒事项。单次日程用本地日期时间，重复日程沿用起始日、星期和时分。
+// 日历卡片与两种设置入口共用同一套按日筛选规则。
 const pad = n => String(n).padStart(2, "0");
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const weekday = date => new Date(date + "T12:00").getDay() || 7;
@@ -17,51 +17,36 @@ function occurrence(item, today) {
   return { item, days, start, time: pad(match[2]) + ":" + match[3] };
 }
 
-export function createAgenda(ctx, select) {
-  let records = [];
-  let dialog, date, listing = false;
-  const today = () => ymd(new Date());
-  const available = !!ctx.saveReminders;
-  function refresh() {
-    const day = today();
-    records = (ctx.getReminders?.() || []).map(item => occurrence(item, day))
-      .filter(Boolean).sort((a, b) => a.time.localeCompare(b.time));
-    if (dialog?.open && listing) showDay();
-  }
-  function forDate(day) {
+const today = () => ymd(new Date());
+export function indexAgenda(items) {
+  const now = today();
+  const records = (Array.isArray(items) ? items : []).map(item => occurrence(item, now))
+    .filter(Boolean).sort((a, b) => a.time.localeCompare(b.time));
+  return day => {
     const wd = weekday(day);
     return records.filter(r => r.days ? day >= r.start && r.days.includes(wd) : day === r.start);
-  }
-  function open(day, add = false) {
-    if (!available || ctx.isEditing?.()) return;
-    date = day;
-    if (!dialog) {
-      dialog = document.createElement("dialog");
-      dialog.className = "cal-agenda";
-      dialog.setAttribute("aria-label", "日程");
-      document.body.append(dialog);
-      dialog.addEventListener("click", e => {
-        if (e.target !== dialog) return;
-        const b = dialog.getBoundingClientRect();
-        if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) dialog.close();
-      });
-      dialog.addEventListener("close", () => { listing = false; dialog.replaceChildren(); });
-    }
-    if (add || !forDate(day).length) edit();
-    else showDay();
-    dialog.showModal();
-  }
-  function header(title) {
-    dialog.innerHTML = `<header><strong></strong><button type="button" aria-label="关闭">×</button></header>`;
-    dialog.querySelector("strong").textContent = title;
-    dialog.querySelector("button").onclick = () => dialog.close();
-  }
+  };
+}
+
+// 内嵌在插件设置中。宿主刷新订阅或切换主题时复用节点，保留尚未提交的表单。
+export function createAgendaEditor() {
+  let date = today(), items, action, pending;
+  const root = document.createElement("div");
+  root.className = "cal-agenda";
   function showDay() {
-    listing = true;
-    header(date.replace(/-/g, "/") + " · 日程");
+    root.innerHTML = `<div class="cal-day-head"><strong>日程</strong>
+      <input type="date" aria-label="查看日期" min="1900-01-01" max="9999-12-31">
+      <button type="button" class="primary">＋ 添加日程</button></div>`;
+    const picker = root.querySelector("input");
+    picker.value = date;
+    picker.onchange = () => {
+      if (picker.value && picker.validity.valid) date = picker.value;
+      showDay();
+    };
+    root.querySelector("button").onclick = () => edit();
     const list = document.createElement("div");
     list.className = "cal-day-list";
-    for (const record of forDate(date)) {
+    for (const record of indexAgenda(items)(date)) {
       const { item, days, time } = record;
       const row = document.createElement("button");
       row.className = "cal-day-row";
@@ -79,16 +64,13 @@ export function createAgenda(ctx, select) {
       row.onclick = () => edit(record);
       list.append(row);
     }
-    const add = document.createElement("button");
-    add.className = "primary";
-    add.textContent = "＋ 添加日程";
-    add.onclick = () => edit();
-    dialog.append(list, add);
+    if (!list.childElementCount) list.textContent = "当天暂无日程";
+    root.append(list);
   }
-  function edit(record) {
-    listing = false;
+  function edit(record, focus = true) {
     const old = record?.item;
-    header(old ? "编辑日程" : "添加日程");
+    const label = document.createElement("strong");
+    label.textContent = old ? "编辑日程" : "添加日程";
     const form = document.createElement("form");
     form.innerHTML = `
       <input name="subject" placeholder="日程标题" aria-label="日程标题" maxlength="60" required autofocus>
@@ -112,7 +94,7 @@ export function createAgenda(ctx, select) {
       <small role="alert"></small>
       <footer><button type="button" class="danger" ${old ? "" : "hidden"}>删除</button>
         <button type="button" class="cancel">取消</button><button type="submit" class="primary">保存</button></footer>`;
-    dialog.append(form);
+    root.replaceChildren(label, form);
     const { subject, day, clock, repeat, advance, note } = form.elements;
     const error = form.querySelector('[role="alert"]');
     const custom = form.querySelector(".cal-week");
@@ -135,26 +117,33 @@ export function createAgenda(ctx, select) {
       if (b) b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
     };
     if (days) form.querySelector(".cal-series").textContent = "日期为首次重复日期。修改或删除将应用于整组日程。";
-    form.querySelector(".cancel").onclick = () => forDate(date).length ? showDay() : dialog.close();
+    form.querySelector(".cancel").onclick = showDay;
     // 保存前重新读取，保留编辑期间宿主写入的通知与完成状态。
     function update(change, target) {
-      if (ctx.isEditing?.()) return;
-      const items = ctx.getReminders();
+      if (pending) return;
       const item = old ? items.find(i => old.id ? i.id === old.id :
         !i.id && i.text === old.text && (i.due || i.time) === (old.due || old.time)) : null;
       if (old && (!item || item.deleted)) {
-        error.textContent = "这条日程已删除，请关闭后重试。";
+        error.textContent = "这条日程已删除，请取消后重新选择。";
+        return;
+      }
+      const fields = ["text", "note", "due", "time", "repeatDays", "repeatFrom", "advanceMinutes"];
+      if (old && fields.some(key => JSON.stringify(old[key]) !== JSON.stringify(item[key]))) {
+        error.textContent = "这条日程已变更，请取消后重新选择。";
         return;
       }
       const createdAt = Date.now();
-      const result = item || { id: "r_" + createdAt, createdAt, done: false, notified: false };
-      if (!item) items.unshift(result);
+      const result = item ? structuredClone(item) : { id: "r_" + createdAt, createdAt, done: false, notified: false };
       change(result);
-      ctx.saveReminders(items);
-      select(target);
-      date = target;
-      if (forDate(date).length) showDay();
-      else dialog.close();
+      const request = crypto.randomUUID();
+      form.inert = true;
+      const timer = setTimeout(() => {
+        pending = null;
+        form.inert = false;
+        error.textContent = "未收到保存结果，请取消后核对日程。";
+      }, 10000);
+      pending = { request, target, form, error, timer };
+      action({ before: item, after: result, request });
     }
     remove.onclick = () => {
       if (!remove.dataset.confirm) {
@@ -204,18 +193,39 @@ export function createAgenda(ctx, select) {
         else { delete item.repeatDays; delete item.repeatFrom; }
       }, ymd(first));
     };
-    subject.focus();
+    if (focus) subject.focus({ preventScroll: true });
   }
-  refresh();
   return {
-    refresh, forDate, open,
-    saveError() {
-      if (!dialog?.open) return;
-      const error = document.createElement("small");
-      error.setAttribute("role", "alert");
-      error.textContent = "日程未保存，请检查本地存储后重试。";
-      dialog.append(error);
+    pluginId: "plugin.calendar",
+    key: "agenda",
+    focus() { root.querySelector('[name="subject"]')?.focus({ preventScroll: true }); },
+    mount(value, send) {
+      action = send;
+      items ??= Array.isArray(value) ? value : [];
+      if (!root.childElementCount) showDay();
+      return root;
     },
-    dispose() { dialog?.remove(); }
+    reveal([mode, day]) {
+      if (pending || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+      date = day;
+      if (mode === "add" || !indexAgenda(items)(date).length) edit(null, false);
+      else showDay();
+    },
+    receive(msg) {
+      if (msg.type !== "pluginConfigUpdated" || msg.pluginId !== "plugin.reminders") return;
+      items = Array.isArray(msg.config?.items) ? msg.config.items : [];
+      if (pending && msg.request === pending.request) {
+        const { form, target, error } = pending;
+        clearTimeout(pending.timer);
+        pending = null;
+        form.inert = false;
+        if (!msg.ok) {
+          error.textContent = "日程已变更或未能保存，请取消后重新查看。";
+          return;
+        }
+        date = target;
+        showDay();
+      } else if (root.querySelector(".cal-day-list")) showDay();
+    },
   };
 }

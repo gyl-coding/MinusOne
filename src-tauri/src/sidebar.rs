@@ -4040,6 +4040,21 @@ impl AppCore {
                 let (Some(pid), Some(key)) = (msg["pluginId"].as_str(), msg["key"].as_str()) else { return };
                 if !plugin_settings::save(self, pid, key, msg["value"].clone()) { self.setting_failed(pid); }
             }
+            "editReminder" => {
+                let change = &msg["change"];
+                let _guard = self.reminder_io.lock();
+                let saved = self.storage.update_plugin_config("plugin.reminders", None, |cfg| {
+                    plugin_settings::calendar::apply_change(cfg, change)
+                });
+                let ok = saved.is_some();
+                let config = saved.or_else(|| self.storage.load_scoped_config(true, "plugin.reminders"))
+                    .unwrap_or_else(|| json!({"items":[]}));
+                self.post_to_web(json!({
+                    "type":"pluginConfigUpdated","pluginId":"plugin.reminders","config":config,
+                    "request":change["request"],"ok":ok
+                }));
+                if ok { self.alarm_wake.notify_one(); }
+            }
             "savePluginConfig" => {
                 let (Some(pid), Some(cfg)) = (msg["pluginId"].as_str(), msg.get("config")) else { return };
                 if self.plugins.settings_only(pid) { return; }
@@ -4049,7 +4064,17 @@ impl AppCore {
                     }) { self.setting_failed(pid); }
                 } else if pid == "plugin.reminders" {
                     let _guard = self.reminder_io.lock();
-                    if self.storage.save_scoped_config(true, pid, cfg) {
+                    // 设置窗口可能刚写入日程，旧的卡片快照不能覆盖这次修改。
+                    let saved = self.storage.update_plugin_config(pid, None, |current| {
+                        if msg.get("baseItems").is_some_and(|base| base != &current["items"]) {
+                            return false;
+                        }
+                        if !cfg["items"].is_array() { return false; }
+                        current["items"] = cfg["items"].clone();
+                        true
+                    });
+                    if let Some(cfg) = saved {
+                        self.post_to_settings_window(&json!({"type":"pluginConfigUpdated","pluginId":pid,"config":cfg}));
                         self.alarm_wake.notify_one();
                     } else {
                         let stored = self.storage.load_scoped_config(true, pid).unwrap_or_else(|| json!({"items":[]}));

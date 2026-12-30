@@ -1620,7 +1620,7 @@ body.paused .sys-disk-bar i{ transition: none !important; }
 .w-cal[data-size="Large"] .cal-ev-item{ flex: none; }
 .w-cal[data-size="Large"] .cal-sub-open{ display: none; }
 
-/* 日程编辑器使用顶层对话框，避免被小尺寸卡片的圆角和滚动区域裁切。 */
+/* 日历卡片的日程入口和日期标记。 */
 .w-cal .cal-add{ color: var(--accent); background: var(--accent-soft); padding: 0; font-size: 14px; line-height: 1; }
 .w-cal .cal-add:focus-visible{ outline: 1.5px solid var(--accent); outline-offset: 1px; }
 .w-cal[data-size="Small"] .cal-add, .w-cal[data-size="Medium"] .cal-add{ font-size: 12px; }
@@ -1634,49 +1634,6 @@ body.paused .sys-disk-bar i{ transition: none !important; }
 }
 .w-cal[data-size="Large"] .d.has-agenda::after{ width: 4px; height: 4px; left: 4px; top: 6px; }
 .cal-grid .d.today.has-agenda::after{ background: white; }
-.cal-agenda{
-  margin: auto; width: min(310px, calc(100vw - 22px)); max-width: none; max-height: calc(100dvh - 24px);
-  border: 1px solid var(--panel-bd); border-radius: 20px; padding: 16px; background: var(--panel-bg);
-  box-shadow: 0 12px 40px #0003; color: var(--text); font: 12px/1.4 var(--font);
-  overflow: auto; overscroll-behavior: contain; scrollbar-width: none;
-}
-body[data-theme="dark"] .cal-agenda{ color-scheme: dark; }
-.cal-agenda::backdrop{ background: rgba(16,20,32,.26); }
-.cal-agenda header, .cal-agenda footer, .cal-agenda label, .cal-when, .cal-day-row, .cal-week:not([hidden]){
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-}
-.cal-agenda header{ margin-bottom: 12px; font-size: 15px; }
-.cal-agenda form, .cal-day-list{ display: grid; gap: 9px; grid-template-columns: minmax(0,1fr); }
-.cal-agenda button, .cal-agenda :is(input,textarea,select){
-  min-width: 0; border: 0; color: inherit; background: var(--widget-solid); font: 12px var(--font);
-  padding: 8px 10px; border-radius: 9px; outline-color: var(--accent);
-}
-.cal-agenda button, .cal-agenda select{ cursor: pointer; }
-.cal-agenda button:hover{ filter: brightness(.94); }
-.cal-agenda header button{ padding: 0; width: 24px; height: 24px; border-radius: 50%; background: var(--ctl-chip); font-size: 16px; }
-.cal-agenda [name="subject"]{ font-size: 14px; font-weight: 600; }
-.cal-agenda textarea{ resize: vertical; min-height: 48px; max-height: 120px; }
-.cal-agenda label{ color: var(--text-2); padding-left: 3px; }
-.cal-agenda label :is(input,select){ color: var(--text); }
-.cal-agenda select{ width: 66%; }
-.cal-when label{ flex: 1; min-width: 0; flex-direction: column; align-items: stretch; padding: 0; gap: 3px; }
-.cal-when label:first-child{ flex: 1.35; }
-.cal-when input{ width: 100%; padding-inline: 5px; }
-.cal-week button{ flex: 1; padding: 6px 0; }
-.cal-agenda .primary, .cal-week button[aria-pressed="true"]{ background: var(--accent); color: white; font-weight: 600; }
-.cal-agenda footer{ justify-content: flex-end; margin-top: 4px; }
-.cal-agenda .danger{ margin-right: auto; padding-inline: 4px; background: transparent; }
-.cal-agenda .danger, .cal-agenda [role="alert"]{ color: #ef4545; }
-.cal-agenda small{ font-size: 11px; color: var(--text-2); }
-.cal-agenda small:empty{ display: none; }
-.cal-day-list{ margin-bottom: 12px; }
-.cal-agenda .cal-day-row{ text-align: left; gap: 10px; }
-.cal-day-row time{ color: var(--accent); font-weight: 650; }
-.cal-day-row span{ flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.cal-day-row.done span{ text-decoration: line-through; color: var(--text-3); }
-.cal-day-row small{ display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-.cal-day-row i{ font: 18px var(--font); color: var(--text-3); }
-.cal-agenda > .primary{ width: 100%; }
 
 /* 5. 电量（本机电源 + 蓝牙连接外设四档阶梯容量） */
 .w-batt{ padding: 13px 14px; display: flex; flex-direction: column; }

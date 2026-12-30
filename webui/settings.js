@@ -2,6 +2,7 @@ import { bindLayoutReset } from "./layout-reset.js";
 import { syncNotifyPosition } from "./notify-position.js";
 import { bindWidgetBackground } from "./widget-blur.js";
 import { createPluginSettings } from "./plugin-settings.js";
+import { createAgendaEditor } from "./agenda.js";
 import {
   installDomTranslator,
   populateLanguageSelect,
@@ -255,7 +256,7 @@ function syncSysNotifySub() {
   }
 }
 
-const pluginSettings = createPluginSettings(postHost);
+const pluginSettings = createPluginSettings(postHost, null, [createAgendaEditor()]);
 const syncWidgetBackground = bindWidgetBackground(state, postHost);
 
 function syncAll() {
