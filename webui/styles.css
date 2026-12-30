@@ -5683,7 +5683,8 @@ body[data-theme="light"] .calc-keys button.eq{ background:var(--accent); color:#
 .w-quote .qt-med-text.is-idiom{ font-size:21px; font-weight:760; letter-spacing:3px; }
 .w-quote .qt-med-foot{ font-size:10px; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .w-quote .qt-lg-body{ flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
-.w-quote .qt-lg-card{ flex:1; min-height:0; overflow-y:auto; padding:12px 14px; border-radius:14px; background:var(--ctl-chip); display:flex; flex-direction:column; justify-content:center; gap:6px; }
+.w-quote .qt-lg-card{ flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; padding:12px 14px; border-radius:14px; background:var(--ctl-chip); display:flex; flex-direction:column; justify-content:safe center; gap:6px; }
+.w-quote .qt-lg-card::-webkit-scrollbar{ display:none; }
 .w-quote .qt-lg-title{ font-size:15px; font-weight:720; color:var(--text); text-align:center; }
 .w-quote .qt-lg-author{ font-size:10.5px; color:var(--text-3); text-align:center; }
 .w-quote .qt-lg-lines{ display:flex; flex-direction:column; gap:5px; margin-top:4px; text-align:center; }
