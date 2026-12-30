@@ -1,8 +1,8 @@
 {
   "id": "plugin.weather",
   "name": "天气",
-  "description": "实时天气与逐时、未来五日温度预报，支持内联城市搜索切换",
-  "version": "1.0.0",
+  "description": "实时天气与逐时、未来五日温度预报，支持添加多个城市并在卡片上切换",
+  "version": "1.1.0",
   "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
@@ -14,15 +14,13 @@
   "settings": [
     {
       "type": "searchSelect",
-      "key": "city",
-      "label": "当前城市",
-      "default": "",
+      "key": "cities",
+      "label": "我的城市",
+      "default": [],
+      "multiple": true,
+      "min": 1,
+      "activeKey": "locationId",
       "placeholder": "城市名或经纬度",
-      "source": {
-        "event": "settingsPatched",
-        "object": "settings",
-        "property": "weatherCityName"
-      },
       "results": {
         "event": "weatherCities",
         "list": "cities",

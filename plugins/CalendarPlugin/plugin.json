@@ -2,7 +2,7 @@
   "id": "plugin.calendar",
   "name": "日历",
   "description": "查看和管理个人日程，与提醒事项同步，支持重复及提前提醒、农历、节气和节假日订阅",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
@@ -21,7 +21,8 @@
     {
       "type": "url",
       "key": "icsUrl",
-      "label": "日历订阅地址",
+      "section": "节假日订阅",
+      "label": "订阅地址",
       "default": "",
       "placeholder": "https://…",
       "preset": "https://calendars.icloud.com/holidays/cn_zh.ics",
@@ -30,12 +31,14 @@
     {
       "type": "action",
       "key": "sync",
+      "section": "节假日订阅",
       "label": "立即同步",
       "default": null
     },
     {
       "type": "info",
       "key": "lastSyncMs",
+      "section": "节假日订阅",
       "label": "上次同步",
       "default": 0,
       "format": "date"
@@ -43,6 +46,7 @@
     {
       "type": "action",
       "key": "clear",
+      "section": "节假日订阅",
       "label": "清除订阅",
       "default": null
     }

@@ -195,10 +195,17 @@ export function mount(el, ctx) {
       <div class="wx-refresh-tip" aria-live="polite"></div>
       <div class="wx-head">
         <div class="wx-head-l">
-          <button type="button" class="wx-city-btn" title="切换城市">
+          <div class="wx-city-row">
+          <button type="button" class="wx-city-btn" title="我的城市">
             <span class="wx-city-txt">上海</span>
             <svg class="wx-pin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-4.2 4.5-7.8A4.5 4.5 0 0 0 3.5 6.2C3.5 9.8 8 14 8 14Z"/><circle cx="8" cy="6.2" r="1.5"/></svg>
           </button>
+          <button type="button" class="wx-city-next" title="切换城市" aria-label="切换城市" hidden>
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h14l-3.5-3.5M17 14H3l3.5 3.5"/>
+            </svg>
+          </button>
+          </div>
           <div class="wx-temp-row">
             <span class="wx-temp">--°</span>
             <span class="wx-slim-cond">--</span>
@@ -233,6 +240,7 @@ export function mount(el, ctx) {
   `);
 
   const cityBtn = el.querySelector(".wx-city-btn");
+  const nextBtn = el.querySelector(".wx-city-next");
   const cityTxt = el.querySelector(".wx-city-txt");
   const tempEl = el.querySelector(".wx-temp");
   const slimCondEl = el.querySelector(".wx-slim-cond");
@@ -247,7 +255,7 @@ export function mount(el, ctx) {
   const dailyEl = el.querySelector(".wx-daily");
   const pillsEl = el.querySelector(".wx-pills");
 
-  let lastQuery = "";
+  let config = ctx.getPluginConfig?.() || {};
   let refreshing = false;
   let refreshStartMs = 0;
   let finishTimer = null;
@@ -305,7 +313,12 @@ export function mount(el, ctx) {
   cityBtn.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing()) return;
-      ctx.openSettings?.();
+    ctx.openSettings?.();
+  });
+
+  nextBtn.addEventListener("click", e => {
+    e.stopPropagation();
+    if (!ctx.isEditing()) ctx.weather?.nextCity?.();
   });
 
   iconBox.addEventListener("click", e => {
@@ -316,17 +329,39 @@ export function mount(el, ctx) {
   });
 
   function renderData(wx, meta) {
-    const cityMeta = ctx.weather?.getCityMeta?.() || {};
-    const fallback = getDefaultWeather(cityMeta);
-    const data = wx || ctx.weather?.getData?.() || fallback;
-    const cur = data.current || { temp: 24, icon: "100", text: "晴", pop: 0, humidity: 60, windDir: "微风", windScale: "1-3" };
-    const d0 = (data.daily && data.daily[0]) || { tempMax: cur.temp + 2, tempMin: cur.temp - 5, humidity: cur.humidity, windDirDay: cur.windDir, windScaleDay: cur.windScale, sunrise: "06:45", sunset: "17:40", uvIndex: 2 };
-    const cName = data.cityName || cityMeta.cityName || "上海";
-    const pName = data.adm2 ?? cityMeta.parentCity ?? "";
+    const cityMeta = config.locationId ? config : ctx.weather?.getCityMeta?.() || {};
+    const cities = Array.isArray(config.cities) ? config.cities : [];
+    nextBtn.hidden = cities.length < 2;
+    if (!nextBtn.hidden) {
+      const current = cities.findIndex(c => c.id === cityMeta.locationId);
+      const next = cities[(current + 1) % cities.length];
+      const label = ctx.t?.("切换城市") || "切换城市";
+      nextBtn.title = [label, next.adm2 && next.adm2 !== next.name && next.adm2, next.name].filter(Boolean).join(" · ");
+      nextBtn.setAttribute("aria-label", nextBtn.title);
+    }
+    const cName = cityMeta.cityName || "上海";
+    const pName = cityMeta.parentCity;
+    cityBtn.title = [pName && pName !== cName && pName, cName, ctx.t?.("我的城市") || "我的城市"].filter(Boolean).join(" · ");
+    cityTxt.textContent = (ctx.instance.size === "Large" && pName && pName !== cName) ? `${pName} · ${cName}` : cName;
+    const snapshot = wx || ctx.weather?.getData?.();
+    // 实际卡片等到对应城市的数据再显示温度，示例天气只用于组件库预览。
+    const data = snapshot?.locationId === cityMeta.locationId ? snapshot :
+      ctx.weather?.preview ? getDefaultWeather(cityMeta) : null;
+    if (!data?.current) {
+      tempEl.textContent = "--°";
+      for (const node of [slimCondEl, condREl, hlREl, smallL1, smallL2, hourlyEl, dailyEl, pillsEl]) node.replaceChildren();
+      delete el.dataset.wxMood;
+      icoSvgEl.innerHTML = el.querySelector(".wx-ico-spin").innerHTML;
+      if (meta?.ok === false) stopRefreshing(false, true);
+      else if (!refreshing) startRefreshing();
+      return;
+    }
+    const cur = data.current;
+    const days = (data.daily || []).slice(0, 5);
+    const d0 = days[0] || {};
     const instId = ctx.instance.id;
 
     el.dataset.wxMood = getWeatherMood(cur.icon);
-    cityTxt.textContent = (ctx.instance.size === "Large" && pName && pName !== cName) ? `${pName} · ${cName}` : cName;
     tempEl.textContent = `${cur.temp}°`;
 
     const popNum = Number(cur.pop || 0);
@@ -338,21 +373,20 @@ export function mount(el, ctx) {
     condREl.innerHTML = popNum >= 30
       ? `${safeText} · <em class="wx-pop-em">${popNum}%</em>`
       : safeText;
-    hlREl.textContent = `最高 ${d0.tempMax}° 最低 ${d0.tempMin}°`;
+    hlREl.textContent = days.length ? `最高 ${d0.tempMax}° 最低 ${d0.tempMin}°` : "";
     icoSvgEl.innerHTML = renderWeatherSvg(cur.icon, `main_${instId}`);
 
     const extraInfo = popNum >= 30 ? `<em class="wx-pop-em">降水 ${popNum}%</em>` : `湿度 ${esc(cur.humidity ?? d0.humidity)}%`;
     smallL1.innerHTML = `<b>${safeText}</b> · ${extraInfo}`;
-    smallL2.textContent = `最高 ${d0.tempMax}° · 最低 ${d0.tempMin}°`;
+    smallL2.textContent = days.length ? `最高 ${d0.tempMax}° · 最低 ${d0.tempMin}°` : "";
 
-    const allHours = data.hourly && data.hourly.length ? data.hourly : fallback.hourly;
-    const days = (data.daily && data.daily.length ? data.daily : fallback.daily).slice(0, 5);
-    const isMed = ctx.instance.size === "Medium";
+    const allHours = data.hourly || [];
+    const isMed = ctx.instance.size === "Medium" && days.length > 1;
     hourlyEl.classList.toggle("with-tmr", isMed);
 
     if (isMed) {
       const hours5 = allHours.slice(0, 5);
-      const tmr = days[1] || d0;
+      const tmr = days[1];
       const hoursHtml = hours5.map((h, i) => {
         const hp = Number(h.pop || 0);
         const showPop = hp >= 30;
@@ -407,15 +441,15 @@ export function mount(el, ctx) {
     }).join("");
 
     const nowHm = `${pad2(new Date().getHours())}:${pad2(new Date().getMinutes())}`;
-    const sunset = d0.sunset || "17:45";
-    const nextSunrise = (days[1] && days[1].sunrise) || d0.sunrise || "06:45";
-    const sunLabel = nowHm > sunset ? `日出 <b>${esc(nextSunrise)}</b>` : `日落 <b>${esc(sunset)}</b>`;
+    const sunrise = days[1]?.sunrise;
+    const sunLabel = d0.sunset && nowHm > d0.sunset && sunrise
+      ? `日出 <b>${esc(sunrise)}</b>` : d0.sunset ? `日落 <b>${esc(d0.sunset)}</b>` : "";
     const windDir = esc(cur.windDir || d0.windDirDay || "微风");
     const windScale = esc(cur.windScale || d0.windScaleDay || "1-3");
     pillsEl.innerHTML = `
       <div class="wx-pill">湿度 <b>${esc(d0.humidity ?? cur.humidity)}%</b></div>
       <div class="wx-pill">${windDir} <b>${windScale}级</b></div>
-      <div class="wx-pill">${sunLabel}</div>`;
+      ${sunLabel ? `<div class="wx-pill">${sunLabel}</div>` : ""}`;
 
     if (refreshing || meta?.manual) {
       const wait = refreshing ? Math.max(0, 620 - (Date.now() - refreshStartMs)) : 0;
@@ -432,6 +466,12 @@ export function mount(el, ctx) {
 
   return {
     updateWeather: renderData,
+    onConfigUpdated(next) {
+      const switched = next.locationId !== config.locationId;
+      config = next;
+      if (switched) startRefreshing();
+      renderData(ctx.weather?.getData?.());
+    },
     onResize() {
       renderData(ctx.weather?.getData?.());
     },

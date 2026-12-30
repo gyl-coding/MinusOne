@@ -131,7 +131,12 @@ impl WeatherService {
             }
         }
 
-        *self.last_attempt_ms.lock() = now_ms;
+        // 同一毫秒内的两次切换也需要区分先后顺序。
+        let attempt = {
+            let mut last = self.last_attempt_ms.lock();
+            *last = now_ms.max(*last + 1);
+            *last
+        };
 
         let enc_loc = urlencoding::encode(loc);
         let daily_url = format!("{BASE_URL}/daily?location={enc_loc}&lang=zh");
@@ -262,6 +267,9 @@ impl WeatherService {
             daily,
         };
 
+        // 较早发出的请求完成得更晚时，不能覆盖用户最后切换到的城市。
+        let latest = self.last_attempt_ms.lock();
+        if *latest != attempt { return (None, false); }
         let cache_file = cache_path(&self.storage);
         let _ = atomic_write_json(&cache_file, &snap);
         *self.cached.lock() = Some(snap.clone());

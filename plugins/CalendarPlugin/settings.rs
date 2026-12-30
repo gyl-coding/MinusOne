@@ -58,6 +58,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn agenda_preserves_three_entries_across_dates() {
+        let mut cfg = json!({});
+        for (id, due) in [("a", "2027-01-01T09:00"), ("b", "2027-01-02T09:00"), ("c", "2027-01-01T09:00")] {
+            let change = json!({"after":{"id":id,"text":"日程","due":due,"note":id}});
+            assert!(apply_change(&mut cfg, &change));
+        }
+        let items = cfg["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items.iter().map(|i| i["note"].as_str().unwrap()).collect::<Vec<_>>(), ["c", "b", "a"]);
+    }
+
+    #[test]
     fn agenda_preserves_other_reminders_and_rejects_stale_edits() {
         let before = json!({"id":"a","text":"周会","due":"2026-12-30T10:00"});
         let mut cfg = json!({"items":[{"id":"b","text":"其他待办"}],"keep":1});

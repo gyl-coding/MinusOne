@@ -93,9 +93,14 @@ export function mount(el, ctx) {
         </div>
       </div>
       <div class="tm-summary"><span>今日已专注 <b class="tm-today-val">0</b> 分钟</span><span class="tm-next"></span></div>
-    </div>`);
+    </div>
+    <button type="button" class="tm-quick-reset" data-no-edit-hold>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 4v6h6M3.5 10a9 9 0 1 1 1.6 7.5"/>
+      </svg>
+    </button>`);
 
-  const root = nodes[0];
+  const [root, quickReset] = nodes;
   const fg = root.querySelector(".fg");
   const num = root.querySelector(".tm-num");
   const lab = root.querySelector(".tm-lab");
@@ -222,17 +227,10 @@ export function mount(el, ctx) {
 
   toggleBtn.addEventListener("click", e => { e.stopPropagation(); toggleRun(); });
   root.querySelector(".tm-act.skip").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; advancePhase(false); });
-  root.querySelector(".tm-act.reset").addEventListener("click", e => {
-    e.stopPropagation();
-    if (ctx.isEditing()) return;
-    running = false;
-    endUnixMs = 0;
-    stopTicker();
-    totalSec = phaseDurationSec(phase);
-    remSec = totalSec;
-    syncHostSchedule();
-    paint();
-  });
+  quickReset.title = ctx.t?.("重置") || "重置";
+  quickReset.setAttribute("aria-label", quickReset.title);
+  quickReset.addEventListener("click", resetTimer);
+  root.querySelector(".tm-act.reset").addEventListener("click", resetTimer);
 
   root.querySelector(".tm-presets").addEventListener("click", e => {
     e.stopPropagation();
@@ -254,8 +252,8 @@ export function mount(el, ctx) {
   });
 
   function resetTimer(event) {
+    event.stopPropagation();
     if (ctx.isEditing()) return;
-    event.preventDefault();
     running = false;
     endUnixMs = 0;
     stopTicker();
@@ -265,7 +263,6 @@ export function mount(el, ctx) {
     paint();
   }
 
-  el.addEventListener("contextmenu", resetTimer);
   paint();
 
   return {
@@ -296,7 +293,6 @@ export function mount(el, ctx) {
       stopTicker();
       ctx.scheduleFocusDeadline?.(0, "", "");
       el.removeEventListener("click", onElClick);
-      el.removeEventListener("contextmenu", resetTimer);
       nodes.forEach(n => n.remove());
       el.classList.remove("w-timer");
     }

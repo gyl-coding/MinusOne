@@ -226,14 +226,36 @@ export function mount(el, ctx) {
   let selectedYmd = "";
   let viewingDay = false;
 
+  function supportsWeek() {
+    return ["Medium", "Large"].includes(ctx.instance.size);
+  }
+
   function selectDate(ymd) {
+    const toggle = viewingDay && selectedYmd === ymd;
+    const animate = supportsWeek() && (!viewingDay || toggle) && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const cell = () => gridEl.querySelector(`[data-ymd="${ymd}"]`);
+    const oldRect = animate && cell()?.getBoundingClientRect();
     selectedYmd = ymd;
-    viewingDay = true;
+    viewingDay = !toggle;
     dayList.scrollTop = 0;
     const [y, m] = ymd.split("-").map(Number);
     const now = new Date();
     viewOffsetMonths = (y - now.getFullYear()) * 12 + m - 1 - now.getMonth();
     render();
+    // 以点击前的周行位置为起点，收起或展开时保持星期栏不动。
+    if (oldRect && cell()) {
+      const current = cell();
+      const dy = oldRect.top - current.getBoundingClientRect().top;
+      const timing = { duration: 190, easing: "ease-out" };
+      const dates = [...gridEl.querySelectorAll(".d")];
+      const row = Math.floor(dates.indexOf(current) / 7);
+      for (const [i, d] of dates.entries()) {
+        if (Math.floor(i / 7) === row) {
+          d.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], timing);
+        } else d.animate([{ opacity: 0 }, { opacity: 1 }], timing);
+      }
+      if (viewingDay) dayList.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], timing);
+    }
   }
 
   const nodes = mountNodes(el, `
@@ -250,9 +272,9 @@ export function mount(el, ctx) {
           <div class="cal-year"></div>
           <button type="button" class="cal-nav-btn cal-add" aria-label="添加日程" title="添加日程">＋</button>
         </div>
-        <div class="cal-day-view" role="region" aria-label="当天日程"></div>
         <div class="cal-slim-sub"></div>
         <div class="cal-grid"></div>
+        <div class="cal-day-view" role="region" aria-label="当天日程"></div>
       </div>
       <div class="cal-side">
         <div class="cal-today-lunar"></div>
@@ -269,22 +291,30 @@ export function mount(el, ctx) {
   const eventsEl = root.querySelector(".cal-events");
   const dayList = root.querySelector(".cal-day-view");
 
-  function renderDay(day, records) {
-    const [, month, date] = day.split("-").map(Number);
-    monthEl.textContent = `${month}月${date}日`;
-    dayList.innerHTML = records.length ? records.map(({ item, time, days }) => {
+  function renderDay(day, records, event) {
+    const [year, month, date] = day.split("-").map(Number);
+    const lunar = getLunarInfo(new Date(year, month - 1, date));
+    const names = new Set([...(event?.names || []), lunar.festival, lunar.term].filter(Boolean));
+    const holiday = [...names].join(" · ");
+    const badge = event?.badge === "work" ? "补班" : event?.badge === "rest" ? "休息" : "";
+    const heading = supportsWeek() ? `${year}年${month}月${date}日` : "";
+    if (!heading) monthEl.textContent = `${month}月${date}日`;
+    const entries = records.map(({ item, time, days }) => {
       const done = item.done && (!days || item.doneDate === day);
       return `<div class="cal-entry${done ? " done" : ""}">
         <time>${esc(time)}</time>
-        <div><span>${esc(item.text)}</span>${item.note ? `<small>${esc(item.note)}</small>` : ""}</div>
+        <div><span>${esc(item.text)}</span><small>${esc(item.note || "暂无正文")}</small></div>
       </div>`;
-    }).join("") : '<div class="cal-day-empty">当天暂无日程</div>';
+    }).join("");
+    const meta = [heading, holiday, badge && !holiday.includes(badge) && badge].filter(Boolean);
+    dayList.innerHTML = (meta.length ? `<div class="cal-day-meta">${esc(meta.join(" · "))}</div>` : "") +
+      (entries || '<div class="cal-day-empty">当天暂无日程</div>');
   }
 
   function buildEventMap() {
     const map = new Map();
     for (const [k, v] of Object.entries(BUILTIN_CN_HOLIDAYS)) {
-      map.set(k, { name: v.name, badge: v.badge });
+      map.set(k, { ...v, names: [v.name] });
     }
     if (Array.isArray(cfg.icsEvents)) {
       for (const ev of cfg.icsEvents) {
@@ -292,6 +322,7 @@ export function mount(el, ctx) {
         const existing = map.get(ev.date);
         map.set(ev.date, {
           name: ev.summary || existing?.name || "",
+          names: [...(existing?.names || []), ev.summary],
           badge: ev.badge || existing?.badge || "event"
         });
       }
@@ -324,7 +355,8 @@ export function mount(el, ctx) {
 
   function render() {
     const now = new Date();
-    const viewDate = new Date(now.getFullYear(), now.getMonth() + viewOffsetMonths, 1);
+    const viewDate = selectedYmd ? new Date(selectedYmd + "T12:00")
+      : new Date(now.getFullYear(), now.getMonth() + viewOffsetMonths, 1);
     const y = viewDate.getFullYear();
     const m = viewDate.getMonth();
     const isCurrentMonth = y === now.getFullYear() && m === now.getMonth();
@@ -335,12 +367,12 @@ export function mount(el, ctx) {
     const forDate = ctx.getAgenda?.() || (() => []);
     addBtn.dataset.day = size === "Slim" ? todayKey : selectedYmd || (isCurrentMonth ? todayKey : formatYmd(y, m, 1));
     root.classList.toggle("viewing-day", viewingDay);
-    if (viewingDay) {
-      renderDay(addBtn.dataset.day, forDate(addBtn.dataset.day));
-      return;
-    }
-
     const evMap = buildEventMap();
+    if (viewingDay) {
+      const day = addBtn.dataset.day;
+      renderDay(day, forDate(day), evMap.get(day));
+      if (!supportsWeek()) return;
+    }
     const lunarNow = getLunarInfo(now);
     const upcoming = findUpcomingHolidays(evMap, now);
     const daily = forDate(todayKey);
@@ -363,12 +395,15 @@ export function mount(el, ctx) {
     const rest = (7 - ((startIdx + days) % 7)) % 7;
     const totalCells = startIdx + days + rest;
 
-    const todayWdIdx = (now.getDay() + 6) % 7;
+    const selectedIndex = startIdx + Number(addBtn.dataset.day.slice(-2)) - 1;
+    const firstCell = viewingDay ? Math.floor(selectedIndex / 7) * 7 : 0;
+    const endCell = viewingDay ? firstCell + 7 : totalCells;
+    const todayWdIdx = viewingDay ? selectedIndex % 7 : (now.getDay() + 6) % 7;
     let cells = ["一", "二", "三", "四", "五", "六", "日"]
       .map((w, idx) => `<div class="wd${idx === todayWdIdx ? " today-wd" : ""}">${w}</div>`)
       .join("");
 
-    for (let cellIdx = 0; cellIdx < totalCells; cellIdx++) {
+    for (let cellIdx = firstCell; cellIdx < endCell; cellIdx++) {
       const dayOffset = cellIdx - startIdx + 1;
       const cellDate = new Date(y, m, dayOffset);
       const cy = cellDate.getFullYear();
@@ -408,6 +443,7 @@ export function mount(el, ctx) {
       </div>`;
     }
     gridEl.innerHTML = cells;
+    if (viewingDay) return;
 
     let focusDate = now;
     let isFocusToday = true;
@@ -457,9 +493,17 @@ export function mount(el, ctx) {
     e.stopPropagation();
     selectDate(addBtn.dataset.day);
   });
-  root.querySelector(".cal-nav-btn.prev").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; selectedYmd = ""; viewOffsetMonths--; render(); });
-  root.querySelector(".cal-nav-btn.today").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths = 0; selectedYmd = ""; render(); });
-  root.querySelector(".cal-nav-btn.next").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; selectedYmd = ""; viewOffsetMonths++; render(); });
+  function navigate(e, offset) {
+    e.stopPropagation();
+    if (ctx.isEditing()) return;
+    viewingDay = false;
+    selectedYmd = "";
+    viewOffsetMonths = offset;
+    render();
+  }
+  root.querySelector(".cal-nav-btn.prev").onclick = e => navigate(e, viewOffsetMonths - 1);
+  root.querySelector(".cal-nav-btn.today").onclick = e => navigate(e, 0);
+  root.querySelector(".cal-nav-btn.next").onclick = e => navigate(e, viewOffsetMonths + 1);
   gridEl.addEventListener("click", e => {
     const cell = e.target.closest(".d[data-ymd]");
     if (!cell || ctx.isEditing()) return;

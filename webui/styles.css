@@ -441,13 +441,12 @@ body[data-theme="light"] .panel:not(.is-scrolling) .widget:hover{
 }
 
 /* ============================================================
-   编辑态尺寸胶囊 [细][小][中][大] | [×]
+   编辑态尺寸胶囊和设置齿轮随当前卡片一起显示
    ============================================================ */
 .w-tools{
   position: absolute;
   top: 7px; right: 7px;
   z-index: 8;
-  display: none;
   align-items: center;
   gap: 2px;
   padding: 3px;
@@ -456,16 +455,21 @@ body[data-theme="light"] .panel:not(.is-scrolling) .widget:hover{
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: .5px solid rgba(255,255,255,.18);
+}
+.widget > :is(.w-tools, .w-mini-gear, .tm-quick-reset){
+  display: none;
+  pointer-events: none;
   opacity: 0;
   transform: translateY(-4px);
   transition: opacity .16s ease, transform .18s var(--ease);
 }
 .panel.editing .w-tools{ display: flex; }
-.panel.editing .widget:hover .w-tools{
+.panel.editing .widget:not(.dragging-card):hover > :is(.w-tools, .w-mini-gear),
+.panel:not(.editing) .widget.quick-settings:hover > :is(.w-mini-gear, .tm-quick-reset){
+  pointer-events: auto;
   opacity: 1;
   transform: translateY(0);
 }
-.panel.editing .widget.dragging-card .w-tools{ opacity: 0 !important; }
 
 .sz{
   width: 21px; height: 19px;
@@ -732,7 +736,16 @@ body[data-theme="light"] .w-weather{
   display: flex;
   flex-direction: column;
 }
+.wx-city-row{ display:flex; align-items:center; min-width:0; gap:3px; }
+.wx-city-next:not([hidden]){
+  display:grid; place-items:center; flex:none; width:19px; height:19px; padding:0; border:0;
+  border-radius:6px; background:var(--ctl-chip); color:var(--text-2); cursor:pointer;
+}
+.wx-city-next svg{ width:13px; height:13px; }
+.wx-city-next:hover{ background:var(--hover-bg); color:var(--text); }
+.wx-city-row:has(.wx-city-next:not([hidden])) .wx-pin{ display:none; }
 .wx-city-btn{
+  min-width:0;
   appearance: none;
   border: 0;
   background: transparent;
@@ -753,7 +766,7 @@ body[data-theme="light"] .w-weather{
   transition: color .15s ease, opacity .15s ease;
 }
 .wx-city-btn:hover{ color: var(--accent); }
-.panel.editing .wx-city-btn{ pointer-events: none; }
+.panel.editing :is(.wx-city-btn,.wx-city-next){ pointer-events: none; }
 .wx-city-txt{
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1282,16 +1295,18 @@ body[data-theme="light"] .wxh-pop{ color: #007aff; }
   pointer-events: none;
 }
 
-/* 编辑时在卡片内固定设置入口，尺寸工具栏从齿轮左侧展开。 */
-.widget > .w-mini-gear{ display:none; }
-.panel.editing .widget:not(.dragging-card) > .w-mini-gear{
-  position:absolute; top:7px; right:7px; z-index:15; display:grid; place-items:center;
+/* 有设置入口时，尺寸工具栏从齿轮左侧展开。 */
+.panel.editing .widget > .w-mini-gear,
+.panel:not(.editing) .widget.quick-settings > :is(.w-mini-gear, .tm-quick-reset){ display:grid; }
+.widget > :is(.w-mini-gear, .tm-quick-reset){
+  position:absolute; top:7px; right:7px; z-index:15; place-items:center;
   width:26px; height:26px; padding:0; border:1px solid #ffffff30; border-radius:9px;
   color:var(--text); background:var(--tool-bg); backdrop-filter:blur(16px);
-  box-shadow:0 1px 4px #0002; cursor:pointer; transition:color .14s;
+  box-shadow:0 1px 4px #0002; cursor:pointer;
 }
-.widget > .w-mini-gear svg{ width:15px; height:15px; }
-.panel.editing .widget > .w-mini-gear:is(:hover,:focus-visible) svg{ color:var(--accent); }
+.widget > .tm-quick-reset{ right:37px; }
+.widget > :is(.w-mini-gear, .tm-quick-reset) svg{ width:15px; height:15px; }
+.widget > :is(.w-mini-gear, .tm-quick-reset):is(:hover,:focus-visible) svg{ color:var(--accent); }
 .panel.editing .widget:has(> .w-mini-gear) > .w-tools{
   right:37px; max-width:calc(100% - 44px); box-sizing:border-box;
 }
@@ -1499,12 +1514,10 @@ body.paused .sys-disk-bar i{ transition: none !important; }
 }
 .cal-grid .d:hover:not(.today){ background: var(--ctl-chip); }
 .cal-grid .d.selected:not(.today){
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 650;
-  box-shadow: inset 0 0 0 1px var(--accent);
+  background:rgba(255,69,58,.12); font-weight:650;
+  box-shadow:inset 0 0 0 1px rgba(255,69,58,.36);
 }
-.cal-grid .d.selected:not(.today) .dn{ color: var(--accent); font-weight: 700; }
+.cal-grid .d.selected:not(.today) .dn{ color:var(--text); font-weight:700; }
 .cal-grid .dn{ line-height: 1; font-variant-numeric: tabular-nums; }
 .cal-grid .ds{ display: none; font-size: 7.8px; color: var(--text-3); line-height: 1.05; max-width: 100%; overflow: hidden; white-space: nowrap; }
 .cal-grid .ds.hl{ color: #ff453a; font-weight: 600; }
@@ -1522,16 +1535,14 @@ body.paused .sys-disk-bar i{ transition: none !important; }
   pointer-events: none;
 }
 .cal-grid .cal-tag.rest{ background: rgba(50,215,75,.22); color: #32d74b; }
-.cal-grid .cal-tag.work{ background: rgba(255,159,10,.24); color: #ff9f0a; }
-.cal-grid .d.is-rest:not(.mute) .dn{ color: #32d74b; font-weight: 650; }
-.cal-grid .d.is-work:not(.mute) .dn{ color: #ff9f0a; font-weight: 650; }
+.cal-grid .cal-tag.work{ background: rgba(255,69,58,.14); color: #ff453a; }
 .cal-grid .d.mute .dn,
 .cal-grid .d.mute .ds{ opacity: .30; }
 .cal-grid .d.mute .cal-tag{ opacity: .82; }
 .cal-grid .d.today{ background: #ff453a; color: #fff !important; font-weight: 650; }
 .cal-grid .d.today .dn,
 .cal-grid .d.today .ds{ color: #fff !important; }
-.cal-grid .d.today .cal-tag{ background: #fff; color: #ff453a; }
+.cal-grid .d.today .cal-tag{ background: #fff; }
 
 .cal-side{ display: none; width: 122px; min-height: 0; flex: none; flex-direction: column; gap: 6px; padding-left: 10px; border-left: .5px solid var(--divider); }
 .cal-tl-main{ font-size: 12px; font-weight: 650; color: var(--text); }
@@ -1621,27 +1632,32 @@ body.paused .sys-disk-bar i{ transition: none !important; }
 .w-cal[data-size="Large"] .cal-sub-open{ display: none; }
 
 /* 日历卡片的日程入口和日期标记。 */
-.w-cal .cal-add{ color: var(--accent); background: var(--accent-soft); padding: 0; font-size: 14px; line-height: 1; }
-.w-cal .cal-add:focus-visible{ outline: 1.5px solid var(--accent); outline-offset: 1px; }
+.w-cal .cal-add{ padding:0; font-size:14px; line-height:1; }
+.w-cal .cal-add:focus-visible{ outline:1.5px solid currentColor; outline-offset:1px; }
 .w-cal[data-size="Small"] .cal-add, .w-cal[data-size="Medium"] .cal-add{ font-size: 12px; }
 .w-cal[data-size="Slim"] .cal-left{ cursor: pointer; }
 .w-cal[data-size="Slim"] .cal-head{ align-items: center; gap: 2px; }
 .w-cal[data-size="Slim"] .cal-month{ font-size: 13px; white-space: nowrap; }
 .w-cal[data-size="Slim"] .cal-add{ min-width: 17px; height: 17px; }
 .cal-grid .d.has-agenda::after{
-  content: ""; position: absolute; width: 3px; height: 3px; top: 1px; left: 1px;
-  background: var(--accent); border-radius: 50%;
+  content:""; position:absolute; width:7px; height:1.5px; bottom:0;
+  background:rgba(231,134,89,.82); border-radius:3px;
 }
-.w-cal[data-size="Large"] .d.has-agenda::after{ width: 4px; height: 4px; left: 4px; top: 6px; }
-.cal-grid .d.today.has-agenda::after{ background: white; }
+.w-cal[data-size="Large"] .d.has-agenda::after{ width:10px; }
+.cal-grid .d.today.has-agenda::after{ background:white; bottom:1px; }
 
-/* 点击日期只在卡片内阅读，保留标题栏右侧的添加入口。 */
+/* 中、大卡片收起到选中周，小卡片使用返回按钮。 */
 .cal-back, .cal-day-view{ display:none; }
-.w-cal[data-size] .viewing-day :is(.cal-nav,.cal-year,.cal-grid,.cal-slim-sub,.cal-side){ display:none; }
+.w-cal[data-size] .viewing-day :is(.cal-slim-sub,.cal-side),
+.w-cal:is([data-size="Small"],[data-size="Slim"]) .viewing-day :is(.cal-nav,.cal-year,.cal-grid){ display:none; }
 .w-cal .viewing-day .cal-left{ min-height:0; cursor:default; }
-.w-cal .viewing-day .cal-back{ display:block; padding:0; min-width:18px; font-size:16px; line-height:1; }
+.w-cal:is([data-size="Small"],[data-size="Slim"]) .viewing-day .cal-back{
+  display:block; padding:0; min-width:18px; font-size:16px; line-height:1;
+}
 .viewing-day .cal-month{ margin-right:auto; }
 .viewing-day .cal-head{ flex:none; }
+.viewing-day .cal-grid{ flex:none; row-gap:2px; padding-bottom:5px; border-bottom:1px solid var(--divider); }
+.w-cal[data-size="Medium"] .viewing-day .cal-grid .d{ height:18px; font-size:11px; }
 .viewing-day .cal-day-view{
   display:block; flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain;
   scrollbar-width:none; font-size:11px; line-height:1.4; color:var(--text);
@@ -1649,12 +1665,13 @@ body.paused .sys-disk-bar i{ transition: none !important; }
 .cal-day-view::-webkit-scrollbar{ display:none; }
 .cal-entry{ display:grid; grid-template-columns:auto minmax(0,1fr); gap:7px; padding:5px 0; }
 .cal-entry + .cal-entry{ border-top:1px solid var(--divider); }
-.cal-entry time{ color:var(--accent); font-weight:600; font-variant-numeric:tabular-nums; }
+.cal-day-meta{ padding:5px 0 1px; font-size:.92em; font-weight:550; color:var(--text-2); overflow-wrap:anywhere; }
+.cal-entry time{ color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
 .cal-entry span, .cal-entry small{ display:block; overflow-wrap:anywhere; }
 .cal-entry span{ font-weight:600; }
 .cal-entry small{ margin-top:2px; color:var(--text-2); white-space:pre-wrap; font-size:.92em; }
 .cal-entry.done span{ text-decoration:line-through; color:var(--text-3); }
-.cal-day-empty{ display:grid; place-items:center; height:100%; color:var(--text-2); }
+.cal-day-empty{ text-align:center; padding:7px 0; color:var(--text-2); }
 .w-cal[data-size="Large"] .cal-day-view{ font-size:13px; }
 .w-cal[data-size="Large"] .cal-entry{ padding:9px 0; gap:10px; }
 .w-cal[data-size="Slim"] .viewing-day .cal-left{ gap:1px; }
@@ -1849,6 +1866,8 @@ body.paused .sys-disk-bar i{ transition: none !important; }
 .w-timer[data-size="Slim"] .tm-ring{ width: 40px; height: 40px; flex: none; }
 .w-timer[data-size="Slim"] .tm-inner{ text-align: right; }
 .w-timer[data-size="Slim"] .tm-num{ font-size: 16px; }
+.w-timer[data-size="Slim"].quick-settings .tm-ring{ display:none; }
+.w-timer[data-size="Slim"].quick-settings .tm-inner{ text-align:left; }
 
 .w-timer[data-size="Small"]{ cursor: pointer; }
 .w-timer[data-size="Medium"] .tm-side{ display: flex; }

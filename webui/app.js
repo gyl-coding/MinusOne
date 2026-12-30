@@ -289,6 +289,7 @@ function runSlideIn() {
 }
 
 function runSlideOut() {
+  hideQuickSettings();
   resetPanelScrollIntent();
   const seq = ++slideAnimSeq;
   clearSlideTimers();
@@ -656,7 +657,10 @@ function handleHostMessage(msg) {
       syncAppearanceAndControls();
       break;
 
-    case "weatherUpdated":
+    case "weatherUpdated": {
+      const active = state.pluginConfigs["plugin.weather"]?.locationId || state.settings.weatherLocationId;
+      const location = msg.locationId || msg.weather?.locationId;
+      if (location && location !== active) break;
       if (msg.weather) {
         state.weather = msg.weather;
       }
@@ -665,6 +669,7 @@ function handleHostMessage(msg) {
         manual: !!msg.manual
       }));
       break;
+    }
 
     case "weatherCities":
       pluginSettings.receive(msg);
@@ -3610,6 +3615,7 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
           parentCity: state.settings.weatherParentCity
         }),
         refresh: () => postHost({ type: "refreshWeather" }),
+        nextCity: () => postHost({ type: "nextWeatherCity" }),
         searchCity: query => postHost({ type: "searchWeatherCity", query }),
         selectCity: ({ id, name, adm2 }) => {
           state.settings.weatherLocationId = id;
@@ -3757,6 +3763,7 @@ function hasIndependentLayout() {
   return !!state.license?.isPro && !!state.settings.independentSidebar;
 }
 function syncActiveLayout(reset = false) {
+  hideQuickSettings();
   syncWidgetBackground();
   const next = hasIndependentLayout() && document.body.dataset.desktopResting === "0";
   if (reset) {
@@ -3952,6 +3959,7 @@ async function mountPreviewPluginCard(stageEl, inst, pluginDesc, scale, gen) {
       getPhotoFiles: () => state.photoFiles,
       getSwitches: () => state.switches,
       weather: {
+        preview: true,
         getData: () => state.weather,
         getCityMeta: () => ({
           locationId: state.settings.weatherLocationId,
@@ -4346,11 +4354,31 @@ function openPluginSettings(id, path) {
   pluginSettings.reveal(target);
 }
 
+// 普通模式下右键只在当前卡片临时显示设置，不触发布局编辑。
+function hideQuickSettings() {
+  gridWrap.querySelector(".widget.quick-settings")?.classList.remove("quick-settings");
+}
+function leaveQuickSettings(e) {
+  e.currentTarget.classList.remove("quick-settings");
+}
+gridWrap.addEventListener("contextmenu", e => {
+  if (state.editing || state.settingsOpen || state.licenseOpen) return;
+  const card = e.target.closest(".widget");
+  if (!card?.matches(":hover") || !card.querySelector(":scope > .w-mini-gear")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  hideQuickSettings();
+  card.classList.add("quick-settings");
+  card.addEventListener("pointerleave", leaveQuickSettings, { once: true });
+}, true);
+window.addEventListener("blur", hideQuickSettings);
+
 // 设置入口由清单决定，刷新插件时同步增删。
 function syncSettingsGear(ctrl) {
   const { el, typeId } = ctrl;
   const existing = el.querySelector(":scope > .w-mini-gear");
   if (!state.pluginSettingsGroups?.some(g => g.id === typeId && g.settings?.length)) {
+    el.classList.remove("quick-settings");
     existing?.remove();
     return;
   }
@@ -4365,7 +4393,9 @@ function syncSettingsGear(ctrl) {
   gear.onpointerdown = e => e.stopPropagation();
   gear.onclick = e => {
     e.stopPropagation();
-    if (state.editing) openPluginSettings(typeId);
+    if (!state.editing && !el.classList.contains("quick-settings")) return;
+    hideQuickSettings();
+    openPluginSettings(typeId);
   };
   el.append(gear);
 }
@@ -4388,6 +4418,7 @@ function pushUiState() {
 }
 
 function setEditing(on) {
+  hideQuickSettings();
   if (state.editing === on) return;
   cancelSnapAnimation();
   needsUserScrollSnap = false;
@@ -5853,6 +5884,7 @@ document.addEventListener("keydown", e => {
     if (state.licenseOpen) setLicenseOpen(false);
     else if (state.settingsOpen) setSettingsOpen(false);
     else if (state.editing) setEditing(false);
+    else if (gridWrap.querySelector(".widget.quick-settings")) hideQuickSettings();
     else postHost({ type: "close" });
   }
 });

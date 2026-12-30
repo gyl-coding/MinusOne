@@ -3161,19 +3161,13 @@ impl AppCore {
             )
         };
         let (snap_opt, ok) = self.weather.refresh(&loc, &city, &parent, force).await;
-        if let Some(snap) = snap_opt {
+        // 快速切换时，丢弃上一城市的迟到响应和其他城市的缓存。
+        if self.state.lock().settings.weather_location_id != loc { return; }
+        let snap = snap_opt.filter(|s| s.location_id == loc);
+        if snap.is_some() || force {
             self.post_to_web(json!({
-                "type": "weatherUpdated",
-                "weather": snap,
-                "ok": ok,
-                "manual": force
-            }));
-        } else if force {
-            self.post_to_web(json!({
-                "type": "weatherUpdated",
-                "weather": Value::Null,
-                "ok": false,
-                "manual": true
+                "type": "weatherUpdated", "locationId": loc,
+                "ok": ok && snap.is_some(), "manual": force, "weather": snap
             }));
         }
     }
@@ -4604,41 +4598,18 @@ impl AppCore {
                     "cities": cities
                 }));
             }
-            "selectWeatherCity" => {
-                let id = msg
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if !id.is_empty() {
-                    let name = msg
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("上海")
-                        .to_string();
-                    let adm2 = msg
-                        .get("adm2")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&name)
-                        .to_string();
-                    let mut next = self.state.lock().settings.clone();
-                    next.weather_location_id = id;
-                    next.weather_city_name = name;
-                    next.weather_parent_city = adm2;
-                    if !self.update_plugin("plugin.weather", |cfg| {
-                        plugin_settings::weather::save_city(cfg, &next);
-                        true
-                    }) {
-                        self.setting_failed("plugin.weather");
-                        return;
-                    }
-                    {
-                        let mut st = self.state.lock();
-                        st.settings.weather_location_id = next.weather_location_id;
-                        st.settings.weather_city_name = next.weather_city_name;
-                        st.settings.weather_parent_city = next.weather_parent_city;
-                    }
+            "selectWeatherCity" | "activateWeatherCity" | "removeWeatherCity" | "nextWeatherCity" => {
+                let mut switched = false;
+                if !self.update_plugin("plugin.weather", |cfg| {
+                    let previous = cfg["locationId"].clone();
+                    if !plugin_settings::weather::change(cfg, &msg) { return false; }
+                    switched = previous != cfg["locationId"];
+                    true
+                }) {
+                    self.setting_failed("plugin.weather");
+                    return;
+                }
+                if switched {
                     self.broadcast_settings_patched();
                     self.refresh_weather_in_background(true).await;
                 }

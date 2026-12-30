@@ -109,8 +109,8 @@ const PLUGIN_DESCS = {
     "Цифровые и аналоговые часы, мировое время и секундомер.",
   ],
   "plugin.weather": [
-    "即時天氣與逐時、未來五日溫度預報，支援內聯城市搜尋切換",
-    "Live weather with hourly and 5-day forecasts plus inline city search.",
+    "即時天氣與逐時、未來五日溫度預報，支援新增多個城市並在卡片上切換",
+    "Live weather with hourly and five-day forecasts. Save multiple cities and switch between them on the widget.",
     "現在の天気、時間別・5日間予報、都市検索に対応。",
     "실시간 날씨, 시간별·5일 예보 및 도시 검색을 지원합니다.",
     "Aktuelles Wetter mit stündlicher & 5-Tage-Vorhersage und Stadtsuche.",
@@ -149,7 +149,7 @@ const PLUGIN_DESCS = {
     "Кольцевой индикатор заряда ПК и Bluetooth-устройств.",
   ],
   "plugin.focus": [
-    "互動式番茄專注計時器（左鍵開始/暫停，右鍵重置），支援多輪循環與到期通知",
+    "番茄專注計時器，左鍵開始或暫停，右鍵顯示設定和重設按鈕，支援多輪循環與到期通知",
     "Interactive Pomodoro focus timer with cycles and completion notifications.",
     "ポモドーロ集中タイマー。サイクル管理と終了通知に対応。",
     "반복 라운드와 완료 알림을 지원하는 포모도로 집중 타이머입니다.",
@@ -1773,6 +1773,7 @@ const PHRASES = {
   "再点确认": ["再點確認", "Click to confirm", "もう一度クリック", "다시 클릭 확인", "Erneut klicken", "Re-cliquer", "Pulsa otra vez", "Нажмите ещё"],
   "3秒后取消": ["3秒後取消", "Cancels in 3s", "3秒後に取消", "3초 후 취소", "Abbruch in 3s", "Annule en 3 s", "Cancela en 3 s", "Отмена 3 с"],
   "现在": ["現在", "Now", "現在", "지금", "Jetzt", "Maint.", "Ahora", "Сейчас"],
+  "我的城市": ["我的城市", "My cities", "登録した都市", "내 도시", "Meine Städte", "Mes villes", "Mis ciudades", "Мои города"],
   "切换城市": ["切換城市", "Change City", "都市を変更", "도시 변경", "Stadt ändern", "Changer de ville", "Cambiar ciudad", "Сменить город"],
   "输入城市名或经纬度...": ["輸入城市名或經緯度...", "City name or lat,lon...", "都市名または緯度経度...", "도시명 또는 좌표...", "Stadt oder Koordinaten...", "Ville ou coordonnées...", "Ciudad o coordenadas...", "Город или координаты..."],
   "天气已更新": ["天氣已更新", "Weather updated", "天気を更新しました", "날씨 업데이트됨", "Wetter aktualisiert", "Météo mise à jour", "Clima actualizado", "Погода обновлена"],

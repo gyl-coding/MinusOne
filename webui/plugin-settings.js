@@ -43,6 +43,7 @@ export function createPluginSettings(postHost, panelState = null, editors = []) 
   }
 
   const search = element("input", "ps-search");
+  const expanded = new Set();
   search.type = "search";
   search.placeholder = t("搜索插件设置");
   search.setAttribute("aria-label", search.placeholder);
@@ -395,19 +396,41 @@ export function createPluginSettings(postHost, panelState = null, editors = []) 
     if (type === "folderPicker") row.append(element("span", "ps-path", value), button("选择目录", () => action()));
     if (type === "filePicker") fileGrid(row, field, Array.isArray(value) ? value : [], action);
     if (type === "searchSelect") {
+      if (field.multiple) {
+        const items = Array.isArray(value) ? value : [];
+        const tags = element("div", "ps-list ps-search-tags");
+        for (const item of items) {
+          const line = element("div", "ps-line");
+          const duplicate = items.some(other => other.id !== item.id && other.name === item.name);
+          const name = duplicate ? [...new Set([item.adm1, item.adm2, item.name].filter(Boolean))].join(" · ") : item.name;
+          const select = button(name, () => action({ op: "activate", item }));
+          select.classList.add("ps-tag-select");
+          select.title = [...new Set(field.results.labels.map(k => item[k]).filter(Boolean))].join(" · ");
+          select.setAttribute("aria-pressed", String(item.id === field.active));
+          line.append(select);
+          if (items.length > (field.min || 0)) {
+            const remove = button("×", () => action({ op: "remove", item }));
+            remove.classList.add("ps-remove");
+            remove.setAttribute("aria-label", t("移除") + " " + name);
+            line.append(remove);
+          }
+          tags.append(line);
+        }
+        row.append(tags);
+      } else row.append(element("span", "", value));
       const node = input(field.placeholder, "");
       const results = element("div", "ps-list");
       const query = () => {
         const q = node.value.trim();
         if (!q) return;
         results.textContent = t("搜索中...");
-        lookup = { q, results, action, spec: field.results };
+        lookup = { q, results, action, spec: field.results, node, multiple: field.multiple };
         action({ op: "query", query: q });
       };
       node.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) query(); };
       const line = element("div", "ps-line");
       line.append(node, button("搜索", query));
-      row.append(element("span", "", value), line, results);
+      row.append(line, results);
     }
     if (field.hint) row.append(element("small", "ps-path", t(field.hint)));
     return row;
@@ -420,7 +443,8 @@ export function createPluginSettings(postHost, panelState = null, editors = []) 
       if (!plugin.settings?.length || (only && plugin.id !== only)) continue;
       const { name } = getPluginLocalizedMeta(plugin.id, plugin.name);
       const category = t(plugin.category || "其他");
-      if (query && ![category, name, ...plugin.settings.map(f => t(f.label))].join(" ").toLowerCase().includes(query)) continue;
+      const labels = plugin.settings.flatMap(f => [t(f.label), t(f.section || "")]);
+      if (query && ![category, name, ...labels].join(" ").toLowerCase().includes(query)) continue;
       if (!only && !categories.has(category)) {
         const section = element("section", "ps-category");
         section.append(element("h3", "ps-category-title", category));
@@ -430,13 +454,34 @@ export function createPluginSettings(postHost, panelState = null, editors = []) 
       const group = element("section", "plugin-card");
       group.dataset.plugin = plugin.id;
       group.append(element("h4", "plugin-name", name));
+      const sections = new Map();
       const current = f => panelState?.pluginConfigs?.[plugin.id]?.[f.key] ?? f.value ?? f.default;
       for (const f of plugin.settings) {
         const disabled = !!f.requires && !plugin.settings.some(p => p.key === f.requires && current(p));
         const row = control(plugin, f, current(f), disabled);
         row.dataset.field = f.key;
         row.dataset.control = f.type;
-        group.append(row);
+        if (!f.section) {
+          group.append(row);
+          continue;
+        }
+        // 折叠分组由插件声明，重绘同步状态时保留展开状态。
+        if (!sections.has(f.section)) {
+          const key = plugin.id + "/" + f.section;
+          const details = element("details", "ps-section");
+          details.append(element("summary", "", t(f.section)));
+          const body = element("div", "ps-section-body");
+          details.append(body);
+          details.open = expanded.has(key) || !!query;
+          details.ontoggle = () => {
+            if (!details.isConnected || query) return;
+            if (details.open) expanded.add(key);
+            else expanded.delete(key);
+          };
+          sections.set(f.section, body);
+          group.append(details);
+        }
+        sections.get(f.section).append(row);
       }
       if (only) {
         const old = [...host.querySelectorAll(".plugin-card")].find(el => el.dataset.plugin === only);
@@ -488,11 +533,14 @@ export function createPluginSettings(postHost, panelState = null, editors = []) 
       picker = null;
     }
     if (lookup && msg.type === lookup.spec?.event && lookup.q === msg.query) {
-      const { results, action, spec } = lookup;
+      const { results, action, spec, node, multiple } = lookup;
       results.replaceChildren();
       for (const item of msg[spec.list] || []) {
         const label = [...new Set(spec.labels.map(k => item[k]).filter(Boolean))].join(" · ");
-        results.append(button(label, () => action({ op: "select", item })));
+        results.append(button((multiple ? "＋ " : "") + label, () => {
+          if (multiple) { node.value = ""; results.replaceChildren(); }
+          action({ op: "select", item });
+        }));
       }
       if (!results.childElementCount) results.textContent = t("未找到匹配城市");
     }
@@ -507,7 +555,13 @@ export function createPluginSettings(postHost, panelState = null, editors = []) 
           f.previews = (f.value || []).map(file => msg[source.urls]?.[paths.indexOf(file)] || "");
           changed = true;
         }
-        if (msg.type === "pluginConfigUpdated" && plugin.id === msg.pluginId) next = msg.config[f.key] ?? f.value;
+        if (msg.type === "pluginConfigUpdated" && plugin.id === msg.pluginId) {
+          next = msg.config[f.key] ?? f.value;
+          if (f.activeKey && f.active !== msg.config[f.activeKey]) {
+            f.active = msg.config[f.activeKey];
+            changed = true;
+          }
+        }
         if (msg.type === "pluginSwitchChanged" && plugin.id === msg.pluginId && msg.key === f.key) next = msg.value;
         if (f.source && msg.type === f.source.event) {
           const v = msg[f.source.object]?.[f.source.property];
