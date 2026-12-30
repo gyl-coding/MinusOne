@@ -208,7 +208,7 @@ export function createAgendaEditor() {
     reveal([mode, day]) {
       if (pending || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
       date = day;
-      if (mode === "add" || !indexAgenda(items)(date).length) edit(null, false);
+      if (mode === "add") edit(null, false);
       else showDay();
     },
     receive(msg) {

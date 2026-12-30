@@ -224,12 +224,12 @@ export function mount(el, ctx) {
 
   let viewOffsetMonths = 0;
   let selectedYmd = "";
-  function openAgenda(day, add = false) {
-    if (!ctx.isEditing?.()) ctx.openSettings?.(`agenda/${add ? "add" : "day"}/${day}`);
-  }
+  let viewingDay = false;
 
   function selectDate(ymd) {
     selectedYmd = ymd;
+    viewingDay = true;
+    dayList.scrollTop = 0;
     const [y, m] = ymd.split("-").map(Number);
     const now = new Date();
     viewOffsetMonths = (y - now.getFullYear()) * 12 + m - 1 - now.getMonth();
@@ -240,6 +240,7 @@ export function mount(el, ctx) {
     <div class="cal-wrap">
       <div class="cal-left">
         <div class="cal-head">
+          <button type="button" class="cal-nav-btn cal-back" aria-label="返回日历">‹</button>
           <div class="cal-month"></div>
           <div class="cal-nav">
             <button type="button" class="cal-nav-btn prev">‹</button>
@@ -249,6 +250,7 @@ export function mount(el, ctx) {
           <div class="cal-year"></div>
           <button type="button" class="cal-nav-btn cal-add" aria-label="添加日程" title="添加日程">＋</button>
         </div>
+        <div class="cal-day-view" role="region" aria-label="当天日程"></div>
         <div class="cal-slim-sub"></div>
         <div class="cal-grid"></div>
       </div>
@@ -265,6 +267,19 @@ export function mount(el, ctx) {
   const gridEl = root.querySelector(".cal-grid");
   const todayLunarEl = root.querySelector(".cal-today-lunar");
   const eventsEl = root.querySelector(".cal-events");
+  const dayList = root.querySelector(".cal-day-view");
+
+  function renderDay(day, records) {
+    const [, month, date] = day.split("-").map(Number);
+    monthEl.textContent = `${month}月${date}日`;
+    dayList.innerHTML = records.length ? records.map(({ item, time, days }) => {
+      const done = item.done && (!days || item.doneDate === day);
+      return `<div class="cal-entry${done ? " done" : ""}">
+        <time>${esc(time)}</time>
+        <div><span>${esc(item.text)}</span>${item.note ? `<small>${esc(item.note)}</small>` : ""}</div>
+      </div>`;
+    }).join("") : '<div class="cal-day-empty">当天暂无日程</div>';
+  }
 
   function buildEventMap() {
     const map = new Map();
@@ -315,14 +330,20 @@ export function mount(el, ctx) {
     const isCurrentMonth = y === now.getFullYear() && m === now.getMonth();
     const today = now.getDate();
 
-    const evMap = buildEventMap();
-    const lunarNow = getLunarInfo(now);
-    const upcoming = findUpcomingHolidays(evMap, now);
     const size = ctx.instance.size;
     const todayKey = formatYmd(now.getFullYear(), now.getMonth(), today);
     const forDate = ctx.getAgenda?.() || (() => []);
-    const daily = forDate(todayKey);
     addBtn.dataset.day = size === "Slim" ? todayKey : selectedYmd || (isCurrentMonth ? todayKey : formatYmd(y, m, 1));
+    root.classList.toggle("viewing-day", viewingDay);
+    if (viewingDay) {
+      renderDay(addBtn.dataset.day, forDate(addBtn.dataset.day));
+      return;
+    }
+
+    const evMap = buildEventMap();
+    const lunarNow = getLunarInfo(now);
+    const upcoming = findUpcomingHolidays(evMap, now);
+    const daily = forDate(todayKey);
 
     if (size === "Slim") {
       monthEl.innerHTML = `${now.getMonth() + 1}月${now.getDate()}日`;
@@ -421,11 +442,20 @@ export function mount(el, ctx) {
 
 
   const addBtn = root.querySelector(".cal-add");
-  addBtn.onclick = e => { e.stopPropagation(); openAgenda(addBtn.dataset.day, true); };
-  root.querySelector(".cal-left").addEventListener("click", e => {
-    if (ctx.instance.size !== "Slim") return;
+  addBtn.onclick = e => {
     e.stopPropagation();
-    openAgenda(addBtn.dataset.day);
+    if (!ctx.isEditing()) ctx.openSettings?.(`agenda/add/${addBtn.dataset.day}`);
+  };
+  root.querySelector(".cal-back").onclick = e => {
+    e.stopPropagation();
+    if (ctx.isEditing()) return;
+    viewingDay = false;
+    render();
+  };
+  root.querySelector(".cal-left").addEventListener("click", e => {
+    if (ctx.instance.size !== "Slim" || viewingDay || ctx.isEditing()) return;
+    e.stopPropagation();
+    selectDate(addBtn.dataset.day);
   });
   root.querySelector(".cal-nav-btn.prev").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; selectedYmd = ""; viewOffsetMonths--; render(); });
   root.querySelector(".cal-nav-btn.today").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths = 0; selectedYmd = ""; render(); });
@@ -437,7 +467,6 @@ export function mount(el, ctx) {
     const ymd = cell.dataset.ymd || "";
     if (!ymd) return;
     selectDate(ymd);
-    openAgenda(ymd);
   });
   eventsEl.addEventListener("wheel", e => {
     if (ctx.instance.size === "Large" && eventsEl.scrollWidth > eventsEl.clientWidth + 1) {
@@ -479,7 +508,14 @@ export function mount(el, ctx) {
     },
     clockRate: () => "day",
     tickClock,
-    onResize: () => render(),
+    onResize() {
+      if (ctx.instance.size === "Slim") {
+        viewOffsetMonths = 0;
+        selectedYmd = "";
+        viewingDay = false;
+      }
+      render();
+    },
     unmount() {
       nodes.forEach(n => n.remove());
       el.classList.remove("w-cal");

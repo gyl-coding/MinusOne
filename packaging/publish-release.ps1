@@ -58,6 +58,9 @@ function Get-GitCredential([string]$hostName) {
 $cargoTomlPath = Join-Path $root "src-tauri\Cargo.toml"
 $version = ([regex]'(?m)^version\s*=\s*"([^"]+)"').Match((Get-Content $cargoTomlPath -Raw)).Groups[1].Value
 if (-not $version) { throw "无法从 src-tauri\Cargo.toml 解析版本号" }
+if ($version -notmatch '^[0-9]+\.[0-9]\.[0-9]+$') {
+    throw "版本号 $version 不符合 AGENT.md §8.1。中间位只能是 0 至 9 的一位数字，例如 1.9.10 或 2.0.0。"
+}
 $tag = "v$version"
 
 if ($NotesFile -and (Test-Path $NotesFile)) {
@@ -87,7 +90,7 @@ if ($LASTEXITCODE -ne 0) { throw "无法核实 GitHub 标签" }
 $gtExistingTag = git ls-remote --tags gitee  "refs/tags/$tag"
 if ($LASTEXITCODE -ne 0) { throw "无法核实 Gitee 标签" }
 if ($ghExistingTag -or $gtExistingTag) {
-    throw "发版被中止：远端仓库已存在标签 $tag！按 AGENT.md §8.1 规范，严禁同版本覆盖发版，请先在 src-tauri\Cargo.toml 中升级一个小版本号后再发布。"
+    throw "发版被中止：远端仓库已存在标签 $tag！严禁同版本覆盖发版，请按 AGENT.md §8.1 的规则在 src-tauri\Cargo.toml 中递增版本号后再发布。"
 }
 Write-Host "    通过防覆盖校验：$tag 为全新版本" -ForegroundColor Green
 

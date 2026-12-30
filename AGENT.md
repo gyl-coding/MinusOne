@@ -442,11 +442,15 @@ cargo run --manifest-path .\src-tauri\Cargo.toml --bin MinusOne
 1. **GitHub（面向专业开发者 / 国际用户）**：`https://github.com/gyl-coding/MinusOne.git`
 2. **Gitee（面向国内用户 / 小白一键下载使用）**：`https://gitee.com/gyl_coding/minus-one.git`
 
-### 8.1 强制双仓同步、递增小版本与更新说明规范
+### 8.1 强制双仓同步、版本递增与更新说明规范
 **每次发布新版本或对外同步到 GitHub 与 Gitee 时，必须严格遵守以下四条规则：**
 
 1. **每次发版必须更新版本号，严禁同版本覆盖**：
-   - 发版前必须先递增 `src-tauri/Cargo.toml` 中的 `version` 版本号（通常 Patch 号 +1，例如 `0.3.0` → `0.3.1`；大功能迭代可递增 Minor 号，`pack.ps1` 会自动同步至 `tauri.conf.json`）。
+   - 主程序从 `1.8.16` 升至 `1.9.0`，此后按本次发布相对上次正式版的变更内容递增版本号。
+   - 主版本号（首位）和修订号（末位）可以有多位数字，次版本号（中间位）只能是 `0` 至 `9` 的一位数字。
+   - **包含新增功能**（包括同时有修复或优化）时，次版本号加 1，修订号归零，例如 `2.0.3` → `2.1.0`。次版本号已是 9 时，主版本号加 1，次版本号和修订号都归零，例如 `1.9.12` → `2.0.0`。
+   - **仅修复或优化**时，修订号加 1，例如 `1.9.9` → `1.9.10`。同一待发布版本反复测试打包不重复递增。
+   - 在 `src-tauri/Cargo.toml` 中设置 `version`，同步核对 `Cargo.lock` 中主程序版本。`pack.ps1` 会自动同步至 `tauri.conf.json`。
    - **严禁复用已发布过的版本号强推覆盖旧 Tag 或旧 Release**（一是为了保留清晰可追溯的历史版本归档，二是为了让老版本客户端的内置自动更新功能能通过版本号比对立即检测到新版本）。`publish-release.ps1` 会自动检查远端 Tag，若检测到同版本号已存在将直接拒绝覆盖。
 2. **每次发版必须说明详细的升级内容**：
    - 发版前必须结合上一个 Tag 之后的实际改动，通过 `-ReleaseNotes`（或 `-NotesFile`）编写**详细、具体的升级内容说明**，按 **新增功能 / 体验优化 / 问题修复** 清晰分条列出（说明具体改了什么功能、解决了什么问题、给用户带来什么变化），同步展示在 GitHub Releases 与 Gitee 发行版页面中。
@@ -455,7 +459,7 @@ cargo run --manifest-path .\src-tauri\Cargo.toml --bin MinusOne
    - 同时将源码与新版本标签 `v<版本>` 推送到 GitHub 与 Gitee，并将最新编译的 `MinusOne-Setup-v<版本>-win-x64.exe` 与 `MinusOne-v<版本>-win-x64.zip` 同步上传至两个仓库的发行版：
 
 ```powershell
-# 1) 先在 src-tauri/Cargo.toml 升级一个小版本号（如 0.3.0 -> 0.3.1）
+# 1) 按上面的规则在 src-tauri/Cargo.toml 设置本次发布版本号
 # 2) 一键执行：隐私审计 -> 版本防覆盖检查 -> pack.ps1 打包 -> 双仓推送代码与新 Tag -> 双仓发布 EXE 发行版与更新说明
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\publish-release.ps1 -ReleaseNotes "### 更新内容`n- 新增 ...`n- 优化 ...`n- 修复 ..."
 ```

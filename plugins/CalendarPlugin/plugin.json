@@ -2,7 +2,7 @@
   "id": "plugin.calendar",
   "name": "日历",
   "description": "查看和管理个人日程，与提醒事项同步，支持重复及提前提醒、农历、节气和节假日订阅",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",
