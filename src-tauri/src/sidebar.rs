@@ -3213,7 +3213,6 @@ impl AppCore {
         };
 
         let now_local = Local::now();
-        let today_str = now_local.format("%Y-%m-%d").to_string();
         let mut changed = false;
         let mut to_notify: Vec<String> = Vec::new();
 
@@ -3221,49 +3220,12 @@ impl AppCore {
             let Some(obj) = item.as_object_mut() else {
                 continue;
             };
-            if !prepare_reminder(obj, now_local.date_naive(), &mut next, &mut changed) {
-                continue;
-            }
-            let due_str = obj
-                .get("due")
-                .and_then(Value::as_str)
-                .or_else(|| obj.get("time").and_then(Value::as_str))
-                .unwrap_or("")
-                .trim();
-            if due_str.is_empty() {
-                continue;
-            }
-            if let Some(due_ts) = parse_reminder_due_local_unix(due_str) {
-                let diff_sec = now_local.timestamp() - due_ts;
-                if diff_sec < 0 {
-                    let deadline = due_ts * 1000;
-                    next = Some(next.map_or(deadline, |old| old.min(deadline)));
-                } else if diff_sec > 12 * 3600 && due_str.len() <= 5 {
-                    // 旧版仅保存时分的提醒需要在次日重新解释。
-                    if let Some(tomorrow) = now_local.date_naive().succ_opt()
-                        .and_then(|date| date.and_hms_opt(0, 0, 0))
-                        .and_then(|time| Local.from_local_datetime(&time).earliest())
-                    {
-                        let deadline = tomorrow.timestamp_millis();
-                        next = Some(next.map_or(deadline, |old| old.min(deadline)));
-                    }
-                }
-                if (0..=12 * 3600).contains(&diff_sec) {
-                    let text = obj
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    obj.insert("notified".to_string(), Value::Bool(true));
-                    obj.insert("notifiedDate".to_string(), Value::String(today_str.clone()));
-                    changed = true;
-                    to_notify.push(if text.is_empty() {
-                        "待办时间已到".to_string()
-                    } else {
-                        text
-                    });
-                }
+            if let Some(date) = reminder_to_fire(obj, now_local, &mut next, &mut changed) {
+                obj.insert("notified".into(), json!(true));
+                obj.insert("notifiedDate".into(), json!(date.to_string()));
+                changed = true;
+                let text = obj.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                to_notify.push(if text.is_empty() { "待办时间已到" } else { text }.to_owned());
             }
         }
 
@@ -4087,7 +4049,13 @@ impl AppCore {
                     }) { self.setting_failed(pid); }
                 } else if pid == "plugin.reminders" {
                     let _guard = self.reminder_io.lock();
-                    if self.storage.save_scoped_config(true, pid, cfg) { self.alarm_wake.notify_one(); }
+                    if self.storage.save_scoped_config(true, pid, cfg) {
+                        self.alarm_wake.notify_one();
+                    } else {
+                        let stored = self.storage.load_scoped_config(true, pid).unwrap_or_else(|| json!({"items":[]}));
+                        self.post_to_web(json!({"type":"pluginConfigUpdated","pluginId":pid,"config":stored}));
+                        self.setting_failed(pid);
+                    }
                 } else if !self.storage.save_scoped_config(true, pid, cfg) { self.setting_failed(pid); }
             }
             "saveWidgetConfig" => {
@@ -5139,6 +5107,56 @@ async fn wait_for_deadline(due: Option<i64>, wake: &tokio::sync::Notify) {
     }
 }
 
+// 提前提醒仍以日程发生日期去重。跨午夜时另外检查明天，不提前重置今天的完成状态。
+fn reminder_to_fire(
+    obj: &mut serde_json::Map<String, Value>,
+    now: chrono::DateTime<Local>,
+    next: &mut Option<i64>,
+    changed: &mut bool,
+) -> Option<chrono::NaiveDate> {
+    let today = now.date_naive();
+    let eligible = prepare_reminder(obj, today, next, changed);
+    if obj.get("deleted") == Some(&Value::Bool(true)) || obj.get("advanceMinutes") == Some(&Value::Null) {
+        return None;
+    }
+    let lead = obj.get("advanceMinutes").and_then(Value::as_u64).unwrap_or(0).min(60) as i64 * 60;
+    let due = obj.get("due").or_else(|| obj.get("time"))?.as_str()?.trim();
+    let due_ts = parse_reminder_due_local_unix(due, today)?;
+    let wake = |next: &mut Option<i64>, ts: i64| {
+        let deadline = ts * 1000;
+        *next = Some(next.map_or(deadline, |old| old.min(deadline)));
+    };
+    if eligible {
+        let alarm = due_ts - lead;
+        if now.timestamp() < alarm {
+            wake(next, alarm);
+        } else if now.timestamp() - due_ts <= 12 * 3600 {
+            return Some(today);
+        } else if due.len() <= 5 {
+            // 旧版仅保存时分的提醒需要在次日重新解释。
+            let midnight = today.succ_opt()?.and_hms_opt(0, 0, 0)?;
+            wake(next, Local.from_local_datetime(&midnight).earliest()?.timestamp());
+        }
+    }
+    if lead > 0 && due.len() <= 5 {
+        let tomorrow = today.succ_opt()?;
+        let stamp = tomorrow.to_string();
+        let days = obj.get("repeatDays")?.as_array()?;
+        if days.contains(&json!(tomorrow.weekday().number_from_monday()))
+            && !obj.get("repeatFrom").and_then(Value::as_str).is_some_and(|s| s > stamp.as_str())
+            && obj.get("notifiedDate").and_then(Value::as_str) != Some(&stamp)
+            && obj.get("doneDate").and_then(Value::as_str) != Some(&stamp)
+        {
+            let alarm = parse_reminder_due_local_unix(due, tomorrow)? - lead;
+            if now.timestamp() >= alarm {
+                return Some(tomorrow);
+            }
+            wake(next, alarm);
+        }
+    }
+    None
+}
+
 // 周一为 1，周日为 7。无论本次是否已完成，都要为下一次重复安排唤醒。
 fn prepare_reminder(
     obj: &mut serde_json::Map<String, Value>,
@@ -5190,6 +5208,49 @@ mod deadline_tests {
     use super::*;
     use tokio::sync::Notify;
     use tokio::time::timeout;
+
+    #[test]
+    fn calendar_alarm_and_legacy_time() {
+        let now = Local.with_ymd_and_hms(2026, 12, 21, 9, 30, 0).single().unwrap();
+        let mut item = json!({"due":"2026-12-21T10:00","advanceMinutes":15});
+        let mut next = None;
+        let mut changed = false;
+        let obj = item.as_object_mut().unwrap();
+        assert_eq!(reminder_to_fire(obj, now, &mut next, &mut changed), None);
+        let fire = now + chrono::Duration::minutes(15);
+        assert_eq!(next, Some(fire.timestamp_millis()));
+        assert_eq!(reminder_to_fire(obj, fire, &mut next, &mut changed), Some(now.date_naive()));
+        for mut silent in [
+            json!({"due":"2026-12-21T09:30","advanceMinutes":null}),
+            json!({"due":"2026-12-21T09:30","done":true}),
+            json!({"due":"2026-12-21T09:30","notified":true}),
+            json!({"due":"09:30","deleted":true,"repeatDays":[1],"advanceMinutes":15}),
+        ] {
+            let mut next = None;
+            assert_eq!(reminder_to_fire(silent.as_object_mut().unwrap(), now, &mut next, &mut changed), None);
+            assert_eq!(next, None);
+        }
+        let mut old = json!({"time":"9:30"});
+        assert_eq!(reminder_to_fire(old.as_object_mut().unwrap(), now, &mut next, &mut changed), Some(now.date_naive()));
+    }
+
+    #[test]
+    fn calendar_repeat_across_midnight_fires_once() {
+        let now = Local.with_ymd_and_hms(2026, 12, 21, 23, 30, 0).single().unwrap();
+        let mut item = json!({"repeatFrom":"2026-12-22","repeatDays":[2],"due":"00:10","advanceMinutes":30});
+        let obj = item.as_object_mut().unwrap();
+        let mut next = None;
+        let mut changed = false;
+        assert_eq!(reminder_to_fire(obj, now, &mut next, &mut changed), None);
+        let fire = now + chrono::Duration::minutes(10);
+        assert_eq!(next, Some(fire.timestamp_millis()));
+        let date = reminder_to_fire(obj, fire, &mut next, &mut changed).unwrap();
+        assert_eq!(date.to_string(), "2026-12-22");
+        obj.insert("notifiedDate".into(), json!(date.to_string()));
+        for t in [fire, fire + chrono::Duration::minutes(30)] {
+            assert_eq!(reminder_to_fire(obj, t, &mut next, &mut changed), None);
+        }
+    }
 
     #[test]
     fn deleted_reminders_never_notify_or_reset() {
@@ -5256,14 +5317,13 @@ mod deadline_tests {
     }
 }
 
-fn parse_reminder_due_local_unix(raw: &str) -> Option<i64> {
+fn parse_reminder_due_local_unix(raw: &str, today: chrono::NaiveDate) -> Option<i64> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
     // 1) "HH:mm" or "H:mm"
     if let Ok(nt) = NaiveTime::parse_from_str(s, "%H:%M") {
-        let today = Local::now().date_naive();
         let ndt = today.and_time(nt);
         return Local
             .from_local_datetime(&ndt)

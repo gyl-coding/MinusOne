@@ -1,8 +1,8 @@
 {
   "id": "plugin.reminders",
   "name": "提醒事项",
-  "description": "随手待办清单，点击即可勾选完成（状态本地自动保存）",
-  "version": "1.0.1",
+  "description": "点击勾选完成，定时提醒与日历日程同步，状态自动保存到本地",
+  "version": "1.1.0",
   "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",

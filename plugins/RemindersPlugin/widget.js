@@ -195,9 +195,13 @@ export function mount(el, ctx) {
           <span class="rm-txt">${esc(item.text)}</span><span class="rm-deleted-label">已删除</span>
         </div>`;
       }
-      const dueTxt = [repeatLabel(item.repeatDays), item.due || item.time].filter(Boolean).join(" ");
+      const due = (item.due || item.time || "").replace(/^(\d{4})-(\d\d)-(\d\d)[T ]/, (_, y, m, d) =>
+        (Number(y) === new Date().getFullYear() ? "" : y + "/") + m + "/" + d + " ");
+      const dueTxt = [repeatLabel(item.repeatDays), due].filter(Boolean).join(" ");
+      const advance = item.advanceMinutes === null ? "不提醒" : item.advanceMinutes ? `提前${item.advanceMinutes}分钟提醒` : "";
+      const tip = [item.text, dueTxt, advance, item.note].filter(Boolean).join(" · ");
       return `
-        <div class="rm-item${item.done ? " done" : ""}" data-idx="${idx}" title="${esc(item.text)}${dueTxt ? ` (${esc(dueTxt)})` : ""}">
+        <div class="rm-item${item.done ? " done" : ""}" data-idx="${idx}" title="${esc(tip)}">
           <div class="box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M4 12.5l5 5L20 6.5"/></svg></div>
           <span class="rm-txt">${esc(item.text)}</span>
           ${dueTxt ? `<span class="time">${esc(dueTxt)}</span>` : ""}
@@ -212,13 +216,13 @@ export function mount(el, ctx) {
     if (repeatDays.length && !due) return openPicker(timeBtn);
     const createdAt = Date.now();
     const start = new Date(createdAt);
-    // 今天已过的重复时刻从下一次开始，避免刚保存就补发。
-    if (due < pad(start.getHours()) + ":" + pad(start.getMinutes())) start.setDate(start.getDate()+1);
+    // 已过的时刻从明天开始，避免刚保存就补发。普通待办不指定日期。
+    if (due && due < pad(start.getHours()) + ":" + pad(start.getMinutes())) start.setDate(start.getDate()+1);
     cfg.items.unshift({
       id: "r_" + createdAt,
       createdAt,
       text,
-      due,
+      due: due && !repeatDays.length ? localDate(start) + "T" + due : due,
       ...(repeatDays.length ? { repeatDays, repeatFrom: localDate(start) } : {}),
       done: false,
       notified: false

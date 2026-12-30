@@ -330,6 +330,14 @@ function isCurrentMedia(media) {
   return !!media && (media.sampleSeq ?? 0) >= (state.telemetry.media?.sampleSeq ?? 0);
 }
 
+// 日历只访问提醒列表，日历订阅配置仍由原来的插件设置单独维护。
+function saveReminders(config) {
+  const pluginId = "plugin.reminders";
+  if (!Array.isArray(config?.items)) return;
+  postHost({ type: "savePluginConfig", pluginId, config });
+  handleHostMessage({ type: "pluginConfigUpdated", pluginId, config: structuredClone(config) });
+}
+
 function handleHostMessage(msg) {
   if (!msg || !msg.type) return;
 
@@ -754,6 +762,9 @@ function handleHostMessage(msg) {
       break;
 
     case "pluginSettingError":
+      if (msg.pluginId === "plugin.reminders") {
+        eachCtrl(ctrl => ctrl.onReminderSaveError?.());
+      }
       pluginSettings.receive(msg);
       break;
     case "pluginSwitchChanged":
@@ -768,6 +779,7 @@ function handleHostMessage(msg) {
         pluginSettings.receive(msg);
         eachCtrl(ctrl => {
           if (ctrl.typeId === id) ctrl.onConfigUpdated?.(structuredClone(config));
+          if (id === "plugin.reminders" && ctrl.typeId === "plugin.calendar") ctrl.onRemindersUpdated?.();
         });
       }
       break;
@@ -3624,8 +3636,13 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
         sendToPeer: fingerprint => postHost({ type: "fileDropSendToPeer", fingerprint })
       },
       getPluginConfig: () => structuredClone(state.pluginConfigs[pluginDesc.id] || null),
+      ...(pluginDesc.id === "plugin.calendar" && {
+        getReminders: () => structuredClone(state.pluginConfigs["plugin.reminders"]?.items || []),
+        saveReminders: items => saveReminders({ ...state.pluginConfigs["plugin.reminders"], items })
+      }),
       savePluginConfig: data => {
         const pluginId = pluginDesc.id;
+        if (pluginId === "plugin.reminders") return saveReminders(data);
         if (!pluginDesc.settings?.length) {
           state.pluginConfigs[pluginId] = structuredClone(data);
           postHost({ type: "savePluginConfig", pluginId, config: data });
@@ -3717,6 +3734,8 @@ async function mountPluginWidget(inst, pluginDesc, batch = false) {
       ctrl.onClipboardCopied = handle.onClipboardCopied;
       ctrl.onFileDropUpdated = handle.onFileDropUpdated;
       ctrl.onConfigUpdated = handle.onConfigUpdated;
+      ctrl.onRemindersUpdated = handle.onRemindersUpdated;
+      ctrl.onReminderSaveError = handle.onReminderSaveError;
       ctrl.onLanguageChanged = handle.onLanguageChanged;
       ctrl.tickClock = handle.tickClock;
       ctrl.clockRate = handle.clockRate;

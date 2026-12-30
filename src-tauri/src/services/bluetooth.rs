@@ -616,11 +616,13 @@ fn parse_manufacturer_ble(cid: u16, bytes: &[u8], rssi: i16) -> Option<SplitBleR
             0x0A20 => "AirPods Max",
             _ => "AirPods / Beats",
         };
-        let flipped = (bytes[5] & 0x20) == 0;
+        // AirPods 的主耳标志置位时，左耳用电量低半字节和充电位 0。
+        // 主耳切换时两者一起交换。其他耳机沿用各自原有的解析顺序。
+        let is_airpods = matches!(model_code, 0x0220 | 0x0F20 | 0x1320 | 0x1920 | 0x1B20 | 0x0E20 | 0x1420 | 0x2420);
+        let left_is_low = (bytes[5] & 0x20 != 0) == is_airpods;
         let upper = (bytes[6] >> 4) & 0x0F;
         let lower = bytes[6] & 0x0F;
-        let left_raw = if flipped { lower } else { upper };
-        let right_raw = if flipped { upper } else { lower };
+        let (left_raw, right_raw) = if left_is_low { (lower, upper) } else { (upper, lower) };
         let case_raw = bytes[7] & 0x0F;
 
         let map_step = |v: u8| -> Option<i32> {
@@ -637,8 +639,8 @@ fn parse_manufacturer_ble(cid: u16, bytes: &[u8], rssi: i16) -> Option<SplitBleR
             return None;
         }
         let chg = (bytes[7] >> 4) & 0x0F;
-        let left_chg = (chg & if flipped { 1 } else { 2 }) != 0;
-        let right_chg = (chg & if flipped { 2 } else { 1 }) != 0;
+        let left_chg = (chg & if left_is_low { 1 } else { 2 }) != 0;
+        let right_chg = (chg & if left_is_low { 2 } else { 1 }) != 0;
         let case_chg = (chg & 4) != 0;
 
         return Some(SplitBleReading {
@@ -1369,9 +1371,43 @@ mod battery_tests {
     use super::*;
 
     fn report(at: i64, ears: u8, case: u8) -> SplitBleReading {
-        let mut r = parse_manufacturer_ble(0x004c, &[7, 0, 0, 0x14, 0x20, 0x20, ears, case], -45).unwrap();
+        let mut r = parse_manufacturer_ble(0x004c, &[7, 0x19, 1, 0x14, 0x20, 0x00, ears, case], -45).unwrap();
         r.seen_unix_ms = at;
         r
+    }
+
+    #[test]
+    fn airpods_pro_single_right_without_case() {
+        // 实测仅保留右耳的 AirPods Pro，F 表示该部件无读数。
+        let bytes = [7, 0x19, 1, 0x0e, 0x20, 0x00, 0xfa, 0x8f];
+        let reading = parse_manufacturer_ble(0x004c, &bytes, -45).unwrap();
+        let seen = reading.seen_unix_ms;
+        let mut st = BtInner::default();
+        st.record(reading);
+        let list = st.compose(seen).0.unwrap();
+        let item = &list[0];
+        assert_eq!((item.left_percent, item.right_percent, item.case_percent), (None, Some(100), None));
+        assert!(!item.right_charging);
+    }
+
+    #[test]
+    fn airpods_pro_right_charging_stays_right_after_primary_change() {
+        for (status, levels, flags) in [(0x20, 0xaf, 0x20), (0x00, 0xfa, 0x10)] {
+            let bytes = [7, 0x19, 1, 0x0e, 0x20, status, levels, flags];
+            let r = parse_manufacturer_ble(0x004c, &bytes, -45).unwrap();
+            assert_eq!((r.left, r.right, r.case_pct), (None, Some(100), Some(0)));
+            assert_eq!((r.left_charging, r.right_charging, r.case_charging), (false, true, false));
+        }
+    }
+
+    #[test]
+    fn airpods_both_levels_and_left_charging_follow_primary() {
+        for (status, levels, flags) in [(0x20, 0x37, 0x58), (0x00, 0x73, 0x68)] {
+            let bytes = [7, 0x19, 1, 0x14, 0x20, status, levels, flags];
+            let r = parse_manufacturer_ble(0x004c, &bytes, -45).unwrap();
+            assert_eq!((r.left, r.right, r.case_pct), (Some(70), Some(30), Some(80)));
+            assert_eq!((r.left_charging, r.right_charging, r.case_charging), (true, false, true));
+        }
     }
 
     #[test]

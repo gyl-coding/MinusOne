@@ -1,3 +1,5 @@
+import { createAgenda } from "./agenda.js";
+
 const WD_SHORT = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const pad2 = n => String(n).padStart(2, "0");
 
@@ -224,6 +226,15 @@ export function mount(el, ctx) {
 
   let viewOffsetMonths = 0;
   let selectedYmd = "";
+  const agenda = createAgenda(ctx, selectDate);
+
+  function selectDate(ymd) {
+    selectedYmd = ymd;
+    const [y, m] = ymd.split("-").map(Number);
+    const now = new Date();
+    viewOffsetMonths = (y - now.getFullYear()) * 12 + m - 1 - now.getMonth();
+    render();
+  }
 
   const nodes = mountNodes(el, `
     <div class="cal-wrap">
@@ -236,6 +247,7 @@ export function mount(el, ctx) {
             <button type="button" class="cal-nav-btn next">›</button>
           </div>
           <div class="cal-year"></div>
+          <button type="button" class="cal-nav-btn cal-add" aria-label="添加日程" title="添加日程">＋</button>
         </div>
         <div class="cal-slim-sub"></div>
         <div class="cal-grid"></div>
@@ -307,6 +319,9 @@ export function mount(el, ctx) {
     const lunarNow = getLunarInfo(now);
     const upcoming = findUpcomingHolidays(evMap, now);
     const size = ctx.instance.size;
+    const todayKey = formatYmd(now.getFullYear(), now.getMonth(), today);
+    const daily = agenda.forDate(todayKey);
+    addBtn.dataset.day = size === "Slim" ? todayKey : selectedYmd || (isCurrentMonth ? todayKey : formatYmd(y, m, 1));
 
     if (size === "Slim") {
       monthEl.innerHTML = `${now.getMonth() + 1}月${now.getDate()}日`;
@@ -318,7 +333,7 @@ export function mount(el, ctx) {
     const nextText = upcoming.length
       ? (upcoming[0].diffDays === 0 ? `今天 · ${upcoming[0].name}` : `${upcoming[0].name} ${upcoming[0].diffDays}天后`)
       : `农历${lunarNow.full}`;
-    slimSubEl.textContent = `农历${lunarNow.full} · ${nextText}`;
+    slimSubEl.textContent = daily.length ? `${daily[0].time} ${daily[0].item.text}` : `农历${lunarNow.full} · ${nextText}`;
 
     const first = new Date(y, m, 1);
     const startIdx = (first.getDay() + 6) % 7;
@@ -352,11 +367,13 @@ export function mount(el, ctx) {
       else if (ev?.badge === "work") badgeHtml = `<i class="cal-tag work">班</i>`;
 
       const isSelected = !!selectedYmd && ymd === selectedYmd;
+      const hasEvents = agenda.forDate(ymd).length > 0;
       const cls = [
         "d",
         isMute ? "mute" : "",
         isToday ? "today" : "",
         isSelected ? "selected" : "",
+        hasEvents ? "has-agenda" : "",
         ev?.badge === "rest" ? "is-rest" : "",
         ev?.badge === "work" ? "is-work" : "",
         isWeekend ? "is-wknd" : ""
@@ -402,21 +419,24 @@ export function mount(el, ctx) {
   }
 
 
-  root.querySelector(".cal-nav-btn.prev").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths--; render(); });
+  const addBtn = root.querySelector(".cal-add");
+  addBtn.onclick = e => { e.stopPropagation(); agenda.open(addBtn.dataset.day, true); };
+  root.querySelector(".cal-left").addEventListener("click", e => {
+    if (ctx.instance.size !== "Slim") return;
+    e.stopPropagation();
+    agenda.open(addBtn.dataset.day);
+  });
+  root.querySelector(".cal-nav-btn.prev").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; selectedYmd = ""; viewOffsetMonths--; render(); });
   root.querySelector(".cal-nav-btn.today").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths = 0; selectedYmd = ""; render(); });
-  root.querySelector(".cal-nav-btn.next").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; viewOffsetMonths++; render(); });
+  root.querySelector(".cal-nav-btn.next").addEventListener("click", e => { e.stopPropagation(); if (ctx.isEditing()) return; selectedYmd = ""; viewOffsetMonths++; render(); });
   gridEl.addEventListener("click", e => {
     const cell = e.target.closest(".d[data-ymd]");
     if (!cell || ctx.isEditing()) return;
     e.stopPropagation();
     const ymd = cell.dataset.ymd || "";
     if (!ymd) return;
-    selectedYmd = ymd;
-    const [cy, cm] = ymd.split("-").map(Number);
-    const now = new Date();
-    const targetOffset = (cy - now.getFullYear()) * 12 + (cm - 1 - now.getMonth());
-    if (targetOffset !== viewOffsetMonths) viewOffsetMonths = targetOffset;
-    render();
+    selectDate(ymd);
+    agenda.open(ymd);
   });
   eventsEl.addEventListener("wheel", e => {
     if (ctx.instance.size === "Large" && eventsEl.scrollWidth > eventsEl.clientWidth + 1) {
@@ -442,6 +462,7 @@ export function mount(el, ctx) {
     const dayKey = formatYmd(now.getFullYear(), now.getMonth(), now.getDate());
     if (lastCalDayKey && dayKey !== lastCalDayKey) {
       lastCalDayKey = dayKey;
+      agenda.refresh();
       render();
     } else if (!lastCalDayKey) {
       lastCalDayKey = dayKey;
@@ -451,6 +472,11 @@ export function mount(el, ctx) {
   render();
 
   return {
+    onRemindersUpdated() {
+      agenda.refresh();
+      render();
+    },
+    onReminderSaveError: agenda.saveError,
     onConfigUpdated(next) {
       Object.assign(cfg, next);
       render();
@@ -459,6 +485,7 @@ export function mount(el, ctx) {
     tickClock,
     onResize: () => render(),
     unmount() {
+      agenda.dispose();
       nodes.forEach(n => n.remove());
       el.classList.remove("w-cal");
     }
