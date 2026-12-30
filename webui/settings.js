@@ -22,6 +22,7 @@ const state = {
     language: "zh-CN",
     desktopAlwaysVisible: true,
     rightEdgeFloatEnabled: true,
+    hideEdgeIndicator: false,
     transparentBackground: true,
     autoHideOnMouseLeave: true,
     autoHideDelayMs: 400,
@@ -298,6 +299,8 @@ function syncAll() {
   // 呼出与窗口
   setSwitch("swDesktopAlways", "lblDesktopAlways", !!s.desktopAlwaysVisible);
   setSwitch("swRightFloat", "lblRightFloat", !!s.rightEdgeFloatEnabled);
+  setSwitch("swHideEdgeIndicator", "lblHideEdgeIndicator", !!s.hideEdgeIndicator);
+  document.getElementById("rowHideEdgeIndicator").classList.toggle("is-disabled", !s.rightEdgeFloatEnabled);
   setSwitch("swGameMode", "lblGameMode", !!s.gameModeEnabled);
   const autoHideOn = !!s.autoHideOnMouseLeave;
   setSwitch("swAutoHide", "lblAutoHide", autoHideOn);
@@ -461,7 +464,7 @@ document.getElementById("segSecMode")?.addEventListener("click", e => {
 
 document.querySelectorAll(".st-card[data-bool]").forEach(card => {
   card.addEventListener("click", e => {
-    if (e.target.closest("button")) return;
+    if (card.classList.contains("is-disabled") || e.target.closest("button")) return;
     const key = card.dataset.bool;
     if (key === "independentSidebar" && !state.license?.isPro) {
       showProHint("independentProHint", t("侧滑独立布局需开通 Pro 专业版"));

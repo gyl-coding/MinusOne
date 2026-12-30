@@ -1676,9 +1676,12 @@ impl AppCore {
 
     fn sync_edge_trigger_visibility(&self) {
         self.desktop_changed.notify_one();
-        let should_hide = {
+        let (should_hide, hide_indicator) = {
             let st = self.state.lock();
-            !st.settings.right_edge_float_enabled || st.is_floating_overlay
+            (
+                !st.settings.right_edge_float_enabled || st.is_floating_overlay,
+                st.settings.hide_edge_indicator,
+            )
         };
         let Some(et) = self.edge_trigger.lock().clone() else {
             return;
@@ -1687,7 +1690,7 @@ impl AppCore {
             if should_hide {
                 et.hide();
             } else {
-                et.show();
+                et.show(hide_indicator);
             }
         });
     }
@@ -3603,10 +3606,14 @@ impl AppCore {
                         }
                         self.handle_desktop_always_visible_changed(val);
                     }
-                    "rightEdgeFloatEnabled" => {
+                    "rightEdgeFloatEnabled" | "hideEdgeIndicator" => {
                         {
                             let mut st = self.state.lock();
-                            st.settings.right_edge_float_enabled = val;
+                            if key == "rightEdgeFloatEnabled" {
+                                st.settings.right_edge_float_enabled = val;
+                            } else {
+                                st.settings.hide_edge_indicator = val;
+                            }
                             self.storage.save_json("settings.json", &st.settings);
                         }
                         self.sync_edge_trigger_visibility();

@@ -30,6 +30,7 @@ struct EdgeState {
     hwnd: isize,
     delay_ms: u32,
     visible: bool,
+    hide_indicator: bool,
     hovered: bool,
     tracking_leave: bool,
     cursor_at_edge_active: bool,
@@ -62,6 +63,7 @@ impl EdgeTriggerWindow {
             hwnd: 0,
             delay_ms: clamped_delay,
             visible: false,
+            hide_indicator: false,
             hovered: false,
             tracking_leave: false,
             cursor_at_edge_active: false,
@@ -121,13 +123,14 @@ impl EdgeTriggerWindow {
         et
     }
 
-    pub fn show(&self) {
+    pub fn show(&self, hide_indicator: bool) {
         let hwnd = {
             let mut st = self.inner.lock();
             if st.hwnd == 0 {
                 return;
             }
             st.visible = true;
+            st.hide_indicator = hide_indicator;
             HWND(st.hwnd as *mut c_void)
         };
         self.reposition();
@@ -166,13 +169,13 @@ impl EdgeTriggerWindow {
         let bottom_px = m.work_bottom_px.max(m.screen_bottom_px);
         let h_px = (bottom_px - y_px).max(120);
 
-        let (hwnd, suppressed, hovered) = {
+        let hwnd = {
             let mut st = self.inner.lock();
             st.win_x = x_px;
             st.win_y = y_px;
             st.win_w = w_px;
             st.win_h = h_px;
-            (HWND(st.hwnd as *mut c_void), st.suppressed, st.hovered)
+            HWND(st.hwnd as *mut c_void)
         };
 
         if !hwnd.0.is_null() {
@@ -187,7 +190,7 @@ impl EdgeTriggerWindow {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            paint_pill_layered(hwnd, x_px, y_px, w_px, h_px, m.scale_x, hovered, suppressed);
+            paint_pill_layered(&self.inner, m.scale_x);
         }
     }
 
@@ -213,7 +216,7 @@ impl EdgeTriggerWindow {
 
         let m = primary_screen_metrics();
         if suppress {
-            let (x, y, w, h, changed) = {
+            let changed = {
                 let mut st = self.inner.lock();
                 if cur_fg != 0 {
                     st.last_fg_hwnd = cur_fg;
@@ -228,11 +231,11 @@ impl EdgeTriggerWindow {
                 st.hovered = false;
                 let ch = !st.suppressed;
                 st.suppressed = true;
-                (st.win_x, st.win_y, st.win_w, st.win_h, ch)
+                ch
             };
             set_click_through(hwnd, true);
             if changed {
-                paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, true);
+                paint_pill_layered(&self.inner, m.scale_x);
             }
             return;
         }
@@ -267,7 +270,7 @@ impl EdgeTriggerWindow {
             && cy >= min_y
             && cy <= max_y;
 
-        let mut repaint: Option<(i32, i32, i32, i32, bool)> = None;
+        let mut repaint = false;
         {
             let mut st = self.inner.lock();
             let in_fg_cooldown = st
@@ -278,7 +281,7 @@ impl EdgeTriggerWindow {
             st.prev_cx = cx;
             if st.suppressed {
                 st.suppressed = false;
-                repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.hovered));
+                repaint = true;
             }
             if at_right_edge && !in_fg_cooldown {
                 if !st.cursor_at_edge_active && !st.hover_timer_active {
@@ -294,7 +297,7 @@ impl EdgeTriggerWindow {
                     unsafe {
                         let _ = SetTimer(hwnd, TIMER_HOVER, fast_delay, None);
                     }
-                    repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, true));
+                    repaint |= !st.hide_indicator;
                 }
             } else if st.cursor_at_edge_active && (mouse_down || cx < m.screen_right_px - leave_tol_px) {
                 st.cursor_at_edge_active = false;
@@ -305,12 +308,12 @@ impl EdgeTriggerWindow {
                     }
                     st.hover_timer_active = false;
                 }
-                repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, false));
+                repaint |= !st.hide_indicator;
             }
         }
 
-        if let Some((x, y, w, h, hov)) = repaint {
-            paint_pill_layered(hwnd, x, y, w, h, m.scale_x, hov, false);
+        if repaint {
+            paint_pill_layered(&self.inner, m.scale_x);
         }
     }
 }
@@ -344,7 +347,7 @@ unsafe extern "system" fn edge_wnd_proc(
                 st.should_suppress.clone()
             };
             if !sup_fn() && !is_mouse_button_down() {
-                let mut repaint = None;
+                let mut repaint = false;
                 {
                     let mut st = state_mutex.lock();
                     if !st.tracking_leave {
@@ -366,12 +369,12 @@ unsafe extern "system" fn edge_wnd_proc(
                         st.prev_cx = cx;
                         let delay = if fast { 40 } else { st.delay_ms };
                         let _ = SetTimer(hwnd, TIMER_HOVER, delay, None);
-                        repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h));
+                        repaint = !st.hide_indicator;
                     }
                 }
-                if let Some((x, y, w, h)) = repaint {
+                if repaint {
                     let m = primary_screen_metrics();
-                    paint_pill_layered(hwnd, x, y, w, h, m.scale_x, true, false);
+                    paint_pill_layered(state_mutex, m.scale_x);
                 }
             }
             return LRESULT(0);
@@ -381,7 +384,7 @@ unsafe extern "system" fn edge_wnd_proc(
             let (cx, _) = get_cursor_pos_px();
             let leave_tol_px = ((36.0 * m.scale_x).round() as i32).max(36);
             let really_left = cx < m.screen_right_px - leave_tol_px;
-            let mut repaint = None;
+            let mut repaint = false;
             {
                 let mut st = state_mutex.lock();
                 st.tracking_leave = false;
@@ -393,12 +396,12 @@ unsafe extern "system" fn edge_wnd_proc(
                     }
                     if st.hovered {
                         st.hovered = false;
-                        repaint = Some((st.win_x, st.win_y, st.win_w, st.win_h, st.suppressed));
+                        repaint = !st.hide_indicator;
                     }
                 }
             }
-            if let Some((x, y, w, h, sup)) = repaint {
-                paint_pill_layered(hwnd, x, y, w, h, m.scale_x, false, sup);
+            if repaint {
+                paint_pill_layered(state_mutex, m.scale_x);
             }
             return LRESULT(0);
         }
@@ -446,16 +449,56 @@ unsafe extern "system" fn edge_wnd_proc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-fn paint_pill_layered(
-    hwnd: HWND,
-    win_x: i32,
-    win_y: i32,
+fn draw_edge_pixels(
+    pixels: &mut [u32],
     w: i32,
     h: i32,
     scale: f64,
-    hovered: bool,
     suppressed: bool,
+    hide_indicator: bool,
+    hovered: bool,
 ) {
+    // 隐藏提示条时保留 1/255 的透明度，让整个感应区仍能接收鼠标事件。
+    pixels.fill(if suppressed { 0 } else { 0x01000000 });
+    if !suppressed && !hide_indicator {
+        let pill_w = (7.0 * scale).max(3.0);
+        let pill_h = (if hovered { 96.0 } else { 76.0 }) * scale;
+        let margin_r = 1.5 * scale;
+        let radius = (4.0 * scale).min(pill_w * 0.5);
+        let alpha_max: f64 = if hovered { 140.0 } else { 77.0 };
+
+        let cx = (w as f64) - margin_r - pill_w * 0.5;
+        let cy = (h as f64) * 0.5;
+        let half_w = pill_w * 0.5;
+        let half_h = pill_h * 0.5;
+
+        let y0 = ((cy - half_h - 2.0).floor() as i32).max(0);
+        let y1 = ((cy + half_h + 2.0).ceil() as i32).min(h);
+        for py in y0..y1 {
+            for px in 0..w {
+                let dx = ((px as f64 + 0.5) - cx).abs() - (half_w - radius).max(0.0);
+                let dy = ((py as f64 + 0.5) - cy).abs() - (half_h - radius).max(0.0);
+                let dist = (dx.max(0.0).hypot(dy.max(0.0)) + dx.min(0.0).max(dy.min(0.0)))
+                    - radius;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let a = (alpha_max * cov).round().clamp(1.0, 255.0) as u32;
+                    // 白色预乘透明度后，三个颜色通道均等于透明度。
+                    pixels[(py * w + px) as usize] = (a << 24) | (a << 16) | (a << 8) | a;
+                }
+            }
+        }
+    }
+}
+
+fn paint_pill_layered(state: &Mutex<EdgeState>, scale: f64) {
+    let (hwnd, win_x, win_y, w, h, suppressed, hide_indicator, hovered) = {
+        let st = state.lock();
+        (
+            HWND(st.hwnd as *mut c_void), st.win_x, st.win_y, st.win_w, st.win_h,
+            st.suppressed, st.hide_indicator, st.hovered,
+        )
+    };
     if hwnd.0.is_null() || w <= 0 || h <= 0 {
         return;
     }
@@ -493,40 +536,7 @@ fn paint_pill_layered(
         let old = SelectObject(mem_dc, hbmp);
         let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u32, (w * h) as usize);
 
-        if suppressed {
-            pixels.fill(0x00000000);
-        } else {
-            // 1/255 alpha so window receives hit-testing across full height
-            pixels.fill(0x01000000);
-
-            let pill_w = (7.0 * scale).max(3.0);
-            let pill_h = (if hovered { 96.0 } else { 76.0 }) * scale;
-            let margin_r = 1.5 * scale;
-            let radius = (4.0 * scale).min(pill_w * 0.5);
-            let alpha_max: f64 = if hovered { 140.0 } else { 77.0 };
-
-            let cx = (w as f64) - margin_r - pill_w * 0.5;
-            let cy = (h as f64) * 0.5;
-            let half_w = pill_w * 0.5;
-            let half_h = pill_h * 0.5;
-
-            let y0 = ((cy - half_h - 2.0).floor() as i32).max(0);
-            let y1 = ((cy + half_h + 2.0).ceil() as i32).min(h);
-            for py in y0..y1 {
-                for px in 0..w {
-                    let dx = ((px as f64 + 0.5) - cx).abs() - (half_w - radius).max(0.0);
-                    let dy = ((py as f64 + 0.5) - cy).abs() - (half_h - radius).max(0.0);
-                    let dist = (dx.max(0.0).hypot(dy.max(0.0)) + dx.min(0.0).max(dy.min(0.0)))
-                        - radius;
-                    let cov = (0.5 - dist).clamp(0.0, 1.0);
-                    if cov > 0.0 {
-                        let a = (alpha_max * cov).round().clamp(1.0, 255.0) as u32;
-                        // Premultiplied ARGB white: R=G=B=a
-                        pixels[(py * w + px) as usize] = (a << 24) | (a << 16) | (a << 8) | a;
-                    }
-                }
-            }
-        }
+        draw_edge_pixels(pixels, w, h, scale, suppressed, hide_indicator, hovered);
 
         let dst_pt = POINT { x: win_x, y: win_y };
         let sz = SIZE { cx: w, cy: h };
@@ -553,5 +563,55 @@ fn paint_pill_layered(
         let _ = SelectObject(mem_dc, old);
         let _ = DeleteObject(hbmp);
         let _ = DeleteDC(mem_dc);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_indicator_preserves_hit_testing_even_on_hover() {
+        let mut pixels = [0; 12 * 160];
+        for hovered in [false, true] {
+            draw_edge_pixels(&mut pixels, 12, 160, 1.0, false, false, hovered);
+            assert!(pixels.iter().any(|&p| p > 0x01000000));
+            draw_edge_pixels(&mut pixels, 12, 160, 1.0, false, true, hovered);
+            assert!(pixels.iter().all(|&p| p == 0x01000000));
+            for hidden in [false, true] {
+                draw_edge_pixels(&mut pixels, 12, 160, 1.0, true, hidden, hovered);
+                assert!(pixels.iter().all(|&p| p == 0));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "需要交互式 Windows 桌面，短暂创建右侧感应窗口"]
+    fn hidden_edge_window_receives_mouse_events() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WindowFromPoint};
+
+        let triggered = Arc::new(AtomicBool::new(false));
+        let flag = triggered.clone();
+        let edge = EdgeTriggerWindow::create(120, || false, move || {
+            flag.store(true, Ordering::SeqCst);
+        });
+        edge.show(true);
+        let (hwnd, point) = {
+            let st = edge.inner.lock();
+            assert!(st.hide_indicator && !st.suppressed);
+            let point = POINT { x: st.win_x + st.win_w - 1, y: st.win_y + st.win_h / 2 };
+            (HWND(st.hwnd as *mut c_void), point)
+        };
+        assert!(!hwnd.0.is_null());
+        unsafe {
+            assert_eq!(WindowFromPoint(point), hwnd);
+            SendMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
+            assert!(edge.inner.lock().hover_timer_active);
+            SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+            assert!(triggered.load(Ordering::SeqCst));
+            edge.hide();
+            assert_ne!(WindowFromPoint(point), hwnd);
+        }
     }
 }

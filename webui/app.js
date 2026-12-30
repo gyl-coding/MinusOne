@@ -71,6 +71,7 @@ const state = {
     language: "zh-CN",
     desktopAlwaysVisible: true,
     rightEdgeFloatEnabled: true,
+    hideEdgeIndicator: false,
     transparentBackground: true,
     autoHideOnMouseLeave: true,
     autoHideDelayMs: 400,
@@ -5132,6 +5133,8 @@ function syncAppearanceAndControls() {
 
   document.getElementById("swDesktopAlways")?.classList.toggle("on", !!state.settings.desktopAlwaysVisible);
   document.getElementById("swRightFloat")?.classList.toggle("on", !!state.settings.rightEdgeFloatEnabled);
+  document.getElementById("swHideEdgeIndicator")?.classList.toggle("on", !!state.settings.hideEdgeIndicator);
+  document.getElementById("rowHideEdgeIndicator")?.classList.toggle("is-disabled", !state.settings.rightEdgeFloatEnabled);
   document.getElementById("swAutoHide")?.classList.toggle("on", !!state.settings.autoHideOnMouseLeave);
   document.getElementById("swGameMode")?.classList.toggle("on", !!state.settings.gameModeEnabled);
   document.getElementById("swStartup")?.classList.toggle("on", !!state.startupEnabled);
@@ -5564,6 +5567,7 @@ document.getElementById("metricsMarks")?.addEventListener("click", e => {
 
 document.querySelectorAll(".sw-row[data-bool]").forEach(row => {
   row.addEventListener("click", e => {
+    if (row.classList.contains("is-disabled")) return;
     if (e.target.closest(".help-tip")) {
       e.stopPropagation();
       return;

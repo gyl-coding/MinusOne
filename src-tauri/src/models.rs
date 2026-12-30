@@ -269,6 +269,8 @@ pub struct AppSettings {
     pub desktop_always_visible: bool,
     #[serde(default = "default_true")]
     pub right_edge_float_enabled: bool,
+    #[serde(default)]
+    pub hide_edge_indicator: bool,
     #[serde(default = "default_hover_delay")]
     pub hover_trigger_delay_ms: i32,
     #[serde(default = "default_true")]
@@ -445,6 +447,7 @@ impl AppSettings {
             pin_mode: PinMode::DesktopLayer,
             desktop_always_visible: true,
             right_edge_float_enabled: true,
+            hide_edge_indicator: false,
             hover_trigger_delay_ms: 120,
             game_mode_enabled: true,
             transparent_background: true,
@@ -914,6 +917,20 @@ pub struct CalendarIcsEvent {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn edge_indicator_defaults_visible_and_keeps_preference_when_disabled() {
+        let mut legacy = serde_json::to_value(AppSettings::create_default()).unwrap();
+        assert_eq!(legacy["hideEdgeIndicator"], false);
+        legacy.as_object_mut().unwrap().remove("hideEdgeIndicator");
+        let mut settings: AppSettings = serde_json::from_value(legacy).unwrap();
+        assert!(!settings.hide_edge_indicator);
+        settings.hide_edge_indicator = true;
+        settings.right_edge_float_enabled = false;
+        let saved = serde_json::to_value(settings).unwrap();
+        let restored: AppSettings = serde_json::from_value(saved).unwrap();
+        assert!(!restored.right_edge_float_enabled && restored.hide_edge_indicator);
+    }
 
     #[test]
     fn widget_backgrounds_are_independent_of_layout_and_survive_reload() {

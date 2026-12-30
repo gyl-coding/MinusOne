@@ -759,6 +759,17 @@ const PHRASES = {
     "Всегда видна на уровне обоев рабочего стола",
   ],
   "右侧边缘滑出": ["右側邊緣滑出", "Right-Edge Slide-In", "右端スライド呼び出し", "오른쪽 가장자리 슬라이드", "Rechter Rand-Slide", "Glissement bord droit", "Deslizar borde derecho", "Вызов с правого края"],
+  "隐藏侧滑提示条": ["隱藏側滑提示條", "Hide edge indicator", "サイドバーの目印を隠す", "가장자리 표시줄 숨기기", "Randmarkierung ausblenden", "Masquer la barre latérale d’indication", "Ocultar indicador lateral", "Скрыть индикатор у края"],
+  "隐藏屏幕右侧的竖条，鼠标移至右边缘仍可唤出侧栏": [
+    "隱藏螢幕右側的直條，滑鼠移至右邊緣仍可叫出側欄",
+    "Hide the vertical bar. Move the pointer to the right edge to open the sidebar as usual.",
+    "右端の縦線を隠しても、画面の右端にカーソルを移動するとサイドバーを開けます",
+    "세로 막대를 숨겨도 마우스를 화면 오른쪽 끝으로 옮기면 사이드바가 열립니다",
+    "Auch ohne den Balken öffnet sich die Seitenleiste, wenn du die Maus an den rechten Rand bewegst.",
+    "Même sans la barre, placez le pointeur sur le bord droit pour ouvrir le panneau latéral.",
+    "Aunque ocultes la línea, podrás abrir el panel moviendo el cursor al borde derecho.",
+    "Даже если скрыть полоску, панель можно открыть, подведя курсор к правому краю экрана.",
+  ],
   "其他软件遮挡或全屏运行时，鼠标移至屏幕最右侧边缘即刻唤出": [
     "其他軟體遮擋或全螢幕執行時，滑鼠移至螢幕最右側邊緣即刻喚出",
     "Move cursor to the right screen edge to slide out over other apps",

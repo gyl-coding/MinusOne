@@ -3681,7 +3681,7 @@ body[data-license="pro"] .seg-pro-sup{
   font-weight: 650;
 }
 
-.ctl-row.is-disabled{ opacity: .45; pointer-events: none; }
+.ctl-row.is-disabled, .sw-row.is-disabled{ opacity: .45; pointer-events: none; }
 .sw-row{
   display: flex;
   align-items: center;
