@@ -1126,7 +1126,13 @@ body[data-theme="light"] .wxh-pop{ color: #007aff; }
   padding: 13px 15px;
 }
 .w-weather[data-size="Large"] .wx-temp{ font-size: 34px; }
-.w-weather[data-size="Large"] .wx-icon-box{ width: 40px; height: 40px; }
+.w-weather[data-size="Large"] .wx-head-r{ align-items: flex-end; }
+.w-weather[data-size="Large"] .wx-icon-box{
+  width: 64px;
+  height: 64px;
+  /* 利用图标上下留白，避免挤占逐时预报的空间。 */
+  margin-block: -4px;
+}
 .w-weather[data-size="Large"] .wx-hourly{
   margin-top: 6px;
   padding: 6px 0;
