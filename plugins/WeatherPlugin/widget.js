@@ -81,10 +81,12 @@ function getWeatherMood(codeStr) {
   return "sunny";
 }
 
-function renderWeatherSvg(codeStr, uid) {
+function renderWeatherSvg(codeStr, uid, main = false) {
   const c = parseInt(codeStr, 10) || 100;
   const sunId = `wxsun_${uid}`;
   const cldId = `wxcld_${uid}`;
+  // 仅收紧当前多云图标的留白，逐时和每日预报保留原来的比例。
+  const cloudViewBox = main ? "6 3 52 52" : "0 0 64 64";
 
   if (c === 150) {
     return `<svg viewBox="0 0 64 64">
@@ -96,7 +98,7 @@ function renderWeatherSvg(codeStr, uid) {
   }
 
   if (c >= 151 && c <= 153) {
-    return `<svg viewBox="0 0 64 64">
+    return `<svg viewBox="${cloudViewBox}">
       <path d="M35 12a13 13 0 1 0 8 22.5A11.5 11.5 0 0 1 35 12Z" fill="#f9c862"/>
       <defs><linearGradient id="${cldId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--wx-cld-hi)"/><stop offset="1" style="stop-color:var(--wx-cld-lo)"/></linearGradient></defs>
       <path d="M21 49h24a10 10 0 0 0 1.2-19.9A13.5 13.5 0 0 0 20 26.5a11 11 0 0 0 1 22.5Z" fill="url(#${cldId})" opacity=".95"/>
@@ -104,7 +106,7 @@ function renderWeatherSvg(codeStr, uid) {
   }
 
   if (c >= 101 && c <= 103) {
-    return `<svg viewBox="0 0 64 64">
+    return `<svg viewBox="${cloudViewBox}">
       <defs>
         <radialGradient id="${sunId}" cx="35%" cy="30%"><stop offset="0" stop-color="#ffe98a"/><stop offset="1" stop-color="#ff9f0a"/></radialGradient>
         <linearGradient id="${cldId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--wx-cld-hi)"/><stop offset="1" style="stop-color:var(--wx-cld-lo)"/></linearGradient>
@@ -171,6 +173,10 @@ function renderWeatherSvg(codeStr, uid) {
   </svg>`;
 }
 
+function formatHighLow(day) {
+  return day?.tempMax != null && day.tempMin != null ? `${day.tempMax}°/${day.tempMin}°` : "";
+}
+
 function formatHourSlot(fxTime, idx) {
   if (idx === 0) return "现在";
   const m = /T(\d{2}):/.exec(fxTime || "");
@@ -219,7 +225,7 @@ export function mount(el, ctx) {
         <div class="wx-head-r">
           <div class="wx-meta-r">
             <div class="wx-cond-r">--</div>
-            <div class="wx-hl-r">最高 --° 最低 --°</div>
+            <div class="wx-hl-r">--°/--°</div>
           </div>
           <div class="wx-icon-box" aria-hidden="true">
             <span class="wx-ico-svg"></span>
@@ -368,12 +374,12 @@ export function mount(el, ctx) {
     condREl.innerHTML = popNum >= 30
       ? `${safeText} · <em class="wx-pop-em">${popNum}%</em>`
       : safeText;
-    hlREl.textContent = days.length ? `最高 ${d0.tempMax}° 最低 ${d0.tempMin}°` : "";
-    icoSvgEl.innerHTML = renderWeatherSvg(cur.icon, `main_${instId}`);
+    hlREl.textContent = formatHighLow(d0);
+    icoSvgEl.innerHTML = renderWeatherSvg(cur.icon, `main_${instId}`, true);
 
     const extraInfo = popNum >= 30 ? `<em class="wx-pop-em">降水 ${popNum}%</em>` : `湿度 ${esc(cur.humidity ?? d0.humidity)}%`;
     smallL1.innerHTML = `<b>${safeText}</b> · ${extraInfo}`;
-    smallL2.textContent = days.length ? `最高 ${d0.tempMax}° · 最低 ${d0.tempMin}°` : "";
+    smallL2.textContent = formatHighLow(d0);
 
     const allHours = data.hourly || [];
     const isMed = ctx.instance.size === "Medium" && days.length > 1;
@@ -394,7 +400,7 @@ export function mount(el, ctx) {
       const tmrHtml = `<div class="wxh-col wxh-tmr" title="明天：${esc(tmr.textDay || "")}">
         <span class="wxh-t">明天</span>
         <span class="wxh-ic">${renderWeatherSvg(tmr.iconDay, `tmr_${instId}`)}</span>
-        <span class="wxh-v">${esc(tmr.tempMin)}°/${esc(tmr.tempMax)}°</span>
+        <span class="wxh-v">${esc(formatHighLow(tmr))}</span>
       </div>`;
       hourlyEl.innerHTML = hoursHtml + tmrHtml;
     } else {
