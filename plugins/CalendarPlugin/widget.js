@@ -278,7 +278,7 @@ export function mount(el, ctx) {
       </div>
       <div class="cal-side">
         <div class="cal-today-lunar"></div>
-        <div class="cal-events"></div>
+        <div class="cal-events" role="group" aria-label="近期日程与节假日"></div>
       </div>
     </div>`);
 
@@ -318,7 +318,7 @@ export function mount(el, ctx) {
     }
     if (Array.isArray(cfg.icsEvents)) {
       for (const ev of cfg.icsEvents) {
-        if (!ev || !ev.date) continue;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ev?.date)) continue;
         const existing = map.get(ev.date);
         map.set(ev.date, {
           name: ev.summary || existing?.name || "",
@@ -347,10 +347,31 @@ export function mount(el, ctx) {
       const target = new Date(yy, mm - 1, dd);
       const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       const diffDays = Math.round((target - today0) / 86400000);
-      list.push({ date: `${mm}月${dd}日`, name: baseName, diffDays });
+      list.push({ day: k, date: `${mm}月${dd}日`, name: baseName, diffDays });
       if (list.length >= 24) break;
     }
     return list;
+  }
+
+  function renderUpcoming(agenda, holidays, todayKey, compact) {
+    root.classList.toggle("has-upcoming", agenda.length > 0);
+    if (compact && !agenda.length) {
+      eventsEl.replaceChildren();
+      return;
+    }
+    // 前两项分别预留给最近的日程和节假日，避免其中一类挤出可见区。
+    const list = [agenda[0], holidays[0]].filter(Boolean);
+    list.push(...agenda.slice(1).concat(holidays.slice(1)).sort((a, b) => a.day.localeCompare(b.day)));
+    eventsEl.innerHTML = list.map(({ day, name, date, diffDays, time }) => {
+      const [, m, d] = day.split("-").map(Number);
+      const when = day === todayKey ? "今天" : compact ? `${m}/${d}` : `${m}月${d}日`;
+      const detail = time ? `${when} ${time}` : date;
+      const countdown = diffDays === 0 ? "今天" : `${diffDays}天`;
+      return `<button type="button" class="cal-ev-item${time ? " is-agenda" : ""}" data-day="${esc(day)}">
+        <span class="cal-ev-name"><span>${esc(name)}</span><em>${esc(detail)}</em></span>
+        ${time ? "" : `<b class="cal-ev-days">${countdown}</b>`}
+      </button>`;
+    }).join("") || '<div class="cal-ev-empty">近期暂无日程和节假日</div>';
   }
 
   function render() {
@@ -365,17 +386,23 @@ export function mount(el, ctx) {
     const size = ctx.instance.size;
     const todayKey = formatYmd(now.getFullYear(), now.getMonth(), today);
     const forDate = ctx.getAgenda?.() || (() => []);
-    addBtn.dataset.day = size === "Slim" ? todayKey : selectedYmd || (isCurrentMonth ? todayKey : formatYmd(y, m, 1));
+    addBtn.dataset.day = selectedYmd || (isCurrentMonth ? todayKey : formatYmd(y, m, 1));
     root.classList.toggle("viewing-day", viewingDay);
     const evMap = buildEventMap();
     if (viewingDay) {
       const day = addBtn.dataset.day;
       renderDay(day, forDate(day), evMap.get(day));
       if (!supportsWeek()) return;
+    } else {
+      const holidays = findUpcomingHolidays(evMap, now);
+      const agenda = forDate.upcoming?.(todayKey) || [];
+      renderUpcoming(agenda, holidays, todayKey, !supportsWeek());
+      if (size === "Slim" && !agenda.length) {
+        const next = holidays[0];
+        const text = next && (next.diffDays ? `${next.name} ${next.diffDays}天后` : `今天 · ${next.name}`);
+        slimSubEl.textContent = [`农历${getLunarInfo(now).full}`, text].filter(Boolean).join(" · ");
+      }
     }
-    const lunarNow = getLunarInfo(now);
-    const upcoming = findUpcomingHolidays(evMap, now);
-    const daily = forDate(todayKey);
 
     if (size === "Slim") {
       monthEl.innerHTML = `${now.getMonth() + 1}月${now.getDate()}日`;
@@ -384,16 +411,14 @@ export function mount(el, ctx) {
     }
     yearEl.textContent = WD_SHORT[now.getDay()];
 
-    const nextText = upcoming.length
-      ? (upcoming[0].diffDays === 0 ? `今天 · ${upcoming[0].name}` : `${upcoming[0].name} ${upcoming[0].diffDays}天后`)
-      : `农历${lunarNow.full}`;
-    slimSubEl.textContent = daily.length ? `${daily[0].time} ${daily[0].item.text}` : `农历${lunarNow.full} · ${nextText}`;
+    if (size === "Slim") return;
 
     const first = new Date(y, m, 1);
     const startIdx = (first.getDay() + 6) % 7;
     const days = new Date(y, m + 1, 0).getDate();
     const rest = (7 - ((startIdx + days) % 7)) % 7;
     const totalCells = startIdx + days + rest;
+    gridEl.classList.toggle("six-weeks", !viewingDay && totalCells === 42);
 
     const selectedIndex = startIdx + Number(addBtn.dataset.day.slice(-2)) - 1;
     const firstCell = viewingDay ? Math.floor(selectedIndex / 7) * 7 : 0;
@@ -464,18 +489,7 @@ export function mount(el, ctx) {
     todayLunarEl.innerHTML = `
       <div class="cal-tl-main">${esc(focusHeader)}</div>
       <div class="cal-tl-sub">${esc(focusSub)}</div>`;
-
-    if (upcoming.length) {
-      eventsEl.innerHTML = upcoming.map(u => `
-        <div class="cal-ev-item">
-          <div class="cal-ev-name">${esc(u.name)}<em>${esc(u.date)}</em></div>
-          <b class="cal-ev-days">${u.diffDays === 0 ? "今天" : `${u.diffDays}天`}</b>
-        </div>`).join("");
-    } else {
-      eventsEl.innerHTML = `<div class="cal-ev-empty">近期暂无节假日日程</div>`;
-    }
   }
-
 
   const addBtn = root.querySelector(".cal-add");
   addBtn.onclick = e => {
@@ -486,6 +500,10 @@ export function mount(el, ctx) {
     e.stopPropagation();
     if (ctx.isEditing()) return;
     viewingDay = false;
+    if (ctx.instance.size === "Slim") {
+      selectedYmd = "";
+      viewOffsetMonths = 0;
+    }
     render();
   };
   root.querySelector(".cal-left").addEventListener("click", e => {
@@ -512,17 +530,33 @@ export function mount(el, ctx) {
     if (!ymd) return;
     selectDate(ymd);
   });
+  eventsEl.addEventListener("click", e => {
+    const button = e.target.closest(".cal-ev-item");
+    if (!button || ctx.isEditing()) return;
+    e.stopPropagation();
+    selectDate(button.dataset.day);
+  });
+  let lastStep = -Infinity;
   eventsEl.addEventListener("wheel", e => {
-    if (ctx.instance.size === "Large" && eventsEl.scrollWidth > eventsEl.clientWidth + 1) {
+    if (ctx.instance.size !== "Medium" && eventsEl.scrollWidth > eventsEl.clientWidth + 1) {
       let dy = e.deltaY;
       let dx = e.deltaX;
       if (e.deltaMode === 1) { dy *= 32; dx *= 32; }
       else if (e.deltaMode === 2) { dy *= 240; dx *= 240; }
       const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
       if (Math.abs(delta) > 0.1) {
-        eventsEl.scrollLeft += delta;
         e.preventDefault();
         e.stopPropagation();
+        if (ctx.instance.size === "Large") {
+          eventsEl.scrollLeft += delta;
+        } else if (eventsEl.childElementCount > 1) {
+          // 细、小卡片一次显示一条，按整项滚动，避免小幅滚轮被吸附回原位。
+          const now = performance.now();
+          if (now - lastStep < 100) return;
+          lastStep = now;
+          const step = eventsEl.children[1].offsetLeft - eventsEl.children[0].offsetLeft;
+          eventsEl.scrollLeft += Math.sign(delta) * step;
+        }
       }
     }
   }, { passive: false });

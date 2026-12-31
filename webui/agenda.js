@@ -34,10 +34,26 @@ function firstDate({ start, days }) {
 
 export function indexAgenda(items) {
   const records = agendaRecords(items).sort((a, b) => a.time.localeCompare(b.time));
-  return day => {
+  const forDate = day => {
     const wd = weekday(day);
     return records.filter(r => r.days ? day >= r.start && r.days.includes(wd) : day === r.start);
   };
+  // 预览只列未完成日程，每组重复日程取下一次，按日详情仍保留已完成项。
+  forDate.upcoming = from => {
+    const list = [];
+    for (const { item, days, start, time } of records) {
+      if (!days && (item.done || start < from)) continue;
+      let day = days ? firstDate({ start: start > from ? start : from, days }) : start;
+      if (days && item.done && item.doneDate === day) {
+        const next = new Date(day + "T12:00");
+        next.setDate(next.getDate() + 1);
+        day = firstDate({ start: ymd(next), days });
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day)) list.push({ day, time, name: item.text });
+    }
+    return list.sort((a, b) => a.day.localeCompare(b.day));
+  };
+  return forDate;
 }
 
 // 内嵌在插件设置中。宿主刷新订阅或切换主题时复用节点，保留尚未提交的表单。

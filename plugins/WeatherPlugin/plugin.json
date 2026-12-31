@@ -2,7 +2,7 @@
   "id": "plugin.weather",
   "name": "天气",
   "description": "实时天气与逐时、未来五日温度预报，支持添加多个城市并在卡片上切换",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "gyl",
   "contact": "https://github.com/gyl-coding/MinusOne/issues",
   "repository": "https://github.com/gyl-coding/MinusOne",

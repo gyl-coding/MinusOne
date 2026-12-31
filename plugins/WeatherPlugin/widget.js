@@ -196,15 +196,20 @@ export function mount(el, ctx) {
       <div class="wx-head">
         <div class="wx-head-l">
           <div class="wx-city-row">
-          <button type="button" class="wx-city-btn" title="我的城市">
-            <span class="wx-city-txt">上海</span>
-            <svg class="wx-pin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-4.2 4.5-7.8A4.5 4.5 0 0 0 3.5 6.2C3.5 9.8 8 14 8 14Z"/><circle cx="8" cy="6.2" r="1.5"/></svg>
-          </button>
-          <button type="button" class="wx-city-next" title="切换城市" aria-label="切换城市" hidden>
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 6h14l-3.5-3.5M17 14H3l3.5 3.5"/>
-            </svg>
-          </button>
+            <button type="button" class="wx-city-btn">
+              <span class="wx-city-txt">上海</span>
+              <svg class="wx-pin" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 14s4.5-4.2 4.5-7.8A4.5 4.5 0 0 0 3.5 6.2C3.5 9.8 8 14 8 14Z"/><circle cx="8" cy="6.2" r="1.5"/></svg>
+            </button>
+            <button type="button" class="wx-city-next" aria-label="切换城市" hidden>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h14l-3.5-3.5M17 14H3l3.5 3.5"/>
+              </svg>
+            </button>
+            <button type="button" class="wx-refresh-btn" aria-label="刷新">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 10a8.2 8.2 0 1 0-1 6M20 4v6h-6"/>
+              </svg>
+            </button>
           </div>
           <div class="wx-temp-row">
             <span class="wx-temp">--°</span>
@@ -216,16 +221,8 @@ export function mount(el, ctx) {
             <div class="wx-cond-r">--</div>
             <div class="wx-hl-r">最高 --° 最低 --°</div>
           </div>
-          <div class="wx-icon-box" title="点击刷新天气">
+          <div class="wx-icon-box" aria-hidden="true">
             <span class="wx-ico-svg"></span>
-            <span class="wx-ico-spin" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 0 0-15.3-6.4L3 8"/>
-                <path d="M3 3v5h5"/>
-                <path d="M3 12a9 9 0 0 0 15.3 6.4L21 16"/>
-                <path d="M21 21v-5h-5"/>
-              </svg>
-            </span>
           </div>
         </div>
       </div>
@@ -246,7 +243,7 @@ export function mount(el, ctx) {
   const slimCondEl = el.querySelector(".wx-slim-cond");
   const condREl = el.querySelector(".wx-cond-r");
   const hlREl = el.querySelector(".wx-hl-r");
-  const iconBox = el.querySelector(".wx-icon-box");
+  const refreshBtn = el.querySelector(".wx-refresh-btn");
   const icoSvgEl = el.querySelector(".wx-ico-svg");
   const refreshTipEl = el.querySelector(".wx-refresh-tip");
   const smallL1 = el.querySelector(".wx-small-line1");
@@ -321,7 +318,7 @@ export function mount(el, ctx) {
     if (!ctx.isEditing()) ctx.weather?.nextCity?.();
   });
 
-  iconBox.addEventListener("click", e => {
+  refreshBtn.addEventListener("click", e => {
     e.stopPropagation();
     if (ctx.isEditing() || refreshing) return;
     startRefreshing();
@@ -336,13 +333,11 @@ export function mount(el, ctx) {
       const current = cities.findIndex(c => c.id === cityMeta.locationId);
       const next = cities[(current + 1) % cities.length];
       const label = ctx.t?.("切换城市") || "切换城市";
-      nextBtn.title = [label, next.adm2 && next.adm2 !== next.name && next.adm2, next.name].filter(Boolean).join(" · ");
-      nextBtn.setAttribute("aria-label", nextBtn.title);
+      nextBtn.setAttribute("aria-label", [label, next.name].join(" · "));
     }
     const cName = cityMeta.cityName || "上海";
-    const pName = cityMeta.parentCity;
-    cityBtn.title = [pName && pName !== cName && pName, cName, ctx.t?.("我的城市") || "我的城市"].filter(Boolean).join(" · ");
-    cityTxt.textContent = (ctx.instance.size === "Large" && pName && pName !== cName) ? `${pName} · ${cName}` : cName;
+    cityTxt.textContent = cName;
+    cityBtn.setAttribute("aria-label", `${cName} · ${ctx.t?.("我的城市") || "我的城市"}`);
     const snapshot = wx || ctx.weather?.getData?.();
     // 实际卡片等到对应城市的数据再显示温度，示例天气只用于组件库预览。
     const data = snapshot?.locationId === cityMeta.locationId ? snapshot :
@@ -351,7 +346,7 @@ export function mount(el, ctx) {
       tempEl.textContent = "--°";
       for (const node of [slimCondEl, condREl, hlREl, smallL1, smallL2, hourlyEl, dailyEl, pillsEl]) node.replaceChildren();
       delete el.dataset.wxMood;
-      icoSvgEl.innerHTML = el.querySelector(".wx-ico-spin").innerHTML;
+      icoSvgEl.replaceChildren();
       if (meta?.ok === false) stopRefreshing(false, true);
       else if (!refreshing) startRefreshing();
       return;
