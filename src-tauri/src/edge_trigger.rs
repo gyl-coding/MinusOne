@@ -1,6 +1,5 @@
 use crate::win32::{
     get_cursor_pos_px, is_mouse_button_down, primary_screen_metrics, promote_topmost,
-    set_click_through,
 };
 use parking_lot::Mutex;
 use std::ffi::c_void;
@@ -14,31 +13,61 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HDC,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, KillTimer, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowLongPtrW, KillTimer,
     RegisterClassExW, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_HAND, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DISPLAYCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_HOVER: usize = 1;
+const SAMPLE_MS: u32 = 32;
+const EDGE_WIDTH_PX: i32 = 2;
+
+#[derive(Default)]
+enum Hover {
+    #[default]
+    Outside,
+    Pending(Instant),
+    BlockedUntilLeave,
+}
+
+impl Hover {
+    fn sample(&mut self, inside: bool, pressed: bool, now: Instant, delay: Duration) -> bool {
+        if !inside {
+            *self = Self::Outside;
+        } else if pressed {
+            // 拖动滚动条后即使松手仍停在边缘，也必须移出再进入。
+            *self = Self::BlockedUntilLeave;
+        } else {
+            match self {
+                Self::Outside => *self = Self::Pending(now),
+                Self::Pending(start) if now.duration_since(*start) >= delay => {
+                    *self = Self::BlockedUntilLeave;
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+fn in_edge(x: i32, y: i32, right: i32, top: i32, bottom: i32) -> bool {
+    (right - EDGE_WIDTH_PX..right).contains(&x) && (top..bottom).contains(&y)
+}
 
 struct EdgeState {
     hwnd: isize,
-    delay_ms: u32,
+    delay: Duration,
     visible: bool,
     hide_indicator: bool,
-    hovered: bool,
-    tracking_leave: bool,
-    cursor_at_edge_active: bool,
-    hover_timer_active: bool,
+    hover: Hover,
     suppressed: bool,
     last_fg_hwnd: isize,
     fg_changed_at: Option<Instant>,
-    prev_cx: i32,
     win_x: i32,
     win_y: i32,
     win_w: i32,
@@ -58,20 +87,15 @@ impl EdgeTriggerWindow {
         should_suppress: impl Fn() -> bool + Send + Sync + 'static,
         on_triggered: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let clamped_delay = delay_ms.clamp(40, 1000) as u32;
         let state = Arc::new(Mutex::new(EdgeState {
             hwnd: 0,
-            delay_ms: clamped_delay,
+            delay: Duration::from_millis(delay_ms.clamp(40, 1000) as u64),
             visible: false,
             hide_indicator: false,
-            hovered: false,
-            tracking_leave: false,
-            cursor_at_edge_active: false,
-            hover_timer_active: false,
-            suppressed: false,
+            hover: Hover::Outside,
+            suppressed: true,
             last_fg_hwnd: 0,
             fg_changed_at: None,
-            prev_cx: 0,
             win_x: 0,
             win_y: 0,
             win_w: 8,
@@ -83,20 +107,19 @@ impl EdgeTriggerWindow {
         unsafe {
             let hinst = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
             let class_name: Vec<u16> = "MinusOneEdgeTriggerWnd\0".encode_utf16().collect();
-            let hand_cursor = LoadCursorW(None, IDC_HAND).unwrap_or_default();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(edge_wnd_proc),
                 hInstance: hinst.into(),
-                hCursor: hand_cursor,
                 lpszClassName: PCWSTR(class_name.as_ptr()),
                 ..Default::default()
             };
             let _ = RegisterClassExW(&wc);
 
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT,
                 PCWSTR(class_name.as_ptr()),
                 PCWSTR::null(),
                 WS_POPUP,
@@ -119,7 +142,7 @@ impl EdgeTriggerWindow {
         }
 
         let et = Self { inner: state };
-        et.reposition();
+        Self::reposition(&et.inner);
         et
     }
 
@@ -133,7 +156,7 @@ impl EdgeTriggerWindow {
             st.hide_indicator = hide_indicator;
             HWND(st.hwnd as *mut c_void)
         };
-        self.reposition();
+        Self::reposition(&self.inner);
         self.refresh_suppression_state();
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -148,10 +171,8 @@ impl EdgeTriggerWindow {
                 return;
             }
             st.visible = false;
-            st.tracking_leave = false;
-            st.hovered = false;
-            st.cursor_at_edge_active = false;
-            st.hover_timer_active = false;
+            st.hover = Hover::Outside;
+            st.suppressed = true;
             HWND(st.hwnd as *mut c_void)
         };
         unsafe {
@@ -160,9 +181,10 @@ impl EdgeTriggerWindow {
         }
     }
 
-    pub fn reposition(&self) {
+    fn reposition(state: &Mutex<EdgeState>) {
         let m = primary_screen_metrics();
         let top_safe_px = (42.0 * m.scale_y).round() as i32;
+        // 这是提示条的绘制宽度，悬停判断只用最右侧两个物理像素。
         let w_px = ((12.0 * m.scale_x).round() as i32).max(12);
         let x_px = m.screen_right_px - w_px;
         let y_px = m.work_top_px + top_safe_px;
@@ -170,7 +192,10 @@ impl EdgeTriggerWindow {
         let h_px = (bottom_px - y_px).max(120);
 
         let hwnd = {
-            let mut st = self.inner.lock();
+            let mut st = state.lock();
+            if st.win_x + st.win_w != m.screen_right_px || st.win_y != y_px {
+                st.hover = Hover::Outside;
+            }
             st.win_x = x_px;
             st.win_y = y_px;
             st.win_w = w_px;
@@ -190,130 +215,98 @@ impl EdgeTriggerWindow {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
-            paint_pill_layered(&self.inner, m.scale_x);
+            paint_pill_layered(state, m.scale_x);
         }
     }
 
     pub fn refresh_suppression_state(&self) {
-        let (hwnd, visible, delay_ms, sup_fn) = {
+        let (hwnd, sup_fn) = {
             let st = self.inner.lock();
             if st.hwnd == 0 || !st.visible {
                 return;
             }
-            (
-                HWND(st.hwnd as *mut c_void),
-                st.visible,
-                st.delay_ms,
-                st.should_suppress.clone(),
-            )
+            (HWND(st.hwnd as *mut c_void), st.should_suppress.clone())
         };
-        if !visible {
-            return;
-        }
-        // Evaluate outside self.inner.lock() to prevent lock-order inversion or reentrancy deadlocks
+        // 遮挡检测可能回调侧栏，不能持有窗口锁。
         let suppress = sup_fn();
         let cur_fg = unsafe { GetForegroundWindow().0 as isize };
-
-        let m = primary_screen_metrics();
-        if suppress {
-            let changed = {
-                let mut st = self.inner.lock();
-                if cur_fg != 0 {
-                    st.last_fg_hwnd = cur_fg;
-                }
-                if st.hover_timer_active {
-                    unsafe {
-                        let _ = KillTimer(hwnd, TIMER_HOVER);
-                    }
-                    st.hover_timer_active = false;
-                }
-                st.cursor_at_edge_active = false;
-                st.hovered = false;
-                let ch = !st.suppressed;
-                st.suppressed = true;
-                ch
-            };
-            set_click_through(hwnd, true);
-            if changed {
-                paint_pill_layered(&self.inner, m.scale_x);
-            }
-            return;
-        }
-
-        let need_promote = {
+        let (changed, fg_changed) = {
             let mut st = self.inner.lock();
             let fg_changed = cur_fg != 0 && cur_fg != st.last_fg_hwnd;
-            if cur_fg != 0 {
-                st.last_fg_hwnd = cur_fg;
-            }
             if fg_changed {
+                st.last_fg_hwnd = cur_fg;
                 st.fg_changed_at = Some(Instant::now());
             }
-            let was_sup = st.suppressed;
-            was_sup || fg_changed
+            let changed = st.suppressed != suppress;
+            st.suppressed = suppress;
+            if suppress || (fg_changed && matches!(st.hover, Hover::Pending(_))) {
+                st.hover = Hover::Outside;
+            }
+            (changed, fg_changed)
         };
-        set_click_through(hwnd, false);
-        if need_promote {
-            promote_topmost(hwnd);
-        }
-
-        let (cx, cy) = get_cursor_pos_px();
-        let min_y = m.work_top_px + (42.0 * m.scale_y).round() as i32;
-        let max_y = m.work_bottom_px.max(m.screen_bottom_px);
-        let edge_tol_px = ((12.0 * m.scale_x).round() as i32).max(12);
-        let leave_tol_px = ((36.0 * m.scale_x).round() as i32).max(36);
-        let swipe_delta_px = ((10.0 * m.scale_x).round() as i32).max(10);
-        let mouse_down = is_mouse_button_down();
-        let at_right_edge = !mouse_down
-            && cx >= m.screen_right_px - edge_tol_px
-            && cx <= m.screen_right_px + 4
-            && cy >= min_y
-            && cy <= max_y;
-
-        let mut repaint = false;
-        {
-            let mut st = self.inner.lock();
-            let in_fg_cooldown = st
-                .fg_changed_at
-                .map(|t| t.elapsed() < Duration::from_millis(200))
-                .unwrap_or(false);
-            let dx = if in_fg_cooldown { 0 } else { cx - st.prev_cx };
-            st.prev_cx = cx;
-            if st.suppressed {
-                st.suppressed = false;
-                repaint = true;
-            }
-            if at_right_edge && !in_fg_cooldown {
-                if !st.cursor_at_edge_active && !st.hover_timer_active {
-                    st.cursor_at_edge_active = true;
-                    st.hovered = true;
-                    st.hover_timer_active = true;
-                    // Fast trigger on intentional rightward swipe, normal delay on slow hover
-                    let fast_delay = if dx >= swipe_delta_px {
-                        40
-                    } else {
-                        delay_ms.min(85)
-                    };
-                    unsafe {
-                        let _ = SetTimer(hwnd, TIMER_HOVER, fast_delay, None);
-                    }
-                    repaint |= !st.hide_indicator;
+        if changed {
+            unsafe {
+                if suppress {
+                    let _ = KillTimer(hwnd, TIMER_HOVER);
+                } else {
+                    let _ = SetTimer(hwnd, TIMER_HOVER, SAMPLE_MS, None);
                 }
-            } else if st.cursor_at_edge_active && (mouse_down || cx < m.screen_right_px - leave_tol_px) {
-                st.cursor_at_edge_active = false;
-                st.hovered = false;
-                if st.hover_timer_active {
-                    unsafe {
-                        let _ = KillTimer(hwnd, TIMER_HOVER);
-                    }
-                    st.hover_timer_active = false;
-                }
-                repaint |= !st.hide_indicator;
             }
         }
+        if changed || fg_changed {
+            paint_pill_layered(&self.inner, primary_screen_metrics().scale_x);
+            if !suppress {
+                promote_topmost(hwnd);
+            }
+        }
+    }
+}
 
-        if repaint {
-            paint_pill_layered(&self.inner, m.scale_x);
+// 分层窗口始终穿透鼠标，点击和拖动直接交给下方程序。只在边缘复核遮挡状态。
+fn sample_hover(state: &Mutex<EdgeState>) {
+    let (x, y) = get_cursor_pos_px();
+    // 高位表示仍在按下，低位辅助识别两次采样间已经松开的短按。
+    let pressed = unsafe {
+        let left = GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16;
+        let right = GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16;
+        (left | right) & 0x8001 != 0
+    };
+    let (repaint, callbacks) = {
+        let mut st = state.lock();
+        if !st.visible || st.suppressed {
+            return;
+        }
+        let inside = in_edge(x, y, st.win_x + st.win_w, st.win_y, st.win_y + st.win_h);
+        let cooling = st
+            .fg_changed_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(200));
+        let was_pending = matches!(st.hover, Hover::Pending(_));
+        let delay = st.delay;
+        let trigger = if cooling && !pressed && inside {
+            false
+        } else {
+            st.hover.sample(inside, pressed, Instant::now(), delay)
+        };
+        let repaint = !st.hide_indicator && was_pending != matches!(st.hover, Hover::Pending(_));
+        let callbacks = trigger.then(|| (st.should_suppress.clone(), st.on_triggered.clone()));
+        (repaint, callbacks)
+    };
+    if repaint {
+        paint_pill_layered(state, primary_screen_metrics().scale_x);
+    }
+    if let Some((suppress, trigger)) = callbacks {
+        if suppress() || is_mouse_button_down() {
+            return;
+        }
+        let (x, y) = get_cursor_pos_px();
+        let still_inside = {
+            let st = state.lock();
+            st.visible
+                && !st.suppressed
+                && in_edge(x, y, st.win_x + st.win_w, st.win_y, st.win_y + st.win_h)
+        };
+        if still_inside {
+            trigger();
         }
     }
 }
@@ -324,128 +317,17 @@ unsafe extern "system" fn edge_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Mutex<EdgeState>;
-    if ptr.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    if msg == WM_DISPLAYCHANGE || (msg == WM_TIMER && wparam.0 == TIMER_HOVER) {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Mutex<EdgeState>;
+        if !ptr.is_null() {
+            if msg == WM_DISPLAYCHANGE {
+                EdgeTriggerWindow::reposition(&*ptr);
+            } else {
+                sample_hover(&*ptr);
+            }
+        }
+        return LRESULT(0);
     }
-    let state_mutex = &*ptr;
-
-    match msg {
-        WM_SETCURSOR => {
-            if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
-                windows::Win32::UI::WindowsAndMessaging::SetCursor(cur);
-                return LRESULT(1);
-            }
-        }
-        WM_MOUSEMOVE => {
-            // 进入触发区域时复核一次，避免每个像素移动都重新枚举窗口。
-            let sup_fn = {
-                let st = state_mutex.lock();
-                if !st.visible || (st.tracking_leave && st.hover_timer_active) {
-                    return LRESULT(0);
-                }
-                st.should_suppress.clone()
-            };
-            if !sup_fn() && !is_mouse_button_down() {
-                let mut repaint = false;
-                {
-                    let mut st = state_mutex.lock();
-                    if !st.tracking_leave {
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
-                        let _ = TrackMouseEvent(&mut tme);
-                        st.tracking_leave = true;
-                    }
-                    if !st.hovered || !st.hover_timer_active {
-                        st.hovered = true;
-                        st.hover_timer_active = true;
-                        let (cx, _) = get_cursor_pos_px();
-                        let fast = cx - st.prev_cx >= 10 && st.fg_changed_at
-                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(200));
-                        st.prev_cx = cx;
-                        let delay = if fast { 40 } else { st.delay_ms };
-                        let _ = SetTimer(hwnd, TIMER_HOVER, delay, None);
-                        repaint = !st.hide_indicator;
-                    }
-                }
-                if repaint {
-                    let m = primary_screen_metrics();
-                    paint_pill_layered(state_mutex, m.scale_x);
-                }
-            }
-            return LRESULT(0);
-        }
-        WM_MOUSELEAVE => {
-            let m = primary_screen_metrics();
-            let (cx, _) = get_cursor_pos_px();
-            let leave_tol_px = ((36.0 * m.scale_x).round() as i32).max(36);
-            let really_left = cx < m.screen_right_px - leave_tol_px;
-            let mut repaint = false;
-            {
-                let mut st = state_mutex.lock();
-                st.tracking_leave = false;
-                if really_left {
-                    st.cursor_at_edge_active = false;
-                    if st.hover_timer_active {
-                        let _ = KillTimer(hwnd, TIMER_HOVER);
-                        st.hover_timer_active = false;
-                    }
-                    if st.hovered {
-                        st.hovered = false;
-                        repaint = !st.hide_indicator;
-                    }
-                }
-            }
-            if repaint {
-                paint_pill_layered(state_mutex, m.scale_x);
-            }
-            return LRESULT(0);
-        }
-        WM_LBUTTONUP => {
-            let (sup_fn, trig_fn) = {
-                let mut st = state_mutex.lock();
-                if st.hover_timer_active {
-                    let _ = KillTimer(hwnd, TIMER_HOVER);
-                    st.hover_timer_active = false;
-                }
-                (st.should_suppress.clone(), st.on_triggered.clone())
-            };
-            // IMPORTANT: invoke callbacks AFTER releasing state_mutex to avoid reentrant UI-thread deadlock!
-            if !sup_fn() {
-                trig_fn();
-            }
-            return LRESULT(0);
-        }
-        WM_TIMER => {
-            let id = wparam.0;
-            if id == TIMER_HOVER {
-                let (sup_fn, trig_fn) = {
-                    let mut st = state_mutex.lock();
-                    let _ = KillTimer(hwnd, TIMER_HOVER);
-                    st.hover_timer_active = false;
-                    st.cursor_at_edge_active = false;
-                    (st.should_suppress.clone(), st.on_triggered.clone())
-                };
-                // IMPORTANT: invoke callbacks AFTER releasing state_mutex to avoid reentrant UI-thread deadlock!
-                let (cx, cy) = get_cursor_pos_px();
-                let inside = {
-                    let st = state_mutex.lock();
-                    st.visible && cx >= st.win_x - 2 * st.win_w && cx <= st.win_x + st.win_w + 4
-                        && cy >= st.win_y && cy < st.win_y + st.win_h
-                };
-                if inside && !is_mouse_button_down() && !sup_fn() {
-                    trig_fn();
-                }
-            }
-            return LRESULT(0);
-        }
-        _ => {}
-    }
-
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -458,8 +340,7 @@ fn draw_edge_pixels(
     hide_indicator: bool,
     hovered: bool,
 ) {
-    // 隐藏提示条时保留 1/255 的透明度，让整个感应区仍能接收鼠标事件。
-    pixels.fill(if suppressed { 0 } else { 0x01000000 });
+    pixels.fill(0);
     if !suppressed && !hide_indicator {
         let pill_w = (7.0 * scale).max(3.0);
         let pill_h = (if hovered { 96.0 } else { 76.0 }) * scale;
@@ -496,7 +377,7 @@ fn paint_pill_layered(state: &Mutex<EdgeState>, scale: f64) {
         let st = state.lock();
         (
             HWND(st.hwnd as *mut c_void), st.win_x, st.win_y, st.win_w, st.win_h,
-            st.suppressed, st.hide_indicator, st.hovered,
+            st.suppressed, st.hide_indicator, matches!(st.hover, Hover::Pending(_)),
         )
     };
     if hwnd.0.is_null() || w <= 0 || h <= 0 {
@@ -571,25 +452,117 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_indicator_preserves_hit_testing_even_on_hover() {
+    fn only_two_physical_columns_can_start_hover() {
+        for right in [1920, 2560, 3840] {
+            assert!(!in_edge(right - 3, 476, right, 74, 1600));
+            assert!(in_edge(right - 2, 74, right, 74, 1600));
+            assert!(in_edge(right - 1, 1599, right, 74, 1600));
+            assert!(!in_edge(right, 476, right, 74, 1600));
+            assert!(!in_edge(right - 1, 73, right, 74, 1600));
+            assert!(!in_edge(right - 1, 1600, right, 74, 1600));
+        }
+    }
+
+    #[test]
+    fn click_or_drag_requires_leaving_and_hovering_again() {
+        for already_dragging in [false, true] {
+            let start = Instant::now();
+            let mut hover = Hover::Outside;
+            let mut tick = |ms, inside, pressed| {
+                hover.sample(
+                    inside, pressed, start + Duration::from_millis(ms), Duration::from_millis(120),
+                )
+            };
+            assert!(!tick(0, true, already_dragging));
+            assert!(!tick(90, true, true));
+            assert!(!tick(250, true, false));
+            assert!(!tick(600, true, false));
+            assert!(!tick(610, false, false));
+            assert!(!tick(620, true, false));
+            assert!(!tick(739, true, false));
+            assert!(tick(740, true, false));
+            assert!(!tick(900, true, false));
+        }
+    }
+
+    #[test]
+    fn leaving_before_deadline_cancels_hover() {
+        let mut hover = Hover::Outside;
+        let now = Instant::now();
+        let delay = Duration::from_millis(120);
+        assert!(!hover.sample(true, false, now, delay));
+        assert!(!hover.sample(false, false, now + delay, delay));
+        assert!(!hover.sample(true, false, now + delay, delay));
+        assert!(hover.sample(true, false, now + delay * 2, delay));
+    }
+
+    #[test]
+    fn indicator_is_visual_only() {
         let mut pixels = [0; 12 * 160];
         for hovered in [false, true] {
             draw_edge_pixels(&mut pixels, 12, 160, 1.0, false, false, hovered);
-            assert!(pixels.iter().any(|&p| p > 0x01000000));
-            draw_edge_pixels(&mut pixels, 12, 160, 1.0, false, true, hovered);
-            assert!(pixels.iter().all(|&p| p == 0x01000000));
-            for hidden in [false, true] {
-                draw_edge_pixels(&mut pixels, 12, 160, 1.0, true, hidden, hovered);
+            assert!(pixels.iter().any(|&p| p != 0));
+            for (suppressed, hidden) in [(false, true), (true, false), (true, true)] {
+                draw_edge_pixels(&mut pixels, 12, 160, 1.0, suppressed, hidden, hovered);
                 assert!(pixels.iter().all(|&p| p == 0));
             }
         }
     }
 
     #[test]
-    #[ignore = "需要交互式 Windows 桌面，短暂创建右侧感应窗口"]
-    fn hidden_edge_window_receives_mouse_events() {
+    #[ignore = "需要交互式 Windows 桌面，短暂创建右侧提示窗口"]
+    fn edge_window_passes_clicks_through() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WindowFromPoint};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, SendMessageW, WindowFromPoint, GWL_EXSTYLE, SBS_VERT, WINDOW_STYLE,
+            WM_LBUTTONDOWN, WM_LBUTTONUP,
+        };
+
+        let triggered = Arc::new(AtomicBool::new(false));
+        let flag = triggered.clone();
+        let edge = EdgeTriggerWindow::create(120, || false, move || {
+            flag.store(true, Ordering::SeqCst);
+        });
+        let (hwnd, right, y, width) = {
+            let st = edge.inner.lock();
+            (
+                HWND(st.hwnd as *mut c_void), st.win_x + st.win_w,
+                st.win_y + st.win_h / 2, st.win_w,
+            )
+        };
+        assert!(!hwnd.0.is_null());
+        unsafe {
+            // 用独立滚动条验证实际命中窗口，不移动鼠标或点击用户正在浏览的页面。
+            let scroll = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                windows::core::w!("SCROLLBAR"), PCWSTR::null(),
+                WS_POPUP | WINDOW_STYLE(SBS_VERT as u32),
+                right - width, y - 80, width, 160,
+                HWND::default(), None, GetModuleHandleW(None).unwrap(), None,
+            ).unwrap();
+            let _ = ShowWindow(scroll, SW_SHOWNOACTIVATE);
+            for hidden in [false, true] {
+                edge.show(hidden);
+                assert_ne!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize, 0);
+                for x in right - width..right {
+                    assert_eq!(WindowFromPoint(POINT { x, y }), scroll);
+                }
+                SendMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(0), LPARAM(0));
+                SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+                assert!(!triggered.load(Ordering::SeqCst));
+                edge.hide();
+            }
+            DestroyWindow(scroll).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "需要交互式 Windows 桌面，测试隐藏提示条的原生定时器"]
+    fn hidden_edge_timer_triggers_on_hover() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,
+        };
 
         let triggered = Arc::new(AtomicBool::new(false));
         let flag = triggered.clone();
@@ -597,21 +570,24 @@ mod tests {
             flag.store(true, Ordering::SeqCst);
         });
         edge.show(true);
-        let (hwnd, point) = {
-            let st = edge.inner.lock();
-            assert!(st.hide_indicator && !st.suppressed);
-            let point = POINT { x: st.win_x + st.win_w - 1, y: st.win_y + st.win_h / 2 };
-            (HWND(st.hwnd as *mut c_void), point)
-        };
-        assert!(!hwnd.0.is_null());
-        unsafe {
-            assert_eq!(WindowFromPoint(point), hwnd);
-            SendMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
-            assert!(edge.inner.lock().hover_timer_active);
-            SendMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(0));
-            assert!(triggered.load(Ordering::SeqCst));
-            edge.hide();
-            assert_ne!(WindowFromPoint(point), hwnd);
+        let hwnd = HWND(edge.inner.lock().hwnd as *mut c_void);
+        let mut msg = MSG::default();
+        let start = Instant::now();
+        while !triggered.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(2) {
+            if unsafe { PeekMessageW(&mut msg, hwnd, WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() } {
+                // 把测试边界放到当前光标处，避免挪动用户鼠标或唤出已安装的侧栏。
+                let (x, y) = get_cursor_pos_px();
+                {
+                    let mut st = edge.inner.lock();
+                    st.win_x = x + 1 - st.win_w;
+                    st.win_y = y - st.win_h / 2;
+                }
+                unsafe { DispatchMessageW(&msg) };
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
+        edge.hide();
+        assert!(triggered.load(Ordering::SeqCst));
+        assert!(start.elapsed() >= Duration::from_millis(120));
     }
 }
