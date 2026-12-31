@@ -1106,10 +1106,10 @@ body[data-theme="light"] .wxh-pop{ color: #007aff; }
 .w-weather[data-size="Small"]{
   padding: 12px 13px;
 }
-.w-weather[data-size="Small"] .wx-head{ align-items: flex-start; }
+.w-weather[data-size="Small"] .wx-head{ align-items: flex-start; gap: 3px; }
 .w-weather[data-size="Small"] .wx-temp-row{ margin-top: 6px; }
 .w-weather[data-size="Small"] .wx-temp{ font-size: 36px; letter-spacing: -1.8px; }
-.w-weather[data-size="Small"] .wx-icon-box{ width: 35px; height: 35px; margin-top: -1px; }
+.w-weather[data-size="Small"] .wx-icon-box{ width: 42px; height: 42px; margin-top: -1px; }
 .w-weather[data-size="Small"] .wx-small-foot{ display: flex; }
 .w-weather[data-size="Small"] .wx-meta-r,
 .w-weather[data-size="Small"] .wx-hourly,
